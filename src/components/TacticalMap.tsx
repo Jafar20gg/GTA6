@@ -218,12 +218,19 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
       setMouseCoords(null);
     });
 
+    let unmounted = false;
     const resizeObserver = new ResizeObserver(() => {
+      if (unmounted || !container.isConnected || !map.getPane('mapPane')) return;
       map.invalidateSize();
     });
     resizeObserver.observe(container);
 
     return () => {
+      unmounted = true;
+      if (moveRaf) {
+        cancelAnimationFrame(moveRaf);
+        moveRaf = 0;
+      }
       resizeObserver.disconnect();
       pendingRetriesRef.current.forEach((id) => window.clearTimeout(id));
       pendingRetriesRef.current = [];

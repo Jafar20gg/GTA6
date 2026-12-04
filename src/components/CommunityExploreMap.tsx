@@ -287,6 +287,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     let cancelled = false;
     let activeMap: L.Map | null = null;
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    let invalidateRafId: number | null = null;
 
     setImageReady(false);
     setImageFailed(false);
@@ -298,8 +299,15 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     );
     boundsRef.current = bounds;
 
+    const safeInvalidateSize = (targetMap: L.Map | null) => {
+      if (cancelled || !targetMap) return;
+      const el = targetMap.getContainer();
+      if (!el || !el.isConnected || !targetMap.getPane('mapPane')) return;
+      targetMap.invalidateSize();
+    };
+
     const handleResize = () => {
-      activeMap?.invalidateSize();
+      safeInvalidateSize(activeMap);
     };
 
     const mountMap = async () => {
@@ -393,7 +401,10 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         markersLayerRef.current = markersGroup;
 
         map.fitBounds(bounds, { padding: [0, 0] });
-        requestAnimationFrame(() => map.invalidateSize());
+        invalidateRafId = requestAnimationFrame(() => {
+          invalidateRafId = null;
+          safeInvalidateSize(map);
+        });
         window.addEventListener('resize', handleResize);
       } catch (err) {
         if (!cancelled) {
@@ -409,10 +420,15 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
 
     return () => {
       cancelled = true;
+      if (invalidateRafId !== null) {
+        cancelAnimationFrame(invalidateRafId);
+        invalidateRafId = null;
+      }
       if (fallbackTimer) clearTimeout(fallbackTimer);
       window.removeEventListener('resize', handleResize);
       if (activeMap) {
         activeMap.remove();
+        activeMap = null;
       }
       mapInstanceRef.current = null;
       markersLayerRef.current = null;
@@ -450,6 +466,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
   useEffect(() => {
     if (!focusRequest || !mapInstanceRef.current) return;
     const map = mapInstanceRef.current;
+    if (!map.getPane('mapPane')) return;
     const targetZoom =
       mapConfig.sourceType === 'xyz_tiles'
         ? Math.max(map.getZoom(), Math.min(mapConfig.maxZoom ?? 5, 2))
@@ -530,7 +547,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
   const handleFitMap = useCallback(() => {
     const map = mapInstanceRef.current;
     const bounds = boundsRef.current;
-    if (map && bounds) {
+    if (map && bounds && map.getPane('mapPane')) {
       map.fitBounds(bounds, { padding: [0, 0], animate: true });
     }
   }, []);
