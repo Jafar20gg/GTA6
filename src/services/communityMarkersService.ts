@@ -3,6 +3,8 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
+  increment,
   limit,
   onSnapshot,
   query,
@@ -10,6 +12,7 @@ import {
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -18,8 +21,11 @@ import { auth, db } from '../firebase';
 import {
   CommunityMarkerCategory,
   CommunityMarkerRecord,
+  MarkerTipRecord,
   VoteChoice,
 } from '../types/multigame';
+import { shouldAutoDeleteMarker } from './gameIsolation';
+import { incrementLocalAutoDeletedCount } from './staticDataService';
 
 export enum OperationType {
   CREATE = 'create',
@@ -75,7 +81,12 @@ export function handleFirestoreError(
 
 function toMillis(val: unknown): number {
   if (val instanceof Timestamp) return val.toMillis();
-  if (val && typeof val === 'object' && 'toMillis' in val && typeof (val as { toMillis: () => number }).toMillis === 'function') {
+  if (
+    val &&
+    typeof val === 'object' &&
+    'toMillis' in val &&
+    typeof (val as { toMillis: () => number }).toMillis === 'function'
+  ) {
     return (val as { toMillis: () => number }).toMillis();
   }
   return Date.now();
@@ -83,6 +94,30 @@ function toMillis(val: unknown): number {
 
 function sanitizeIdPart(raw: string): string {
   return raw.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 32);
+}
+
+function mapDocToMarkerRecord(id: string, d: Record<string, unknown>, fallbackGame = '', fallbackMap = ''): CommunityMarkerRecord {
+  return {
+    id,
+    gameId: String(d.gameId || fallbackGame),
+    mapId: String(d.mapId || fallbackMap),
+    title: String(d.title || ''),
+    description: String(d.description || ''),
+    accessGuide: typeof d.accessGuide === 'string' ? d.accessGuide : '',
+    imageUrl: typeof d.imageUrl === 'string' ? d.imageUrl : '',
+    pinned: Boolean(d.pinned),
+    tipsCount: Number(d.tipsCount) || 0,
+    category: (d.category as CommunityMarkerCategory) || 'secret',
+    x: Number(d.x) || 0,
+    z: Number(d.z) || 0,
+    authorUid: String(d.authorUid || ''),
+    authorName: String(d.authorName || 'Explorer'),
+    confirmCount: Number(d.confirmCount) || 0,
+    rejectCount: Number(d.rejectCount) || 0,
+    createdAtMs: toMillis(d.createdAt),
+    updatedAtMs: toMillis(d.updatedAt),
+    sourceScope: 'cloud',
+  };
 }
 
 export function subscribeToMapMarkers(
@@ -104,25 +139,14 @@ export function subscribeToMapMarkers(
     (snapshot) => {
       const items: CommunityMarkerRecord[] = [];
       snapshot.forEach((docSnap) => {
-        const d = docSnap.data();
-        items.push({
-          id: docSnap.id,
-          gameId: String(d.gameId || gameId),
-          mapId: String(d.mapId || mapId),
-          title: String(d.title || ''),
-          description: String(d.description || ''),
-          category: (d.category as CommunityMarkerCategory) || 'secret',
-          x: Number(d.x) || 0,
-          z: Number(d.z) || 0,
-          authorUid: String(d.authorUid || ''),
-          authorName: String(d.authorName || 'Explorer'),
-          confirmCount: Number(d.confirmCount) || 0,
-          rejectCount: Number(d.rejectCount) || 0,
-          createdAtMs: toMillis(d.createdAt),
-          updatedAtMs: toMillis(d.updatedAt),
-        });
+        items.push(
+          mapDocToMarkerRecord(docSnap.id, docSnap.data() as Record<string, unknown>, gameId, mapId),
+        );
       });
-      items.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      items.sort((a, b) => {
+        if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+        return b.createdAtMs - a.createdAtMs;
+      });
       onUpdate(items);
     },
     (error) => {
@@ -137,11 +161,27 @@ export function subscribeToMapMarkers(
   );
 }
 
+export async function fetchAllCloudMarkersForAnalytics(): Promise<CommunityMarkerRecord[]> {
+  const path = 'community_markers';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(200)));
+    const items: CommunityMarkerRecord[] = [];
+    snap.forEach((docSnap) => {
+      items.push(mapDocToMarkerRecord(docSnap.id, docSnap.data() as Record<string, unknown>));
+    });
+    return items;
+  } catch {
+    return [];
+  }
+}
+
 export interface CreateCommunityMarkerInput {
   gameId: string;
   mapId: string;
   title: string;
   description: string;
+  accessGuide?: string;
+  imageUrl?: string;
   category: CommunityMarkerCategory;
   x: number;
   z: number;
@@ -155,6 +195,8 @@ export async function createCommunityMarker(
   const path = `community_markers/${markerId}`;
   const cleanTitle = input.title.trim().slice(0, 100);
   const cleanDesc = input.description.trim().slice(0, 600);
+  const cleanGuide = (input.accessGuide || '').trim().slice(0, 500);
+  const cleanImage = (input.imageUrl || '').trim().slice(0, 120000);
   const cleanAuthor = (user.displayName || 'Explorer').trim().slice(0, 80) || 'Explorer';
   const clampedX = Math.round(Math.max(0, Math.min(10000, input.x)) * 100) / 100;
   const clampedZ = Math.round(Math.max(0, Math.min(10000, input.z)) * 100) / 100;
@@ -165,6 +207,10 @@ export async function createCommunityMarker(
       mapId: input.mapId,
       title: cleanTitle,
       description: cleanDesc,
+      accessGuide: cleanGuide,
+      imageUrl: cleanImage,
+      pinned: false,
+      tipsCount: 0,
       category: input.category,
       x: clampedX,
       z: clampedZ,
@@ -187,6 +233,9 @@ export async function importCommunityMarkersBatch(
   items: Array<{
     title: string;
     description: string;
+    accessGuide?: string;
+    imageUrl?: string;
+    pinned?: boolean;
     category: CommunityMarkerCategory;
     x: number;
     z: number;
@@ -194,7 +243,7 @@ export async function importCommunityMarkersBatch(
   user: User,
 ): Promise<number> {
   const cleanAuthor = (user.displayName || 'Explorer').trim().slice(0, 80) || 'Explorer';
-  const path = `community_markers`;
+  const path = 'community_markers';
   try {
     const batch = writeBatch(db);
     items.slice(0, 150).forEach((item, index) => {
@@ -204,6 +253,10 @@ export async function importCommunityMarkersBatch(
         mapId,
         title: item.title.trim().slice(0, 100),
         description: item.description.trim().slice(0, 600),
+        accessGuide: (item.accessGuide || '').trim().slice(0, 500),
+        imageUrl: (item.imageUrl || '').trim().slice(0, 120000),
+        pinned: Boolean(item.pinned),
+        tipsCount: 0,
         category: item.category,
         x: Math.round(Math.max(0, Math.min(10000, item.x)) * 100) / 100,
         z: Math.round(Math.max(0, Math.min(10000, item.z)) * 100) / 100,
@@ -237,58 +290,47 @@ export async function getUserVoteForMarker(
   }
 }
 
-export async function castOrToggleVote(
+export async function castSingleVote(
   marker: CommunityMarkerRecord,
   userId: string,
   choice: VoteChoice,
-): Promise<VoteChoice | null> {
+): Promise<{ vote: VoteChoice; autoDeleted: boolean }> {
   const path = `community_markers/${marker.id}/votes/${userId}`;
   const markerRef = doc(db, 'community_markers', marker.id);
   const voteRef = doc(db, 'community_markers', marker.id, 'votes', userId);
 
   try {
-    return await runTransaction(db, async (tx) => {
+    const outcome = await runTransaction(db, async (tx) => {
       const markerSnap = await tx.get(markerRef);
       if (!markerSnap.exists()) {
-        throw new Error('Marker no longer exists');
+        throw new Error('Marker no longer exists.');
       }
       const voteSnap = await tx.get(voteRef);
+      if (voteSnap.exists()) {
+        throw new Error('DUPLICATE_VOTE_LOCKED');
+      }
+
       const markerData = markerSnap.data();
       let confirmCount = Number(markerData.confirmCount) || 0;
       let rejectCount = Number(markerData.rejectCount) || 0;
+      const isPinned = Boolean(markerData.pinned);
 
-      const currentVote = voteSnap.exists() ? (voteSnap.data()?.vote as VoteChoice | undefined) : undefined;
-      let nextVote: VoteChoice | null = choice;
+      if (choice === 'confirm') confirmCount += 1;
+      else rejectCount += 1;
 
-      if (!currentVote) {
-        if (choice === 'confirm') confirmCount += 1;
-        else rejectCount += 1;
-        tx.set(voteRef, {
-          userId,
-          markerId: marker.id,
-          gameId: marker.gameId,
-          mapId: marker.mapId,
-          vote: choice,
-          updatedAt: serverTimestamp(),
-        });
-      } else if (currentVote === choice) {
-        nextVote = null;
-        if (currentVote === 'confirm') confirmCount = Math.max(0, confirmCount - 1);
-        else rejectCount = Math.max(0, rejectCount - 1);
-        tx.delete(voteRef);
-      } else {
-        if (choice === 'confirm') {
-          confirmCount += 1;
-          rejectCount = Math.max(0, rejectCount - 1);
-        } else {
-          rejectCount += 1;
-          confirmCount = Math.max(0, confirmCount - 1);
-        }
-        tx.update(voteRef, {
-          vote: choice,
-          updatedAt: serverTimestamp(),
-        });
+      if (choice === 'reject' && shouldAutoDeleteMarker(confirmCount, rejectCount, isPinned)) {
+        tx.delete(markerRef);
+        return { vote: choice, autoDeleted: true };
       }
+
+      tx.set(voteRef, {
+        userId,
+        markerId: marker.id,
+        gameId: marker.gameId,
+        mapId: marker.mapId,
+        vote: choice,
+        updatedAt: serverTimestamp(),
+      });
 
       tx.update(markerRef, {
         confirmCount,
@@ -296,9 +338,18 @@ export async function castOrToggleVote(
         updatedAt: serverTimestamp(),
       });
 
-      return nextVote;
+      return { vote: choice, autoDeleted: false };
     });
+
+    if (outcome.autoDeleted) {
+      incrementLocalAutoDeletedCount(1);
+    }
+
+    return outcome;
   } catch (error) {
+    if (error instanceof Error && error.message === 'DUPLICATE_VOTE_LOCKED') {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -309,5 +360,102 @@ export async function deleteOwnCommunityMarker(markerId: string): Promise<void> 
     await deleteDoc(doc(db, 'community_markers', markerId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function adminUpdateCommunityMarker(
+  markerId: string,
+  patch: {
+    title?: string;
+    description?: string;
+    accessGuide?: string;
+    pinned?: boolean;
+    category?: CommunityMarkerCategory;
+  },
+): Promise<void> {
+  const path = `community_markers/${markerId}`;
+  try {
+    const updatePayload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (patch.title !== undefined) updatePayload.title = patch.title.trim().slice(0, 100);
+    if (patch.description !== undefined) updatePayload.description = patch.description.trim().slice(0, 600);
+    if (patch.accessGuide !== undefined) updatePayload.accessGuide = patch.accessGuide.trim().slice(0, 500);
+    if (patch.pinned !== undefined) updatePayload.pinned = Boolean(patch.pinned);
+    if (patch.category !== undefined) updatePayload.category = patch.category;
+    await updateDoc(doc(db, 'community_markers', markerId), updatePayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeToMarkerTips(
+  markerId: string,
+  onUpdate: (tips: MarkerTipRecord[]) => void,
+  onError?: (err: Error) => void,
+): () => void {
+  const path = `community_markers/${markerId}/tips`;
+  const q = query(collection(db, 'community_markers', markerId, 'tips'), limit(50));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: MarkerTipRecord[] = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data();
+        items.push({
+          id: docSnap.id,
+          markerId: String(d.markerId || markerId),
+          gameId: String(d.gameId || ''),
+          mapId: String(d.mapId || ''),
+          authorUid: String(d.authorUid || ''),
+          authorName: String(d.authorName || 'Explorer'),
+          text: String(d.text || ''),
+          createdAtMs: toMillis(d.createdAt),
+          sourceScope: 'cloud',
+        });
+      });
+      items.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onUpdate(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    },
+  );
+}
+
+export async function createCloudMarkerTip(
+  marker: CommunityMarkerRecord,
+  text: string,
+  user: User,
+): Promise<string> {
+  const tipId = `tip_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const path = `community_markers/${marker.id}/tips/${tipId}`;
+  const cleanText = text.trim().slice(0, 280);
+  const cleanAuthor = (user.displayName || 'Explorer').trim().slice(0, 60) || 'Explorer';
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'community_markers', marker.id, 'tips', tipId), {
+      markerId: marker.id,
+      gameId: marker.gameId,
+      mapId: marker.mapId,
+      authorUid: user.uid,
+      authorName: cleanAuthor,
+      text: cleanText,
+      createdAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'community_markers', marker.id), {
+      tipsCount: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return tipId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 }

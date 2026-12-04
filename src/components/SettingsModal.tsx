@@ -165,6 +165,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newMortarMaxElev, setNewMortarMaxElev] = useState(1515);
 
   const [notification, setNotification] = useState<string | null>(null);
+  const [confirmFactoryReset, setConfirmFactoryReset] = useState<boolean>(false);
 
   const notify = (msg: string) => {
     setNotification(msg);
@@ -195,7 +196,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         onImportBackup(parsed);
         notify(t.storage.importSuccess);
       } else {
-        alert(t.storage.importError);
+        notify(t.storage.importError);
       }
     };
     reader.readAsText(file);
@@ -1623,18 +1624,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <Trash2 className="w-3.5 h-3.5 text-amber-400" />
                   </button>
 
-                  <button
-                    onClick={() => {
-                      if (confirm(isAr ? 'هل أنت متأكد من رغبتك في إعادة ضبط المصنع ومسح جميع البيانات المحلية؟' : 'Are you sure you want to perform a factory reset? This will erase all local settings and custom markers.')) {
-                        onResetSection('factory');
-                        notify(isAr ? 'تمت إعادة ضبط المصنع بنجاح' : 'Factory reset completed');
-                      }
-                    }}
-                    className="p-2.5 rounded bg-red-950/60 hover:bg-red-900/60 border border-red-800 text-red-300 text-left flex items-center justify-between"
-                  >
-                    <span>{t.storage.clearStorageButton}</span>
-                    <AlertTriangle className="w-3.5 h-3.5 text-red-400" />
-                  </button>
+                  {confirmFactoryReset ? (
+                    <div className="p-2.5 rounded bg-red-950/80 border border-red-700 text-red-200 flex items-center justify-between gap-2 sm:col-span-2">
+                      <span className="text-xs font-semibold">
+                        {isAr
+                          ? 'تأكيد مسح جميع البيانات المحلية واستعادة الوضع الافتراضي؟'
+                          : 'Confirm erasing all local settings and resetting to defaults?'}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmFactoryReset(false);
+                            onResetSection('factory');
+                            notify(isAr ? 'تمت إعادة ضبط المصنع بنجاح' : 'Factory reset completed');
+                          }}
+                          className="px-3 py-1.5 rounded bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer"
+                        >
+                          {isAr ? 'تأكيد المسح' : 'Confirm Reset'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmFactoryReset(false)}
+                          className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
+                        >
+                          {isAr ? 'إلغاء' : 'Cancel'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmFactoryReset(true)}
+                      className="p-2.5 rounded bg-red-950/60 hover:bg-red-900/60 border border-red-800 text-red-300 text-left flex items-center justify-between cursor-pointer"
+                    >
+                      <span>{t.storage.clearStorageButton}</span>
+                      <AlertTriangle className="w-3.5 h-3.5 text-red-400" />
+                    </button>
+                  )}
                 </div>
               </div>
             )}

@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   X,
@@ -16,15 +16,29 @@ import {
   Check,
   AlertCircle,
   LogIn,
+  LogOut,
   Copy,
   Code2,
   FolderOpen,
+  Lock,
+  ShieldCheck,
+  BarChart3,
+  Megaphone,
+  Pin,
+  PinOff,
+  Save,
 } from 'lucide-react';
 import {
+  AdBannerMode,
+  AdBannerPlacement,
+  AdsConfig,
   CommunityMarkerRecord,
   ExploreMapConfig,
   GameDefinition,
 } from '../types/multigame';
+import { signInAdminWithEmail } from '../firebase';
+import { BACKEND_CONFIG, isOwnerAdminEmail } from '../config/backendConfig';
+import { getMarkerVerificationStatus } from '../services/gameIsolation';
 import {
   buildDataUrlFromChunks,
   computeNormalizedBounds,
@@ -32,6 +46,7 @@ import {
   PreparedUploadedImage,
   prepareUploadedMapImage,
   validateExternalMapUrl,
+  validateMarkerImageUrl,
 } from '../services/mapImageService';
 import {
   buildMarkersExportJson,
@@ -41,26 +56,42 @@ import {
   createUploadedCustomMap,
   deleteCustomGame,
   deleteCustomMap,
+  parseAdSenseSnippet,
   parseImportedMarkersJson,
+  saveAdsConfigToCloud,
   saveCatalogGameOrder,
   saveCustomGame,
   slugifyId,
 } from '../services/platformCatalogService';
-import { importCommunityMarkersBatch } from '../services/communityMarkersService';
+import {
+  adminUpdateCommunityMarker,
+  deleteOwnCommunityMarker,
+  fetchAllCloudMarkersForAnalytics,
+  importCommunityMarkersBatch,
+} from '../services/communityMarkersService';
 import {
   deleteLocalCustomGame,
   deleteLocalCustomMap,
+  deleteVisitorMarker,
   getStaticMapJsonPath,
+  hideStaticMarker,
   importVisitorMarkersBatch,
+  loadLocalAutoDeletedCount,
   resolveRelativeAssetUrl,
+  saveLocalAdsConfig,
   saveLocalCustomGame,
   saveLocalCustomMap,
+  setStaticMarkerPinnedOverride,
+  updateVisitorMarker,
 } from '../services/staticDataService';
+import { AdBannerBar } from './AdBannerBar';
+
+export type AdminModalTab = 'analytics' | 'maps' | 'games' | 'ads' | 'backup';
 
 interface PlatformAdminModalProps {
   isOpen: boolean;
   onClose: () => void;
-  initialTab?: 'games' | 'maps' | 'backup';
+  initialTab?: AdminModalTab;
   initialGameId?: string;
   games: GameDefinition[];
   customMaps: ExploreMapConfig[];
@@ -69,9 +100,12 @@ interface PlatformAdminModalProps {
   activeMapId: string;
   activeExploreMap?: ExploreMapConfig | null;
   activeMapMarkers: CommunityMarkerRecord[];
+  adsConfig: AdsConfig;
+  onAdsConfigChange: (next: AdsConfig) => void;
   lang: 'en' | 'ar';
   user: User | null;
   onRequestSignIn: () => Promise<User | null>;
+  onSignOut: () => Promise<void>;
   onSelectExploreMap: (gameId: string, mapId: string) => void;
   onOrderChanged: (newOrder: string[]) => void;
   onLocalCatalogChange?: () => void;
@@ -82,7 +116,7 @@ const ACCENT_SWATCHES = ['#fbbf24', '#38bdf8', '#10b981', '#a855f7', '#ec4899', 
 export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   isOpen,
   onClose,
-  initialTab = 'maps',
+  initialTab = 'analytics',
   initialGameId,
   games,
   customMaps,
@@ -91,30 +125,39 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   activeMapId,
   activeExploreMap = null,
   activeMapMarkers,
+  adsConfig,
+  onAdsConfigChange,
   lang,
   user,
   onRequestSignIn,
+  onSignOut,
   onSelectExploreMap,
   onOrderChanged,
   onLocalCatalogChange,
 }) => {
   const isAr = lang === 'ar';
-  const [tab, setTab] = useState<'games' | 'maps' | 'backup'>(initialTab);
+  const isOwner = Boolean(user && isOwnerAdminEmail(user.email));
+
+  // ALL Hooks MUST live above `if (!isOpen) return null;` (fixes React Error #310)
+  const [tab, setTab] = useState<AdminModalTab>(initialTab);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [copiedTarget, setCopiedTarget] = useState<'map' | 'games' | null>(null);
   const [previewTarget, setPreviewTarget] = useState<'map' | 'games' | null>(null);
 
-  // Sync initial tab when modal opens
-  React.useEffect(() => {
-    if (isOpen) {
-      setTab(initialTab);
-      setNotice(null);
-      if (initialGameId && initialGameId !== 'arma_reforger') {
-        setMapTargetGameId(initialGameId);
-      }
-    }
-  }, [isOpen, initialTab, initialGameId]);
+  // --- Owner Auth Gate State ---
+  const [authEmail, setAuthEmail] = useState(BACKEND_CONFIG.ownerAdminEmail);
+  const [authPassword, setAuthPassword] = useState('');
+  const [authGateBusy, setAuthGateBusy] = useState(false);
+  const [authGateError, setAuthGateError] = useState<string | null>(null);
+
+  // --- Analytics & Moderation State ---
+  const [cloudAnalyticsMarkers, setCloudAnalyticsMarkers] = useState<CommunityMarkerRecord[]>([]);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [markerSearch, setMarkerSearch] = useState('');
+  const [editingMarkerId, setEditingMarkerId] = useState<string | null>(null);
+  const [editMarkerTitle, setEditMarkerTitle] = useState('');
+  const [editMarkerGuide, setEditMarkerGuide] = useState('');
 
   // --- Games Manager State ---
   const [editingGameId, setEditingGameId] = useState<string | undefined>(undefined);
@@ -125,7 +168,10 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   const [gameAccent, setGameAccent] = useState('#fbbf24');
 
   // --- Maps Manager State ---
-  const exploreGames = games.filter((g) => g.mode === 'community_explore');
+  const exploreGames = useMemo(
+    () => games.filter((g) => g.mode === 'community_explore'),
+    [games],
+  );
   const [mapTargetGameId, setMapTargetGameId] = useState<string>(
     initialGameId && initialGameId !== 'arma_reforger'
       ? initialGameId
@@ -146,25 +192,231 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   const [preparedUpload, setPreparedUpload] = useState<PreparedUploadedImage | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // --- Ad Manager Draft State ---
+  const [draftAds, setDraftAds] = useState<AdsConfig>(adsConfig);
+  const [adSenseSnippet, setAdSenseSnippet] = useState('');
+
   // --- Import/Export State ---
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const [pendingImport, setPendingImport] = useState<ReturnType<typeof parseImportedMarkersJson> | null>(null);
 
+  // Sync modal props & draft ads on open
+  useEffect(() => {
+    if (isOpen) {
+      setTab(initialTab);
+      setNotice(null);
+      setAuthGateError(null);
+      setDraftAds(adsConfig);
+      if (initialGameId && initialGameId !== 'arma_reforger') {
+        setMapTargetGameId(initialGameId);
+      }
+    }
+  }, [isOpen, initialTab, initialGameId, adsConfig]);
+
+  // Fetch analytics markers when authenticated owner views Analytics
+  useEffect(() => {
+    if (!isOpen || !isOwner || tab !== 'analytics') return;
+    let cancelled = false;
+    setAnalyticsLoading(true);
+    void fetchAllCloudMarkersForAnalytics()
+      .then((list) => {
+        if (!cancelled) setCloudAnalyticsMarkers(list);
+      })
+      .finally(() => {
+        if (!cancelled) setAnalyticsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, isOwner, tab]);
+
+  const mapJsonText = useMemo(() => {
+    if (activeGameId === 'arma_reforger' || !activeExploreMap) {
+      return buildMarkersExportJson(activeGameId, activeMapId, activeMapMarkers);
+    }
+    return buildStaticMapFileJson(activeExploreMap, activeMapMarkers);
+  }, [activeGameId, activeMapId, activeExploreMap, activeMapMarkers]);
+
+  const gamesJsonText = useMemo(
+    () => buildStaticGamesCatalogJson(games, catalogOrder, draftAds),
+    [games, catalogOrder, draftAds],
+  );
+
+  // Combined analytics dataset (deduped by id: cloud + active map static/local)
+  const analyticsDataset = useMemo(() => {
+    const byId = new Map<string, CommunityMarkerRecord>();
+    cloudAnalyticsMarkers.forEach((m) => byId.set(m.id, m));
+    activeMapMarkers.forEach((m) => byId.set(m.id, m));
+    const all = Array.from(byId.values());
+    const verifiedCount = all.filter(
+      (m) => getMarkerVerificationStatus(m.confirmCount, m.rejectCount) === 'verified',
+    ).length;
+    const pinnedCount = all.filter((m) => m.pinned).length;
+    const autoDeletedCount = loadLocalAutoDeletedCount();
+
+    const mapCounts: Record<string, number> = {};
+    all.forEach((m) => {
+      const k = `${m.gameId} / ${m.mapId}`;
+      mapCounts[k] = (mapCounts[k] || 0) + 1;
+    });
+    const topMaps = Object.entries(mapCounts)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4);
+
+    return {
+      all,
+      total: all.length,
+      verifiedCount,
+      pinnedCount,
+      autoDeletedCount,
+      topMaps,
+    };
+  }, [cloudAnalyticsMarkers, activeMapMarkers]);
+
+  const moderationList = useMemo(() => {
+    const q = markerSearch.trim().toLowerCase();
+    const list = activeMapMarkers.length > 0 ? activeMapMarkers : analyticsDataset.all;
+    if (!q) return list;
+    return list.filter(
+      (m) =>
+        m.title.toLowerCase().includes(q) ||
+        m.mapId.toLowerCase().includes(q) ||
+        m.gameId.toLowerCase().includes(q) ||
+        m.authorName.toLowerCase().includes(q),
+    );
+  }, [activeMapMarkers, analyticsDataset.all, markerSearch]);
+
   if (!isOpen) return null;
 
-  const ensureAuth = async (): Promise<User | null> => {
-    if (user) return user;
-    const signedIn = await onRequestSignIn();
-    if (!signedIn) {
-      setNotice({
-        type: 'err',
-        text: isAr ? 'يلزم تسجيل الدخول بحساب Google للحفظ في السحابة.' : 'Google Sign-In is required to save to the cloud.',
-      });
+  // --- Owner Auth Gate Handlers ---
+  const handleEmailPasswordLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthGateBusy(true);
+    setAuthGateError(null);
+    try {
+      const loggedIn = await signInAdminWithEmail(authEmail, authPassword);
+      if (!isOwnerAdminEmail(loggedIn.email)) {
+        setAuthGateError(
+          isAr
+            ? 'هذا الحساب مسجل بنجاح لكنه لا يملك صلاحية المالك.'
+            : 'Signed in, but this email does not have owner permissions.',
+        );
+      } else {
+        setAuthPassword('');
+      }
+    } catch (err) {
+      const code = err instanceof Error ? err.message : '';
+      if (code.includes('invalid-credential') || code.includes('wrong-password')) {
+        setAuthGateError(
+          isAr ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة.' : 'Invalid email or password.',
+        );
+      } else if (code.includes('operation-not-allowed')) {
+        setAuthGateError(
+          isAr
+            ? 'دخول البريد وكلمة المرور غير مفعّل في Firebase بعد — استخدم زر Google أدناه.'
+            : 'Email/Password sign-in is not enabled in Firebase Console yet — use Google Sign-In below.',
+        );
+      } else {
+        setAuthGateError(
+          isAr ? 'تعذر تسجيل الدخول، يرجى المحاولة أو استخدام Google.' : 'Sign-in failed; try again or use Google.',
+        );
+      }
+    } finally {
+      setAuthGateBusy(false);
     }
-    return signedIn;
   };
 
-  // Reorder games
+  // --- Marker Moderation Handlers ---
+  const handleTogglePinMarker = async (m: CommunityMarkerRecord) => {
+    setBusy(true);
+    setNotice(null);
+    const nextPinned = !m.pinned;
+    try {
+      if (m.sourceScope === 'cloud') {
+        await adminUpdateCommunityMarker(m.id, { pinned: nextPinned });
+        setCloudAnalyticsMarkers((prev) =>
+          prev.map((item) => (item.id === m.id ? { ...item, pinned: nextPinned } : item)),
+        );
+      } else if (m.sourceScope === 'local') {
+        updateVisitorMarker(m.gameId, m.mapId, m.id, { pinned: nextPinned });
+        onLocalCatalogChange?.();
+      } else {
+        setStaticMarkerPinnedOverride(m.gameId, m.mapId, m.id, nextPinned);
+        onLocalCatalogChange?.();
+      }
+      setNotice({
+        type: 'ok',
+        text: nextPinned
+          ? isAr
+            ? 'تم تثبيت العلامة بنجاح (محمية من الحذف التلقائي).'
+            : 'Marker pinned (protected from auto-delete).'
+          : isAr
+          ? 'تم إلغاء تثبيت العلامة.'
+          : 'Marker unpinned.',
+      });
+    } catch (err) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Pin update failed.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveMarkerEdit = async (m: CommunityMarkerRecord) => {
+    if (editMarkerTitle.trim().length < 2) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      if (m.sourceScope === 'cloud') {
+        await adminUpdateCommunityMarker(m.id, {
+          title: editMarkerTitle.trim(),
+          accessGuide: editMarkerGuide.trim(),
+        });
+        setCloudAnalyticsMarkers((prev) =>
+          prev.map((item) =>
+            item.id === m.id
+              ? { ...item, title: editMarkerTitle.trim(), accessGuide: editMarkerGuide.trim() }
+              : item,
+          ),
+        );
+      } else if (m.sourceScope === 'local') {
+        updateVisitorMarker(m.gameId, m.mapId, m.id, {
+          title: editMarkerTitle.trim(),
+          accessGuide: editMarkerGuide.trim(),
+        });
+        onLocalCatalogChange?.();
+      }
+      setEditingMarkerId(null);
+      setNotice({ type: 'ok', text: isAr ? 'تم تحديث العلامة.' : 'Marker updated.' });
+    } catch (err) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Update failed.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAdminDeleteMarker = async (m: CommunityMarkerRecord) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      if (m.sourceScope === 'cloud') {
+        await deleteOwnCommunityMarker(m.id);
+        setCloudAnalyticsMarkers((prev) => prev.filter((item) => item.id !== m.id));
+      } else if (m.sourceScope === 'local') {
+        deleteVisitorMarker(m.gameId, m.mapId, m.id);
+        onLocalCatalogChange?.();
+      } else {
+        hideStaticMarker(m.gameId, m.mapId, m.id);
+        onLocalCatalogChange?.();
+      }
+      setNotice({ type: 'ok', text: isAr ? 'تم حذف العلامة.' : 'Marker removed.' });
+    } catch (err) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Delete failed.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // --- Games & Order Handlers ---
   const handleMoveGame = async (index: number, delta: -1 | 1) => {
     const nextIdx = index + delta;
     if (nextIdx < 0 || nextIdx >= games.length) return;
@@ -243,13 +495,9 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       setMapTargetGameId(savedId);
       setNotice({
         type: 'ok',
-        text: user
-          ? isAr
-            ? 'تم حفظ اللعبة في السحابة. يمكنك الآن إضافة خريطة لها أو تصدير games.json.'
-            : 'Game saved to cloud. You can now add a map or export games.json.'
-          : isAr
-          ? 'تم حفظ اللعبة محلياً! يمكنك فتح الخرائط الآن ثم تصدير games.json لرفعه على GitHub.'
-          : 'Game saved locally! You can add maps now and export games.json for GitHub.',
+        text: isAr
+          ? 'تم حفظ اللعبة بنجاح.'
+          : 'Game saved successfully.',
       });
     } catch (err) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to save game.' });
@@ -276,6 +524,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
     }
   };
 
+  // --- Maps Handlers ---
   const handleDetectExternalDimensions = async () => {
     const check = validateExternalMapUrl(externalUrl, false);
     if (!check.valid) {
@@ -448,13 +697,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       onSelectExploreMap(mapTargetGameId, newMapId);
       setNotice({
         type: 'ok',
-        text: user
-          ? isAr
-            ? 'تم حفظ الخريطة سحابياً وفتحها بنجاح!'
-            : 'Map saved to cloud and opened!'
-          : isAr
-          ? 'تم حفظ الخريطة محلياً وفتحها! يمكنك تصدير JSON لـ GitHub من تبويب التصدير.'
-          : 'Map saved locally and opened! Export JSON from the GitHub tab when ready to publish.',
+        text: isAr ? 'تم حفظ الخريطة وفتحها بنجاح!' : 'Map saved and opened!',
       });
     } catch (err) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to save map.' });
@@ -481,6 +724,72 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
     }
   };
 
+  // --- Ads Manager Handlers ---
+  const handleParseAdSenseSnippet = () => {
+    const parsed = parseAdSenseSnippet(adSenseSnippet);
+    if (!parsed) {
+      setNotice({
+        type: 'err',
+        text: isAr
+          ? 'لم يتم العثور على ca-pub أو data-ad-slot صالح داخل الكود.'
+          : 'Could not extract valid ca-pub client ID and ad-slot digits from snippet.',
+      });
+      return;
+    }
+    setDraftAds((prev) => ({
+      ...prev,
+      mode: 'adsense',
+      adClient: parsed.adClient,
+      adSlot: parsed.adSlot,
+    }));
+    setNotice({
+      type: 'ok',
+      text: isAr
+        ? `تم استخراج معرّفات AdSense بأمان (${parsed.adClient} / ${parsed.adSlot}).`
+        : `Extracted AdSense IDs safely (${parsed.adClient} / ${parsed.adSlot}).`,
+    });
+  };
+
+  const handleSaveAdsSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (draftAds.enabled && draftAds.mode === 'banner' && draftAds.imageUrl.trim()) {
+      const imgCheck = validateMarkerImageUrl(draftAds.imageUrl);
+      if (!imgCheck.valid) {
+        setNotice({ type: 'err', text: imgCheck.error || 'Invalid banner image URL.' });
+        return;
+      }
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const savedAds: AdsConfig = {
+        ...draftAds,
+        updatedAtMs: Date.now(),
+      };
+      saveLocalAdsConfig(savedAds);
+      const res = await saveAdsConfigToCloud(savedAds, user);
+      onAdsConfigChange(savedAds);
+      setNotice({
+        type: 'ok',
+        text: res.cloudSaved
+          ? isAr
+            ? 'تم حفظ وتفعيل إعدادات الإعلانات سحابياً للجميع!'
+            : 'Ad settings saved to cloud for all visitors!'
+          : isAr
+          ? 'تم حفظ إعدادات الإعلانات محلياً (صدّر games.json لتثبيتها على GitHub).'
+          : 'Ad settings saved locally (export games.json to publish statically).',
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to save ad settings.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // --- Export & Import Handlers ---
   const downloadJsonText = (filename: string, jsonText: string, okText: string) => {
     const blob = new Blob([jsonText], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -513,23 +822,8 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
     }
   };
 
-  const mapJsonText = React.useMemo(() => {
-    if (activeGameId === 'arma_reforger' || !activeExploreMap) {
-      return buildMarkersExportJson(activeGameId, activeMapId, activeMapMarkers);
-    }
-    return buildStaticMapFileJson(activeExploreMap, activeMapMarkers);
-  }, [activeGameId, activeMapId, activeExploreMap, activeMapMarkers]);
-
-  const gamesJsonText = React.useMemo(
-    () => buildStaticGamesCatalogJson(games, catalogOrder),
-    [games, catalogOrder],
-  );
-
   const handleExportActiveMapJson = () => {
-    const filename =
-      activeGameId === 'arma_reforger'
-        ? `${activeGameId}_${activeMapId}.json`
-        : `${activeGameId}_${activeMapId}.json`;
+    const filename = `${activeGameId}_${activeMapId}.json`;
     downloadJsonText(
       filename,
       mapJsonText,
@@ -603,449 +897,716 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[1090] bg-slate-950/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[1090] bg-slate-950/85 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
       dir={isAr ? 'rtl' : 'ltr'}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-4xl max-h-[92vh] bg-[#0b1018] border border-white/10 rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden"
+        className="w-full sm:max-w-5xl max-h-[92vh] bg-[#0b1018] border border-white/10 rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
         <div className="px-4 sm:px-6 py-4 border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
-          <div>
-            <h2 className="text-base sm:text-lg font-bold text-white">
-              {isAr ? 'لوحة إدارة الخرائط والبيانات' : 'Maps & Data Management'}
-            </h2>
-            <p className="text-xs text-slate-400">
-              {isAr
-                ? 'إضافة الألعاب، رفع الخرائط عالية الدقة سحابياً، وتصدير/استيراد العلامات'
-                : 'Manage games, high-resolution cloud maps (URL / XYZ / Upload), and JSON backups'}
-            </p>
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-amber-400/10 border border-amber-400/30 flex items-center justify-center text-amber-300 shrink-0">
+              {isOwner ? <ShieldCheck className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-lg font-bold text-white truncate">
+                {isAr ? 'لوحة تحكم المالك والإدارة' : 'Owner Control & Operations Panel'}
+              </h2>
+              <p className="text-xs text-slate-400 truncate">
+                {isOwner
+                  ? `${user?.email} · ${isAr ? 'جلسة مشرف موثقة' : 'Verified Owner Session'}`
+                  : isAr
+                  ? 'الوصول مقصور على مالك الموقع فقط'
+                  : 'Restricted to verified platform owner only'}
+              </p>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={isAr ? 'إغلاق' : 'Close'}
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
 
-        {/* Navigation Tabs */}
-        <div className="px-4 sm:px-6 pt-3 pb-2 border-b border-white/10 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
-          {[
-            { id: 'maps', label: isAr ? 'إضافة وإدارة الخرائط' : 'Maps & Sources' },
-            { id: 'games', label: isAr ? 'الألعاب والترتيب' : 'Games & Order' },
-            { id: 'backup', label: isAr ? 'تصدير لـ GitHub و JSON' : 'GitHub Export & JSON' },
-          ].map((t) => (
+          <div className="flex items-center gap-2 shrink-0">
+            {isOwner && (
+              <button
+                type="button"
+                onClick={() => void onSignOut()}
+                className="min-h-[40px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-300 flex items-center gap-1.5 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{isAr ? 'تسجيل خروج' : 'Sign Out'}</span>
+              </button>
+            )}
             <button
-              key={t.id}
               type="button"
-              onClick={() => {
-                setTab(t.id as 'games' | 'maps' | 'backup');
-                setNotice(null);
-              }}
-              className={`min-h-[40px] px-4 rounded-xl text-xs font-bold shrink-0 transition-colors cursor-pointer ${
-                tab === t.id
-                  ? 'bg-white text-slate-950'
-                  : 'bg-white/5 text-slate-300 hover:bg-white/10'
-              }`}
+              onClick={onClose}
+              aria-label={isAr ? 'إغلاق' : 'Close'}
+              className="min-w-[44px] min-h-[44px] rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
             >
-              {t.label}
+              <X className="w-4 h-4" />
             </button>
-          ))}
+          </div>
         </div>
 
-        {/* Status Banner */}
-        {(notice || !user) && (
-          <div className="px-4 sm:px-6 pt-3 space-y-2 shrink-0">
-            {!user && (
-              <div className="rounded-xl bg-white/5 border border-white/10 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs text-slate-200">
-                <span>
+        {/* OWNER AUTHENTICATION GATE */}
+        {!isOwner ? (
+          <div className="p-6 sm:p-10 overflow-y-auto flex-1 flex items-center justify-center">
+            <div className="w-full max-w-md rounded-2xl bg-slate-900/75 border border-white/10 p-6 space-y-5 shadow-xl">
+              <div className="space-y-1.5 text-center">
+                <div className="w-12 h-12 rounded-2xl bg-amber-400/15 border border-amber-400/30 text-amber-300 flex items-center justify-center mx-auto mb-2">
+                  <Lock className="w-6 h-6" />
+                </div>
+                <h3 className="text-base font-bold text-white">
+                  {isAr ? 'تسجيل دخول المدير (المالك فقط)' : 'Owner Admin Sign-In'}
+                </h3>
+                <p className="text-xs text-slate-400 leading-relaxed">
                   {isAr
-                    ? 'تُحفظ الإضافات محلياً للاستضافة الثابتة ويمكنك تصديرها لـ GitHub فوراً، أو الدخول بحساب Google للمزامنة السحابية.'
-                    : 'Changes save locally for GitHub Pages export right away, or sign in with Google for optional cloud sync.'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void onRequestSignIn()}
-                  className="min-h-[36px] px-3 rounded-lg bg-amber-400 text-slate-950 font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span>{isAr ? 'دخول' : 'Sign In'}</span>
-                </button>
+                    ? 'سجّل الدخول بالبريد الإلكتروني وكلمة المرور الخاصة بالمشرف أو بحساب Google المصرّح له.'
+                    : 'Sign in with your administrator email and password or authorized Google account.'}
+                </p>
               </div>
-            )}
-            {notice && (
-              <div
-                className={`rounded-xl px-3.5 py-2.5 border text-xs flex items-center gap-2 ${
-                  notice.type === 'ok'
-                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                    : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                }`}
-              >
-                {notice.type === 'ok' ? (
-                  <Check className="w-4 h-4 shrink-0" />
-                ) : (
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                )}
-                <span>{notice.text}</span>
-              </div>
-            )}
-          </div>
-        )}
 
-        {/* Body */}
-        <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-6">
-          {/* TAB 1: MAPS & MULTI-SOURCE UPLOADER */}
-          {tab === 'maps' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              <form
-                onSubmit={handleSaveMapSubmit}
-                className="lg:col-span-7 space-y-4 bg-slate-900/50 border border-white/10 rounded-2xl p-4"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-white">
-                    {isAr ? 'إضافة خريطة جديدة' : 'Add High-Res Map'}
-                  </h3>
-                  <div className="flex gap-1 bg-slate-950 p-1 rounded-xl border border-white/10">
-                    <button
-                      type="button"
-                      onClick={() => setMapMode('external')}
-                      className={`min-h-[34px] px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-                        mapMode === 'external' ? 'bg-amber-400 text-slate-950' : 'text-slate-300'
-                      }`}
-                    >
-                      <Link2 className="w-3.5 h-3.5" />
-                      <span>{isAr ? 'رابط خارجي' : 'External URL'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMapMode('upload')}
-                      className={`min-h-[34px] px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-                        mapMode === 'upload' ? 'bg-amber-400 text-slate-950' : 'text-slate-300'
-                      }`}
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>{isAr ? 'رفع من الجهاز' : 'Upload File'}</span>
-                    </button>
-                  </div>
+              {user && !isOwner && (
+                <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-200 space-y-2">
+                  <p>
+                    {isAr
+                      ? `الحساب الحالي (${user.email}) لا يملك صلاحية الإدارة.`
+                      : `Signed in as (${user.email}), which is not the platform owner.`}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void onSignOut()}
+                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
+                  >
+                    {isAr ? 'تسجيل الخروج والتبديل' : 'Sign Out & Switch Account'}
+                  </button>
+                </div>
+              )}
+
+              <form onSubmit={(e) => void handleEmailPasswordLogin(e)} className="space-y-3">
+                <div>
+                  <label className="text-xs font-semibold text-slate-300 block mb-1">
+                    {isAr ? 'البريد الإلكتروني للمشرف' : 'Admin Email'}
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    dir="ltr"
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                    className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-300 block mb-1">
+                    {isAr ? 'كلمة المرور' : 'Password'}
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    dir="ltr"
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-sm"
+                  />
                 </div>
 
-                {/* Target Game Selector */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs font-semibold text-slate-300 block mb-1">
-                      {isAr ? 'اللعبة المستهدفة' : 'Target Game'}
-                    </label>
-                    <select
-                      value={mapTargetGameId}
-                      onChange={(e) => setMapTargetGameId(e.target.value)}
-                      className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs sm:text-sm"
-                    >
-                      {exploreGames.map((g) => (
-                        <option key={g.id} value={g.id}>
-                          {isAr ? g.nameAr : g.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-xs font-semibold text-slate-300 block mb-1">
-                      {isAr ? 'اسم الخريطة' : 'Map Name'}
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      maxLength={80}
-                      value={mapName}
-                      onChange={(e) => setMapName(e.target.value)}
-                      placeholder={isAr ? 'مثال: Vice Beach أو West Elizabeth' : 'e.g., West Elizabeth'}
-                      className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs font-semibold text-slate-300 block mb-1">
-                      {isAr ? 'الاسم بالعربية (اختياري)' : 'Arabic Name (optional)'}
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={80}
-                      value={mapNameAr}
-                      onChange={(e) => setMapNameAr(e.target.value)}
-                      placeholder={isAr ? 'اسم الخريطة بالعربية' : 'Arabic display name'}
-                      className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs font-semibold text-slate-300 block mb-1">
-                      {isAr ? 'وصف مختصر (اختياري)' : 'Description (optional)'}
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={300}
-                      value={mapDesc}
-                      onChange={(e) => setMapDesc(e.target.value)}
-                      placeholder={isAr ? 'تفاصيل المنطقة...' : 'Map overview...'}
-                      className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
-                    />
-                  </div>
-                </div>
-
-                {mapMode === 'external' ? (
-                  <div className="space-y-3 pt-1">
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setExternalKind('image_url')}
-                        className={`min-h-[40px] px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
-                          externalKind === 'image_url'
-                            ? 'bg-white text-slate-950 border-white'
-                            : 'bg-slate-950 text-slate-300 border-white/10'
-                        }`}
-                      >
-                        <ImageIcon className="w-3.5 h-3.5" />
-                        <span>{isAr ? 'رابط صورة عالية الدقة' : 'High-Res Image URL'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setExternalKind('xyz_tiles')}
-                        className={`min-h-[40px] px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
-                          externalKind === 'xyz_tiles'
-                            ? 'bg-white text-slate-950 border-white'
-                            : 'bg-slate-950 text-slate-300 border-white/10'
-                        }`}
-                      >
-                        <Layers className="w-3.5 h-3.5" />
-                        <span>{isAr ? 'خرائط مقسمة XYZ Tiles' : 'XYZ Tile Layer'}</span>
-                      </button>
-                    </div>
-
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <label className="text-xs font-semibold text-slate-300">
-                          {externalKind === 'xyz_tiles'
-                            ? isAr
-                              ? 'مسار البلاطات المحلي (./maps/...) أو رابط CDN'
-                              : 'Local XYZ Path (./maps/...) or CDN URL'
-                            : isAr
-                            ? 'رابط الصورة المباشر أو مسار نسبي (./assets/...)'
-                            : 'Direct Image URL or Relative Path (./assets/...)'}
-                        </label>
-                        {externalKind === 'xyz_tiles' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const cleanMapSlug =
-                                mapName
-                                  .toLowerCase()
-                                  .trim()
-                                  .replace(/[^a-z0-9_-]+/g, '_')
-                                  .replace(/^_+|_+$/g, '') || 'custom_map';
-                              setExternalUrl(`./maps/${mapTargetGameId}/${cleanMapSlug}/{z}/{x}/{y}.png`);
-                            }}
-                            className="text-[11px] font-bold text-amber-300 hover:text-amber-200 flex items-center gap-1 cursor-pointer"
-                          >
-                            <FolderOpen className="w-3 h-3" />
-                            <span>{isAr ? 'قالب ./maps/ المحلي' : 'Use ./maps/ template'}</span>
-                          </button>
-                        )}
-                      </div>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          required
-                          value={externalUrl}
-                          onChange={(e) => setExternalUrl(e.target.value)}
-                          placeholder={
-                            externalKind === 'xyz_tiles'
-                              ? `./maps/${mapTargetGameId}/map/{z}/{x}/{y}.png`
-                              : 'https://raw.githubusercontent.com/.../map.jpg or ./assets/map.jpg'
-                          }
-                          dir="ltr"
-                          className="flex-1 min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs sm:text-sm font-mono"
-                        />
-                        {externalKind === 'image_url' && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleDetectExternalDimensions()}
-                            className="min-h-[44px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 shrink-0 cursor-pointer"
-                          >
-                            {isAr ? 'ضبط الأبعاد' : 'Auto Fit'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {externalKind === 'xyz_tiles' ? (
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        <div>
-                          <label className="text-[11px] text-slate-400 block mb-1">Min Zoom</label>
-                          <input
-                            type="number"
-                            value={minZoom}
-                            onChange={(e) => setMinZoom(Number(e.target.value))}
-                            className="w-full min-h-[40px] px-2.5 rounded-lg bg-slate-950 border border-white/10 text-white text-xs font-mono tabular-nums"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[11px] text-slate-400 block mb-1">Native Zoom</label>
-                          <input
-                            type="number"
-                            value={maxNativeZoom}
-                            onChange={(e) => setMaxNativeZoom(Number(e.target.value))}
-                            className="w-full min-h-[40px] px-2.5 rounded-lg bg-slate-950 border border-white/10 text-white text-xs font-mono tabular-nums"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[11px] text-slate-400 block mb-1">Max Zoom</label>
-                          <input
-                            type="number"
-                            value={maxZoom}
-                            onChange={(e) => setMaxZoom(Number(e.target.value))}
-                            className="w-full min-h-[40px] px-2.5 rounded-lg bg-slate-950 border border-white/10 text-white text-xs font-mono tabular-nums"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[11px] text-slate-400 block mb-1">Tile px</label>
-                          <input
-                            type="number"
-                            value={tileSize}
-                            onChange={(e) => setTileSize(Number(e.target.value))}
-                            className="w-full min-h-[40px] px-2.5 rounded-lg bg-slate-950 border border-white/10 text-white text-xs font-mono tabular-nums"
-                          />
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label className="text-[11px] text-slate-400 block mb-1">
-                            {isAr ? 'العرض الافتراضي (X)' : 'Width (X)'}
-                          </label>
-                          <input
-                            type="number"
-                            min={100}
-                            max={10000}
-                            value={coordW}
-                            onChange={(e) => setCoordW(Number(e.target.value))}
-                            className="w-full min-h-[40px] px-3 rounded-lg bg-slate-950 border border-white/10 text-white text-xs font-mono tabular-nums"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[11px] text-slate-400 block mb-1">
-                            {isAr ? 'الارتفاع الافتراضي (Z)' : 'Height (Z)'}
-                          </label>
-                          <input
-                            type="number"
-                            min={100}
-                            max={10000}
-                            value={coordH}
-                            onChange={(e) => setCoordH(Number(e.target.value))}
-                            className="w-full min-h-[40px] px-3 rounded-lg bg-slate-950 border border-white/10 text-white text-xs font-mono tabular-nums"
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="space-y-3 pt-1">
-                    <label className="block border border-dashed border-white/20 hover:border-amber-400/60 rounded-2xl p-5 text-center cursor-pointer bg-slate-950/60 transition-colors">
-                      <Upload className="w-6 h-6 text-amber-400 mx-auto mb-2" />
-                      <div className="text-xs font-bold text-white">
-                        {isAr
-                          ? 'اضغط لاختيار صورة خريطة (PNG / JPG / WebP)'
-                          : 'Choose map image file (PNG / JPG / WebP)'}
-                      </div>
-                      <div className="text-[11px] text-slate-400 mt-1">
-                        {isAr
-                          ? 'يتم ضبط الأبعاد تلقائياً لتملأ الشاشة وحفظها سحابياً للجميع'
-                          : 'Auto-scales aspect ratio to fill screen and syncs to cloud'}
-                      </div>
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        onChange={(e) => void handleUploadFilePick(e)}
-                        className="hidden"
-                      />
-                    </label>
-
-                    {preparedUpload && (
-                      <div className="rounded-xl bg-slate-950 border border-emerald-500/30 p-3 text-xs text-slate-200 flex items-center justify-between tabular-nums">
-                        <span>
-                          {preparedUpload.naturalWidth}×{preparedUpload.naturalHeight}px
-                        </span>
-                        <span className="text-emerald-400 font-mono">
-                          {(preparedUpload.byteLength / 1024).toFixed(0)} KB · {preparedUpload.chunks.length} chunks
-                        </span>
-                      </div>
-                    )}
-                  </div>
+                {authGateError && (
+                  <p className="text-xs text-rose-300 bg-rose-950/40 border border-rose-900/50 rounded-lg px-3 py-2">
+                    {authGateError}
+                  </p>
                 )}
 
                 <button
                   type="submit"
-                  disabled={busy}
-                  className="w-full min-h-[44px] rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm transition-colors cursor-pointer disabled:opacity-60"
+                  disabled={authGateBusy}
+                  className="w-full min-h-[44px] rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm cursor-pointer disabled:opacity-60"
                 >
-                  {busy
+                  {authGateBusy
                     ? isAr
-                      ? 'جارٍ الحفظ السحابي...'
-                      : 'Saving to cloud...'
+                      ? 'جارٍ التحقق...'
+                      : 'Verifying...'
                     : isAr
-                    ? 'حفظ الخريطة ونشرها للجميع'
-                    : 'Publish Map to Cloud'}
+                    ? 'دخول بالبريد وكلمة المرور'
+                    : 'Sign In with Email & Password'}
                 </button>
               </form>
 
-              {/* Existing Cloud Custom Maps */}
-              <div className="lg:col-span-5 space-y-3">
-                <h3 className="text-sm font-bold text-white">
-                  {isAr ? `الخرائط المضافة سحابياً (${customMaps.length})` : `Cloud Custom Maps (${customMaps.length})`}
-                </h3>
-                {customMaps.length === 0 ? (
-                  <div className="rounded-2xl border border-white/10 bg-slate-900/40 p-5 text-xs text-slate-400 text-center">
-                    {isAr
-                      ? 'لم تُضف خرائط مخصصة بعد. استخدم النموذج لإضافة خريطة بالرابط أو رفع صورة.'
-                      : 'No custom cloud maps yet. Add one via URL, XYZ tiles, or device upload.'}
+              <div className="relative flex items-center py-1">
+                <div className="flex-grow border-t border-white/10" />
+                <span className="shrink mx-3 text-[11px] text-slate-500">
+                  {isAr ? 'أو' : 'OR'}
+                </span>
+                <div className="flex-grow border-t border-white/10" />
+              </div>
+
+              <button
+                type="button"
+                disabled={authGateBusy}
+                onClick={() => void onRequestSignIn()}
+                className="w-full min-h-[44px] rounded-xl bg-white hover:bg-slate-200 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>{isAr ? 'الدخول السريع بحساب Google للمالك' : 'Continue with Owner Google Account'}</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Navigation Tabs */}
+            <div className="px-4 sm:px-6 pt-3 pb-2 border-b border-white/10 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
+              {[
+                { id: 'analytics', label: isAr ? 'الإحصائيات والعلامات' : 'Analytics & Markers', Icon: BarChart3 },
+                { id: 'maps', label: isAr ? 'إدارة الخرائط' : 'Maps & Sources', Icon: Layers },
+                { id: 'games', label: isAr ? 'الألعاب والترتيب' : 'Games & Order', Icon: FolderOpen },
+                { id: 'ads', label: isAr ? 'إدارة الإعلانات' : 'Ad Manager', Icon: Megaphone },
+                { id: 'backup', label: isAr ? 'تصدير GitHub و JSON' : 'GitHub Export & JSON', Icon: FileJson },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setTab(t.id as AdminModalTab);
+                    setNotice(null);
+                  }}
+                  className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold shrink-0 transition-colors flex items-center gap-1.5 cursor-pointer ${
+                    tab === t.id
+                      ? 'bg-white text-slate-950'
+                      : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  <t.Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t.label}</span>
+                </button>
+              ))}
+            </div>
+
+            {notice && (
+              <div className="px-4 sm:px-6 pt-3 shrink-0">
+                <div
+                  className={`rounded-xl px-3.5 py-2.5 border text-xs flex items-center gap-2 ${
+                    notice.type === 'ok'
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                      : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                  }`}
+                >
+                  {notice.type === 'ok' ? (
+                    <Check className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{notice.text}</span>
+                </div>
+              </div>
+            )}
+
+            {/* Body */}
+            <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-6">
+              {/* TAB 1: ANALYTICS & MARKER MODERATION */}
+              {tab === 'analytics' && (
+                <div className="space-y-6">
+                  {/* KPI Stat Cards */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="rounded-2xl bg-slate-900/70 border border-white/10 p-4 space-y-1">
+                      <div className="text-[11px] font-semibold text-slate-400">
+                        {isAr ? 'إجمالي العلامات' : 'Total Markers'}
+                      </div>
+                      <div className="text-2xl font-bold text-white font-mono tabular-nums">
+                        {analyticsLoading ? '...' : analyticsDataset.total}
+                      </div>
+                    </div>
+                    <div className="rounded-2xl bg-slate-900/70 border border-white/10 p-4 space-y-1">
+                      <div className="text-[11px] font-semibold text-slate-400">
+                        {isAr ? 'العلامات المؤكدة (5+)' : 'Verified Markers (5+)'}
+                      </div>
+                      <div className="text-2xl font-bold text-emerald-400 font-mono tabular-nums">
+                        {analyticsDataset.verifiedCount}
+                      </div>
+                    </div>
+                    <div className="rounded-2xl bg-slate-900/70 border border-white/10 p-4 space-y-1">
+                      <div className="text-[11px] font-semibold text-slate-400">
+                        {isAr ? 'المحذوفة تلقائياً (-3)' : 'Auto-Deleted (-3)'}
+                      </div>
+                      <div className="text-2xl font-bold text-rose-400 font-mono tabular-nums">
+                        {analyticsDataset.autoDeletedCount}
+                      </div>
+                    </div>
+                    <div className="rounded-2xl bg-slate-900/70 border border-white/10 p-4 space-y-1">
+                      <div className="text-[11px] font-semibold text-slate-400">
+                        {isAr ? 'أكثر الخرائط نشاطاً' : 'Most Active Map'}
+                      </div>
+                      <div className="text-sm font-bold text-amber-300 truncate pt-1">
+                        {analyticsDataset.topMaps[0]
+                          ? `${analyticsDataset.topMaps[0][0]} (${analyticsDataset.topMaps[0][1]})`
+                          : '—'}
+                      </div>
+                    </div>
                   </div>
-                ) : (
-                  <div className="space-y-2">
-                    {customMaps.map((m) => {
-                      const canDelete =
-                        m.authorUid === 'local' ||
-                        (user && (user.uid === m.authorUid || user.email === 'jafar20gg@gmail.com'));
-                      return (
-                        <div
-                          key={`${m.gameId}:${m.mapId}`}
-                          className="rounded-2xl border border-white/10 bg-slate-900/55 p-3 flex items-center justify-between gap-3"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-xs sm:text-sm font-bold text-white truncate">
-                              {isAr ? m.nameAr : m.name}
+
+                  {/* Markers Moderation List */}
+                  <div className="rounded-2xl bg-slate-900/50 border border-white/10 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-sm font-bold text-white">
+                          {isAr
+                            ? `إدارة علامات الخريطة (${moderationList.length})`
+                            : `Marker Moderation (${moderationList.length})`}
+                        </h3>
+                        <p className="text-[11px] text-slate-400">
+                          {isAr
+                            ? 'تثبيت العلامات المهمة لحمايتها من الحذف التلقائي أو تعديلها وحذفها'
+                            : 'Pin important markers to protect them from auto-delete, edit details, or delete'}
+                        </p>
+                      </div>
+                      <input
+                        type="search"
+                        value={markerSearch}
+                        onChange={(e) => setMarkerSearch(e.target.value)}
+                        placeholder={isAr ? 'بحث في العلامات...' : 'Filter markers...'}
+                        className="min-h-[38px] px-3 rounded-xl bg-slate-950 border border-white/10 text-xs text-white w-full sm:w-56"
+                      />
+                    </div>
+
+                    {moderationList.length === 0 ? (
+                      <div className="py-8 text-center text-xs text-slate-400">
+                        {isAr ? 'لا توجد علامات مطابقة حالياً.' : 'No matching markers found.'}
+                      </div>
+                    ) : (
+                      <div className="space-y-2 max-h-[340px] overflow-y-auto pe-1">
+                        {moderationList.slice(0, 60).map((m) => {
+                          const isEditing = editingMarkerId === m.id;
+                          return (
+                            <div
+                              key={m.id}
+                              className="rounded-xl bg-slate-950/75 border border-white/10 p-3 space-y-2"
+                            >
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-xs sm:text-sm font-bold text-white truncate">
+                                      {m.title}
+                                    </span>
+                                    {m.pinned && (
+                                      <span className="text-[11px] font-bold text-sky-400">
+                                        {isAr ? '· مثبت' : '· Pinned'}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                                    {m.gameId}/{m.mapId} · ✅ {m.confirmCount} · ❌ {m.rejectCount} · {m.authorName}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleTogglePinMarker(m)}
+                                    title={m.pinned ? (isAr ? 'إلغاء التثبيت' : 'Unpin') : isAr ? 'تثبيت' : 'Pin'}
+                                    className={`min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center cursor-pointer ${
+                                      m.pinned
+                                        ? 'bg-sky-500/20 text-sky-300 border border-sky-400/40'
+                                        : 'bg-white/5 hover:bg-white/10 text-slate-300'
+                                    }`}
+                                  >
+                                    {m.pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+                                  </button>
+
+                                  {m.sourceScope !== 'static' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (isEditing) {
+                                          setEditingMarkerId(null);
+                                        } else {
+                                          setEditingMarkerId(m.id);
+                                          setEditMarkerTitle(m.title);
+                                          setEditMarkerGuide(m.accessGuide || '');
+                                        }
+                                      }}
+                                      title={isAr ? 'تعديل' : 'Edit'}
+                                      className="min-w-[36px] min-h-[36px] rounded-lg bg-white/5 hover:bg-white/10 text-amber-300 flex items-center justify-center cursor-pointer"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleAdminDeleteMarker(m)}
+                                    title={isAr ? 'حذف' : 'Delete'}
+                                    className="min-w-[36px] min-h-[36px] rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 flex items-center justify-center cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {isEditing && (
+                                <div className="pt-2 border-t border-white/10 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  <input
+                                    type="text"
+                                    maxLength={100}
+                                    value={editMarkerTitle}
+                                    onChange={(e) => setEditMarkerTitle(e.target.value)}
+                                    className="min-h-[38px] px-2.5 rounded-lg bg-slate-900 border border-white/10 text-xs text-white"
+                                  />
+                                  <div className="flex gap-1.5">
+                                    <input
+                                      type="text"
+                                      maxLength={500}
+                                      value={editMarkerGuide}
+                                      onChange={(e) => setEditMarkerGuide(e.target.value)}
+                                      placeholder={isAr ? 'طريقة الوصول...' : 'Access guide...'}
+                                      className="flex-1 min-h-[38px] px-2.5 rounded-lg bg-slate-900 border border-white/10 text-xs text-white"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleSaveMarkerEdit(m)}
+                                      className="min-h-[38px] px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer"
+                                    >
+                                      {isAr ? 'حفظ' : 'Save'}
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
                             </div>
-                            <div className="text-[11px] text-slate-400 truncate">
-                              {m.gameId} · {m.sourceType === 'xyz_tiles' ? 'XYZ Tiles' : m.sourceType === 'uploaded_image' ? 'Image Upload' : 'External / Relative URL'}
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 2: MAPS & MULTI-SOURCE UPLOADER */}
+              {tab === 'maps' && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                  <form
+                    onSubmit={handleSaveMapSubmit}
+                    className="lg:col-span-7 space-y-4 bg-slate-900/50 border border-white/10 rounded-2xl p-4"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-white">
+                        {isAr ? 'إضافة خريطة جديدة' : 'Add High-Res Map'}
+                      </h3>
+                      <div className="flex gap-1 bg-slate-950 p-1 rounded-xl border border-white/10">
+                        <button
+                          type="button"
+                          onClick={() => setMapMode('external')}
+                          className={`min-h-[34px] px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                            mapMode === 'external' ? 'bg-amber-400 text-slate-950' : 'text-slate-300'
+                          }`}
+                        >
+                          <Link2 className="w-3.5 h-3.5" />
+                          <span>{isAr ? 'رابط خارجي' : 'External URL'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMapMode('upload')}
+                          className={`min-h-[34px] px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                            mapMode === 'upload' ? 'bg-amber-400 text-slate-950' : 'text-slate-300'
+                          }`}
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>{isAr ? 'رفع من الجهاز' : 'Upload File'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">
+                          {isAr ? 'اللعبة المستهدفة' : 'Target Game'}
+                        </label>
+                        <select
+                          value={mapTargetGameId}
+                          onChange={(e) => setMapTargetGameId(e.target.value)}
+                          className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs sm:text-sm"
+                        >
+                          {exploreGames.map((g) => (
+                            <option key={g.id} value={g.id}>
+                              {isAr ? g.nameAr : g.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">
+                          {isAr ? 'اسم الخريطة' : 'Map Name'}
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          maxLength={80}
+                          value={mapName}
+                          onChange={(e) => setMapName(e.target.value)}
+                          placeholder={isAr ? 'مثال: Vice Beach' : 'e.g., West Elizabeth'}
+                          className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">
+                          {isAr ? 'الاسم بالعربية (اختياري)' : 'Arabic Name (optional)'}
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={80}
+                          value={mapNameAr}
+                          onChange={(e) => setMapNameAr(e.target.value)}
+                          className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">
+                          {isAr ? 'وصف مختصر (اختياري)' : 'Description (optional)'}
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={300}
+                          value={mapDesc}
+                          onChange={(e) => setMapDesc(e.target.value)}
+                          className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    {mapMode === 'external' ? (
+                      <div className="space-y-3 pt-1">
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setExternalKind('image_url')}
+                            className={`min-h-[40px] px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                              externalKind === 'image_url'
+                                ? 'bg-white text-slate-950 border-white'
+                                : 'bg-slate-950 text-slate-300 border-white/10'
+                            }`}
+                          >
+                            <ImageIcon className="w-3.5 h-3.5" />
+                            <span>{isAr ? 'رابط صورة عالية الدقة' : 'High-Res Image URL'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setExternalKind('xyz_tiles')}
+                            className={`min-h-[40px] px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                              externalKind === 'xyz_tiles'
+                                ? 'bg-white text-slate-950 border-white'
+                                : 'bg-slate-950 text-slate-300 border-white/10'
+                            }`}
+                          >
+                            <Layers className="w-3.5 h-3.5" />
+                            <span>{isAr ? 'خرائط مقسمة XYZ Tiles' : 'XYZ Tile Layer'}</span>
+                          </button>
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <label className="text-xs font-semibold text-slate-300">
+                              {externalKind === 'xyz_tiles'
+                                ? isAr
+                                  ? 'مسار البلاطات المحلي أو CDN'
+                                  : 'Local XYZ Path or CDN URL'
+                                : isAr
+                                ? 'رابط الصورة المباشر أو مسار نسبي'
+                                : 'Direct Image URL or Relative Path'}
+                            </label>
+                            {externalKind === 'xyz_tiles' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const cleanMapSlug =
+                                    mapName
+                                      .toLowerCase()
+                                      .trim()
+                                      .replace(/[^a-z0-9_-]+/g, '_')
+                                      .replace(/^_+|_+$/g, '') || 'custom_map';
+                                  setExternalUrl(`./maps/${mapTargetGameId}/${cleanMapSlug}/{z}/{x}/{y}.png`);
+                                }}
+                                className="text-[11px] font-bold text-amber-300 hover:text-amber-200 flex items-center gap-1 cursor-pointer"
+                              >
+                                <FolderOpen className="w-3 h-3" />
+                                <span>{isAr ? 'قالب ./maps/ المحلي' : 'Use ./maps/ template'}</span>
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              required
+                              value={externalUrl}
+                              onChange={(e) => setExternalUrl(e.target.value)}
+                              dir="ltr"
+                              className="flex-1 min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs sm:text-sm font-mono"
+                            />
+                            {externalKind === 'image_url' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleDetectExternalDimensions()}
+                                className="min-h-[44px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 shrink-0 cursor-pointer"
+                              >
+                                {isAr ? 'ضبط الأبعاد' : 'Auto Fit'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {externalKind === 'xyz_tiles' ? (
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                            <div>
+                              <label className="text-[11px] text-slate-400 block mb-1">Min Zoom</label>
+                              <input
+                                type="number"
+                                value={minZoom}
+                                onChange={(e) => setMinZoom(Number(e.target.value))}
+                                className="w-full min-h-[40px] px-2.5 rounded-lg bg-slate-950 border border-white/10 text-white text-xs font-mono tabular-nums"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[11px] text-slate-400 block mb-1">Native Zoom</label>
+                              <input
+                                type="number"
+                                value={maxNativeZoom}
+                                onChange={(e) => setMaxNativeZoom(Number(e.target.value))}
+                                className="w-full min-h-[40px] px-2.5 rounded-lg bg-slate-950 border border-white/10 text-white text-xs font-mono tabular-nums"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[11px] text-slate-400 block mb-1">Max Zoom</label>
+                              <input
+                                type="number"
+                                value={maxZoom}
+                                onChange={(e) => setMaxZoom(Number(e.target.value))}
+                                className="w-full min-h-[40px] px-2.5 rounded-lg bg-slate-950 border border-white/10 text-white text-xs font-mono tabular-nums"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[11px] text-slate-400 block mb-1">Tile px</label>
+                              <input
+                                type="number"
+                                value={tileSize}
+                                onChange={(e) => setTileSize(Number(e.target.value))}
+                                className="w-full min-h-[40px] px-2.5 rounded-lg bg-slate-950 border border-white/10 text-white text-xs font-mono tabular-nums"
+                              />
                             </div>
                           </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onSelectExploreMap(m.gameId, m.mapId);
-                                onClose();
-                              }}
-                              className="min-h-[38px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold text-white cursor-pointer"
-                            >
-                              {isAr ? 'فتح' : 'Open'}
-                            </button>
-                            {canDelete && (
+                        ) : (
+                          <div className="grid grid-cols-2 gap-3">
+                            <div>
+                              <label className="text-[11px] text-slate-400 block mb-1">
+                                {isAr ? 'العرض الافتراضي (X)' : 'Width (X)'}
+                              </label>
+                              <input
+                                type="number"
+                                min={100}
+                                max={10000}
+                                value={coordW}
+                                onChange={(e) => setCoordW(Number(e.target.value))}
+                                className="w-full min-h-[40px] px-3 rounded-lg bg-slate-950 border border-white/10 text-white text-xs font-mono tabular-nums"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[11px] text-slate-400 block mb-1">
+                                {isAr ? 'الارتفاع الافتراضي (Z)' : 'Height (Z)'}
+                              </label>
+                              <input
+                                type="number"
+                                min={100}
+                                max={10000}
+                                value={coordH}
+                                onChange={(e) => setCoordH(Number(e.target.value))}
+                                className="w-full min-h-[40px] px-3 rounded-lg bg-slate-950 border border-white/10 text-white text-xs font-mono tabular-nums"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-3 pt-1">
+                        <label className="block border border-dashed border-white/20 hover:border-amber-400/60 rounded-2xl p-5 text-center cursor-pointer bg-slate-950/60 transition-colors">
+                          <Upload className="w-6 h-6 text-amber-400 mx-auto mb-2" />
+                          <div className="text-xs font-bold text-white">
+                            {isAr
+                              ? 'اضغط لاختيار صورة خريطة (PNG / JPG / WebP)'
+                              : 'Choose map image file (PNG / JPG / WebP)'}
+                          </div>
+                          <input
+                            ref={fileInputRef}
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            onChange={(e) => void handleUploadFilePick(e)}
+                            className="hidden"
+                          />
+                        </label>
+
+                        {preparedUpload && (
+                          <div className="rounded-xl bg-slate-950 border border-emerald-500/30 p-3 text-xs text-slate-200 flex items-center justify-between tabular-nums">
+                            <span>
+                              {preparedUpload.naturalWidth}×{preparedUpload.naturalHeight}px
+                            </span>
+                            <span className="text-emerald-400 font-mono">
+                              {(preparedUpload.byteLength / 1024).toFixed(0)} KB · {preparedUpload.chunks.length} chunks
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="w-full min-h-[44px] rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      {busy
+                        ? isAr
+                          ? 'جارٍ الحفظ السحابي...'
+                          : 'Saving to cloud...'
+                        : isAr
+                        ? 'حفظ الخريطة ونشرها للجميع'
+                        : 'Publish Map to Cloud'}
+                    </button>
+                  </form>
+
+                  <div className="lg:col-span-5 space-y-3">
+                    <h3 className="text-sm font-bold text-white">
+                      {isAr ? `الخرائط المضافة (${customMaps.length})` : `Custom Maps (${customMaps.length})`}
+                    </h3>
+                    {customMaps.length === 0 ? (
+                      <div className="rounded-2xl border border-white/10 bg-slate-900/40 p-5 text-xs text-slate-400 text-center">
+                        {isAr ? 'لم تُضف خرائط مخصصة بعد.' : 'No custom maps yet.'}
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {customMaps.map((m) => (
+                          <div
+                            key={`${m.gameId}:${m.mapId}`}
+                            className="rounded-2xl border border-white/10 bg-slate-900/55 p-3 flex items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs sm:text-sm font-bold text-white truncate">
+                                {isAr ? m.nameAr : m.name}
+                              </div>
+                              <div className="text-[11px] text-slate-400 truncate">
+                                {m.gameId} · {m.sourceType}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSelectExploreMap(m.gameId, m.mapId);
+                                  onClose();
+                                }}
+                                className="min-h-[38px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold text-white cursor-pointer"
+                              >
+                                {isAr ? 'فتح' : 'Open'}
+                              </button>
                               <button
                                 type="button"
                                 disabled={busy}
@@ -1055,420 +1616,616 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 3: GAMES & ORDER MANAGER */}
+              {tab === 'games' && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                  <form
+                    onSubmit={handleSaveGameSubmit}
+                    className="lg:col-span-6 space-y-4 bg-slate-900/50 border border-white/10 rounded-2xl p-4"
+                  >
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-bold text-white">
+                        {editingGameId
+                          ? isAr
+                            ? 'تعديل اللعبة'
+                            : 'Edit Custom Game'
+                          : isAr
+                          ? 'إضافة لعبة جديدة'
+                          : 'Add New Game'}
+                      </h3>
+                      {editingGameId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingGameId(undefined);
+                            setGameName('');
+                            setGameNameAr('');
+                            setGameBadge('');
+                            setGameDesc('');
+                          }}
+                          className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          {isAr ? 'إلغاء التعديل' : 'Cancel Edit'}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">
+                          {isAr ? 'اسم اللعبة (English)' : 'Game Name (EN)'}
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          maxLength={80}
+                          value={gameName}
+                          onChange={(e) => setGameName(e.target.value)}
+                          placeholder="Red Dead Redemption 2"
+                          className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">
+                          {isAr ? 'اسم اللعبة (العربية)' : 'Game Name (AR)'}
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={80}
+                          value={gameNameAr}
+                          onChange={(e) => setGameNameAr(e.target.value)}
+                          className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">
+                          {isAr ? 'اختصار / شارة جانبية' : 'Short Tag'}
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={24}
+                          value={gameBadge}
+                          onChange={(e) => setGameBadge(e.target.value)}
+                          className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">
+                          {isAr ? 'اللون المميز' : 'Accent Color'}
+                        </label>
+                        <div className="flex items-center gap-2 min-h-[44px]">
+                          {ACCENT_SWATCHES.map((hex) => (
+                            <button
+                              key={hex}
+                              type="button"
+                              onClick={() => setGameAccent(hex)}
+                              className={`w-7 h-7 rounded-full border-2 transition-transform cursor-pointer ${
+                                gameAccent === hex ? 'border-white scale-110' : 'border-transparent'
+                              }`}
+                              style={{ backgroundColor: hex }}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-xs font-semibold text-slate-300 block mb-1">
+                        {isAr ? 'وصف مختصر' : 'Description'}
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={300}
+                        value={gameDesc}
+                        onChange={(e) => setGameDesc(e.target.value)}
+                        className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="w-full min-h-[44px] rounded-xl bg-white hover:bg-slate-200 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>
+                        {editingGameId
+                          ? isAr
+                            ? 'تحديث اللعبة'
+                            : 'Update Game'
+                          : isAr
+                          ? 'إضافة اللعبة سحابياً'
+                          : 'Create Cloud Game'}
+                      </span>
+                    </button>
+                  </form>
+
+                  <div className="lg:col-span-6 space-y-2.5">
+                    <h3 className="text-sm font-bold text-white">
+                      {isAr ? 'ترتيب الألعاب في المنصة' : 'Platform Game Order'}
+                    </h3>
+                    {games.map((g, idx) => {
+                      const isLocalGame = g.authorUid === 'local';
+                      const canManage = !g.isBuiltIn;
+                      return (
+                        <div
+                          key={g.id}
+                          className="rounded-2xl border border-white/10 bg-slate-900/55 p-3 flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span
+                              className="w-2.5 h-8 rounded-full shrink-0"
+                              style={{ backgroundColor: g.accentColor || '#38bdf8' }}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs sm:text-sm font-bold text-white truncate">
+                                {isAr ? g.nameAr : g.name}
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                {g.isBuiltIn ? (isAr ? 'أساسية' : 'Built-in') : isLocalGame ? (isAr ? 'محلية' : 'Local') : isAr ? 'مخصصة' : 'Custom'} · #{idx + 1}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => void handleMoveGame(idx, -1)}
+                              aria-label="Move up"
+                              className="min-w-[38px] min-h-[38px] rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                            >
+                              <ArrowUp className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === games.length - 1}
+                              onClick={() => void handleMoveGame(idx, 1)}
+                              aria-label="Move down"
+                              className="min-w-[38px] min-h-[38px] rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                            >
+                              <ArrowDown className="w-4 h-4" />
+                            </button>
+                            {canManage && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingGameId(g.id);
+                                    setGameName(g.name);
+                                    setGameNameAr(g.nameAr);
+                                    setGameBadge(g.badgeText);
+                                    setGameDesc(g.description || '');
+                                    setGameAccent(g.accentColor || '#fbbf24');
+                                  }}
+                                  aria-label="Edit game"
+                                  className="min-w-[38px] min-h-[38px] rounded-lg bg-white/5 hover:bg-white/15 text-sky-400 flex items-center justify-center cursor-pointer"
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteGame(g.id, isLocalGame)}
+                                  aria-label="Delete game"
+                                  className="min-w-[38px] min-h-[38px] rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 flex items-center justify-center cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </>
                             )}
                           </div>
                         </div>
                       );
                     })}
                   </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* TAB 2: GAMES & ORDER MANAGER */}
-          {tab === 'games' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              <form
-                onSubmit={handleSaveGameSubmit}
-                className="lg:col-span-6 space-y-4 bg-slate-900/50 border border-white/10 rounded-2xl p-4"
-              >
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-white">
-                    {editingGameId
-                      ? isAr
-                        ? 'تعديل اللعبة'
-                        : 'Edit Custom Game'
-                      : isAr
-                      ? 'إضافة لعبة جديدة'
-                      : 'Add New Game'}
-                  </h3>
-                  {editingGameId && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingGameId(undefined);
-                        setGameName('');
-                        setGameNameAr('');
-                        setGameBadge('');
-                        setGameDesc('');
-                      }}
-                      className="text-xs text-slate-400 hover:text-white cursor-pointer"
-                    >
-                      {isAr ? 'إلغاء التعديل' : 'Cancel Edit'}
-                    </button>
-                  )}
                 </div>
+              )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs font-semibold text-slate-300 block mb-1">
-                      {isAr ? 'اسم اللعبة (English)' : 'Game Name (EN)'}
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      maxLength={80}
-                      value={gameName}
-                      onChange={(e) => setGameName(e.target.value)}
-                      placeholder="Red Dead Redemption 2"
-                      className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs font-semibold text-slate-300 block mb-1">
-                      {isAr ? 'اسم اللعبة (العربية)' : 'Game Name (AR)'}
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={80}
-                      value={gameNameAr}
-                      onChange={(e) => setGameNameAr(e.target.value)}
-                      placeholder="ريد ديد ريدمبشن 2"
-                      className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
-                    />
-                  </div>
-                </div>
+              {/* TAB 4: AD & ADSENSE MANAGER */}
+              {tab === 'ads' && (
+                <form onSubmit={(e) => void handleSaveAdsSubmit(e)} className="space-y-5">
+                  <div className="rounded-2xl bg-slate-900/55 border border-white/10 p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-sm font-bold text-white">
+                          {isAr ? 'إعدادات الإعلانات والربح' : 'Site Advertising & AdSense Manager'}
+                        </h3>
+                        <p className="text-xs text-slate-400">
+                          {isAr
+                            ? 'تظهر الإعلانات بشكل أنيق خارج مساحة الخريطة ولا تغطيها أبداً.'
+                            : 'Ads render cleanly outside the map canvas and never obstruct map controls.'}
+                        </p>
+                      </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs font-semibold text-slate-300 block mb-1">
-                      {isAr ? 'اختصار / شارة جانبية' : 'Short Tag'}
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={24}
-                      value={gameBadge}
-                      onChange={(e) => setGameBadge(e.target.value)}
-                      placeholder="RDR2"
-                      className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs font-semibold text-slate-300 block mb-1">
-                      {isAr ? 'اللون المميز' : 'Accent Color'}
-                    </label>
-                    <div className="flex items-center gap-2 min-h-[44px]">
-                      {ACCENT_SWATCHES.map((hex) => (
-                        <button
-                          key={hex}
-                          type="button"
-                          onClick={() => setGameAccent(hex)}
-                          className={`w-7 h-7 rounded-full border-2 transition-transform cursor-pointer ${
-                            gameAccent === hex ? 'border-white scale-110' : 'border-transparent'
-                          }`}
-                          style={{ backgroundColor: hex }}
-                        />
-                      ))}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftAds((prev) => ({ ...prev, enabled: !prev.enabled }))
+                        }
+                        className={`min-h-[42px] px-4 rounded-xl font-bold text-xs transition-colors cursor-pointer ${
+                          draftAds.enabled
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'bg-slate-800 text-slate-300 border border-white/10'
+                        }`}
+                      >
+                        {draftAds.enabled
+                          ? isAr
+                            ? 'الإعلانات مفعّلة ✓'
+                            : 'Ads Enabled ✓'
+                          : isAr
+                          ? 'الإعلانات متوقفة'
+                          : 'Ads Disabled'}
+                      </button>
                     </div>
-                  </div>
-                </div>
 
-                <div>
-                  <label className="text-xs font-semibold text-slate-300 block mb-1">
-                    {isAr ? 'وصف مختصر' : 'Description'}
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={300}
-                    value={gameDesc}
-                    onChange={(e) => setGameDesc(e.target.value)}
-                    placeholder={isAr ? 'كنوز، أسرار، مواقع نادرة...' : 'Treasures, secrets, rare spots...'}
-                    className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full min-h-[44px] rounded-xl bg-white hover:bg-slate-200 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>
-                    {editingGameId
-                      ? isAr
-                        ? 'تحديث اللعبة'
-                        : 'Update Game'
-                      : isAr
-                      ? 'إضافة اللعبة سحابياً'
-                      : 'Create Cloud Game'}
-                  </span>
-                </button>
-              </form>
-
-              {/* Reorder / Manage Existing Games */}
-              <div className="lg:col-span-6 space-y-2.5">
-                <h3 className="text-sm font-bold text-white">
-                  {isAr ? 'ترتيب الألعاب في المنصة' : 'Platform Game Order'}
-                </h3>
-                {games.map((g, idx) => {
-                  const isLocalGame = g.authorUid === 'local';
-                  const canManage =
-                    !g.isBuiltIn &&
-                    (isLocalGame ||
-                      (user && (user.uid === g.authorUid || user.email === 'jafar20gg@gmail.com')));
-
-                  return (
-                    <div
-                      key={g.id}
-                      className="rounded-2xl border border-white/10 bg-slate-900/55 p-3 flex items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span
-                          className="w-2.5 h-8 rounded-full shrink-0"
-                          style={{ backgroundColor: g.accentColor || '#38bdf8' }}
-                        />
-                        <div className="min-w-0">
-                          <div className="text-xs sm:text-sm font-bold text-white truncate">
-                            {isAr ? g.nameAr : g.name}
-                          </div>
-                          <div className="text-[11px] text-slate-400">
-                            {g.isBuiltIn ? (isAr ? 'أساسية' : 'Built-in') : isLocalGame ? (isAr ? 'محلية' : 'Local Draft') : isAr ? 'مخصصة' : 'Custom'} · #{idx + 1}
-                          </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1.5">
+                          {isAr ? 'نوع الإعلان' : 'Ad Format'}
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          {(['banner', 'adsense'] as AdBannerMode[]).map((mode) => (
+                            <button
+                              key={mode}
+                              type="button"
+                              onClick={() => setDraftAds((p) => ({ ...p, mode }))}
+                              className={`min-h-[42px] px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+                                draftAds.mode === mode
+                                  ? 'bg-amber-400 text-slate-950 border-amber-300'
+                                  : 'bg-slate-950 text-slate-300 border-white/10'
+                              }`}
+                            >
+                              {mode === 'banner'
+                                ? isAr
+                                  ? 'بانر صورة + رابط'
+                                  : 'Custom Banner'
+                                : 'Google AdSense'}
+                            </button>
+                          ))}
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => void handleMoveGame(idx, -1)}
-                          aria-label="Move up"
-                          className="min-w-[38px] min-h-[38px] rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1.5">
+                          {isAr ? 'مكان العرض' : 'Placement'}
+                        </label>
+                        <select
+                          value={draftAds.placement}
+                          onChange={(e) =>
+                            setDraftAds((p) => ({
+                              ...p,
+                              placement: e.target.value as AdBannerPlacement,
+                            }))
+                          }
+                          className="w-full min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs sm:text-sm"
                         >
-                          <ArrowUp className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === games.length - 1}
-                          onClick={() => void handleMoveGame(idx, 1)}
-                          aria-label="Move down"
-                          className="min-w-[38px] min-h-[38px] rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 disabled:opacity-30 flex items-center justify-center cursor-pointer"
-                        >
-                          <ArrowDown className="w-4 h-4" />
-                        </button>
-                        {canManage && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingGameId(g.id);
-                                setGameName(g.name);
-                                setGameNameAr(g.nameAr);
-                                setGameBadge(g.badgeText);
-                                setGameDesc(g.description || '');
-                                setGameAccent(g.accentColor || '#fbbf24');
-                              }}
-                              aria-label="Edit game"
-                              className="min-w-[38px] min-h-[38px] rounded-lg bg-white/5 hover:bg-white/15 text-sky-400 flex items-center justify-center cursor-pointer"
-                            >
-                              <Edit3 className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteGame(g.id, isLocalGame)}
-                              aria-label="Delete game"
-                              className="min-w-[38px] min-h-[38px] rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 flex items-center justify-center cursor-pointer"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </>
-                        )}
+                          <option value="bottom_strip">
+                            {isAr ? 'شريط سفلي نحيف (قابل للإغلاق)' : 'Slim Bottom Strip (Dismissible)'}
+                          </option>
+                          <option value="top_strip">
+                            {isAr ? 'شريط علوي تحت الرأس' : 'Top Strip Below Header'}
+                          </option>
+                          <option value="game_hub">
+                            {isAr ? 'داخل قائمة مركز الألعاب' : 'Inside Game Hub Modal'}
+                          </option>
+                        </select>
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
 
-          {/* TAB 3: GITHUB STATIC EXPORT, COPY CODE & IMPORT JSON */}
-          {tab === 'backup' && (
-            <div className="space-y-5">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {/* 1. Export Active Map Full JSON */}
-                <div className="rounded-2xl border border-white/10 bg-slate-900/50 p-5 space-y-4">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2.5 text-white">
-                      <FileJson className="w-5 h-5 text-amber-400 shrink-0" />
-                      <h3 className="text-sm font-bold">
-                        {isAr ? 'ملف الخريطة الكامل للرفع على GitHub' : 'Active Map Static JSON'}
-                      </h3>
+                    {draftAds.mode === 'banner' ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="text-xs font-semibold text-slate-300 block mb-1">
+                            {isAr ? 'نص / عنوان الإعلان' : 'Banner Title'}
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={120}
+                            value={draftAds.title}
+                            onChange={(e) =>
+                              setDraftAds((p) => ({ ...p, title: e.target.value }))
+                            }
+                            placeholder={isAr ? 'عرض خاص أو رعاية...' : 'Sponsored offer...'}
+                            className="w-full min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs sm:text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs font-semibold text-slate-300 block mb-1">
+                            {isAr ? 'رابط صورة البانر' : 'Banner Image URL'}
+                          </label>
+                          <input
+                            type="text"
+                            dir="ltr"
+                            value={draftAds.imageUrl}
+                            onChange={(e) =>
+                              setDraftAds((p) => ({ ...p, imageUrl: e.target.value }))
+                            }
+                            placeholder="https://... or ./assets/..."
+                            className="w-full min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs font-semibold text-slate-300 block mb-1">
+                            {isAr ? 'الرابط عند النقر' : 'Target Link URL'}
+                          </label>
+                          <input
+                            type="text"
+                            dir="ltr"
+                            value={draftAds.linkUrl}
+                            onChange={(e) =>
+                              setDraftAds((p) => ({ ...p, linkUrl: e.target.value }))
+                            }
+                            placeholder="https://..."
+                            className="w-full min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-mono"
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        <div>
+                          <label className="text-xs font-semibold text-slate-300 block mb-1">
+                            {isAr
+                              ? 'لصق كود AdSense لاستخراج المعرّفات بأمان (اختياري)'
+                              : 'Paste AdSense Snippet to Extract IDs Safely (optional)'}
+                          </label>
+                          <div className="flex gap-2">
+                            <textarea
+                              rows={2}
+                              dir="ltr"
+                              value={adSenseSnippet}
+                              onChange={(e) => setAdSenseSnippet(e.target.value)}
+                              placeholder='<ins class="adsbygoogle" data-ad-client="ca-pub-..." data-ad-slot="1234567890"></ins>'
+                              className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-mono resize-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={handleParseAdSenseSnippet}
+                              className="px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-amber-300 shrink-0 cursor-pointer"
+                            >
+                              {isAr ? 'استخراج' : 'Parse'}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="text-xs font-semibold text-slate-300 block mb-1">
+                              Publisher ID (`ca-pub-...`)
+                            </label>
+                            <input
+                              type="text"
+                              dir="ltr"
+                              value={draftAds.adClient}
+                              onChange={(e) =>
+                                setDraftAds((p) => ({ ...p, adClient: e.target.value.trim() }))
+                              }
+                              placeholder="ca-pub-0000000000000000"
+                              className="w-full min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-xs font-semibold text-slate-300 block mb-1">
+                              Ad Slot ID
+                            </label>
+                            <input
+                              type="text"
+                              dir="ltr"
+                              value={draftAds.adSlot}
+                              onChange={(e) =>
+                                setDraftAds((p) => ({ ...p, adSlot: e.target.value.trim() }))
+                              }
+                              placeholder="1234567890"
+                              className="w-full min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-mono"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Live Ad Preview */}
+                    <div className="space-y-1.5 pt-2">
+                      <span className="text-[11px] font-semibold text-slate-400 block">
+                        {isAr ? 'معاينة الإعلان:' : 'Live Preview:'}
+                      </span>
+                      <div className="rounded-xl overflow-hidden border border-white/10 bg-slate-950">
+                        <AdBannerBar
+                          config={{ ...draftAds, enabled: true }}
+                          variant={draftAds.placement}
+                          lang={lang}
+                        />
+                      </div>
                     </div>
-                    <p className="text-[11px] font-mono text-slate-400" dir="ltr">
-                      public/data/maps/{activeGameId}_{activeMapId}.json
-                    </p>
-                  </div>
 
-                  <p className="text-xs text-slate-300 leading-relaxed">
-                    {activeGameId === 'arma_reforger'
-                      ? isAr
-                        ? 'بيانات Arma Reforger التكتيكية محفوظة في إعدادات Arma الخاصة. اختر أي خريطة استكشافية لتصدير ملفها.'
-                        : 'Select an exploration map (e.g. GTA 6) to export its standalone static map & markers JSON.'
-                      : isAr
-                      ? `يتضمن إعدادات الخريطة وكل العلامات الحالية (${activeMapMarkers.length}) لتثبيتها لجميع الزوار.`
-                      : `Contains full map config and ${activeMapMarkers.length} merged markers for static GitHub Pages hosting.`}
-                  </p>
-
-                  <div className="grid grid-cols-2 gap-2">
                     <button
-                      type="button"
-                      disabled={activeGameId === 'arma_reforger'}
-                      onClick={handleExportActiveMapJson}
-                      className="min-h-[44px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                      type="submit"
+                      disabled={busy}
+                      className="w-full sm:w-auto min-h-[44px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                     >
-                      <Download className="w-4 h-4 shrink-0" />
-                      <span>{isAr ? 'تصدير ملف JSON للخريطة' : 'Export Map JSON'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={activeGameId === 'arma_reforger'}
-                      onClick={() => void copyJsonText('map', mapJsonText)}
-                      className="min-h-[44px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white font-bold text-xs flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer"
-                    >
-                      {copiedTarget === 'map' ? <Check className="w-4 h-4 text-emerald-400 shrink-0" /> : <Copy className="w-4 h-4 shrink-0" />}
+                      <Save className="w-4 h-4" />
                       <span>
-                        {copiedTarget === 'map'
+                        {busy
                           ? isAr
-                            ? 'تم النسخ!'
-                            : 'Copied!'
+                            ? 'جارٍ الحفظ...'
+                            : 'Saving...'
                           : isAr
-                          ? 'نسخ الكود'
-                          : 'Copy Code'}
+                          ? 'حفظ وتطبيق إعدادات الإعلانات'
+                          : 'Save & Apply Ad Settings'}
                       </span>
                     </button>
                   </div>
+                </form>
+              )}
 
-                  <button
-                    type="button"
-                    onClick={() => setPreviewTarget((v) => (v === 'map' ? null : 'map'))}
-                    className="text-xs font-semibold text-slate-400 hover:text-white flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Code2 className="w-3.5 h-3.5" />
-                    <span>{previewTarget === 'map' ? (isAr ? 'إخفاء المعاينة' : 'Hide JSON preview') : isAr ? 'معاينة الكود' : 'Preview JSON code'}</span>
-                  </button>
+              {/* TAB 5: GITHUB STATIC EXPORT, COPY CODE & IMPORT JSON */}
+              {tab === 'backup' && (
+                <div className="space-y-5">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="rounded-2xl border border-white/10 bg-slate-900/50 p-5 space-y-4">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2.5 text-white">
+                          <FileJson className="w-5 h-5 text-amber-400 shrink-0" />
+                          <h3 className="text-sm font-bold">
+                            {isAr ? 'ملف الخريطة الكامل للرفع على GitHub' : 'Active Map Static JSON'}
+                          </h3>
+                        </div>
+                        <p className="text-[11px] font-mono text-slate-400" dir="ltr">
+                          public/data/maps/{activeGameId}_{activeMapId}.json
+                        </p>
+                      </div>
 
-                  {previewTarget === 'map' && (
-                    <pre
-                      dir="ltr"
-                      className="max-h-48 overflow-auto rounded-xl bg-slate-950 border border-white/10 p-3 text-[11px] font-mono text-slate-200 leading-relaxed"
-                    >
-                      {mapJsonText}
-                    </pre>
-                  )}
-                </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        {activeGameId === 'arma_reforger'
+                          ? isAr
+                            ? 'اختر أي خريطة استكشافية لتصدير ملفها.'
+                            : 'Select an exploration map (e.g. GTA 6) to export its standalone static map JSON.'
+                          : isAr
+                          ? `يتضمن إعدادات الخريطة وكل العلامات الحالية (${activeMapMarkers.length}).`
+                          : `Contains full map config and ${activeMapMarkers.length} merged markers.`}
+                      </p>
 
-                {/* 2. Export Master games.json Catalog */}
-                <div className="rounded-2xl border border-white/10 bg-slate-900/50 p-5 space-y-4">
-                  <div className="space-y-1">
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={activeGameId === 'arma_reforger'}
+                          onClick={handleExportActiveMapJson}
+                          className="min-h-[44px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                        >
+                          <Download className="w-4 h-4 shrink-0" />
+                          <span>{isAr ? 'تصدير الخريطة' : 'Export Map JSON'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={activeGameId === 'arma_reforger'}
+                          onClick={() => void copyJsonText('map', mapJsonText)}
+                          className="min-h-[44px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white font-bold text-xs flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                        >
+                          {copiedTarget === 'map' ? <Check className="w-4 h-4 text-emerald-400 shrink-0" /> : <Copy className="w-4 h-4 shrink-0" />}
+                          <span>{copiedTarget === 'map' ? (isAr ? 'تم النسخ!' : 'Copied!') : isAr ? 'نسخ الكود' : 'Copy Code'}</span>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTarget((v) => (v === 'map' ? null : 'map'))}
+                        className="text-xs font-semibold text-slate-400 hover:text-white flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Code2 className="w-3.5 h-3.5" />
+                        <span>{previewTarget === 'map' ? (isAr ? 'إخفاء المعاينة' : 'Hide preview') : isAr ? 'معاينة الكود' : 'Preview JSON'}</span>
+                      </button>
+
+                      {previewTarget === 'map' && (
+                        <pre dir="ltr" className="max-h-48 overflow-auto rounded-xl bg-slate-950 border border-white/10 p-3 text-[11px] font-mono text-slate-200">
+                          {mapJsonText}
+                        </pre>
+                      )}
+                    </div>
+
+                    <div className="rounded-2xl border border-white/10 bg-slate-900/50 p-5 space-y-4">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2.5 text-white">
+                          <FileJson className="w-5 h-5 text-sky-400 shrink-0" />
+                          <h3 className="text-sm font-bold">
+                            {isAr ? 'ملف فهرس الألعاب والإعلانات (games.json)' : 'Master Catalog (games.json)'}
+                          </h3>
+                        </div>
+                        <p className="text-[11px] font-mono text-slate-400" dir="ltr">
+                          public/data/games.json
+                        </p>
+                      </div>
+
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        {isAr
+                          ? `يتضمن الألعاب (${games.length})، ترتيبها، الخرائط، وإعدادات الإعلانات.`
+                          : `Includes ${games.length} games, ordering, maps, and current AdsConfig.`}
+                      </p>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={handleExportGamesJson}
+                          className="min-h-[44px] px-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Download className="w-4 h-4 shrink-0" />
+                          <span>{isAr ? 'تصدير games.json' : 'Export games.json'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void copyJsonText('games', gamesJsonText)}
+                          className="min-h-[44px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          {copiedTarget === 'games' ? <Check className="w-4 h-4 text-emerald-400 shrink-0" /> : <Copy className="w-4 h-4 shrink-0" />}
+                          <span>{copiedTarget === 'games' ? (isAr ? 'تم النسخ!' : 'Copied!') : isAr ? 'نسخ الكود' : 'Copy Code'}</span>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTarget((v) => (v === 'games' ? null : 'games'))}
+                        className="text-xs font-semibold text-slate-400 hover:text-white flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Code2 className="w-3.5 h-3.5" />
+                        <span>{previewTarget === 'games' ? (isAr ? 'إخفاء المعاينة' : 'Hide preview') : isAr ? 'معاينة الكود' : 'Preview JSON'}</span>
+                      </button>
+
+                      {previewTarget === 'games' && (
+                        <pre dir="ltr" className="max-h-48 overflow-auto rounded-xl bg-slate-950 border border-white/10 p-3 text-[11px] font-mono text-slate-200">
+                          {gamesJsonText}
+                        </pre>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-white/10 bg-slate-900/50 p-5 space-y-3">
                     <div className="flex items-center gap-2.5 text-white">
-                      <FileJson className="w-5 h-5 text-sky-400 shrink-0" />
+                      <Upload className="w-5 h-5 text-emerald-400 shrink-0" />
                       <h3 className="text-sm font-bold">
-                        {isAr ? 'ملف فهرس الألعاب والخرائط (games.json)' : 'Master Catalog (games.json)'}
+                        {isAr ? 'استيراد علامات من ملف JSON' : 'Import Markers from JSON'}
                       </h3>
                     </div>
-                    <p className="text-[11px] font-mono text-slate-400" dir="ltr">
-                      public/data/games.json
-                    </p>
+
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                      <label className="flex-1 border border-dashed border-white/20 hover:border-amber-400/50 rounded-xl p-3 text-center cursor-pointer text-xs text-slate-200 font-semibold">
+                        {isAr ? 'اختر ملف JSON للاستيراد' : 'Select .json file to preview'}
+                        <input
+                          ref={importInputRef}
+                          type="file"
+                          accept="application/json,.json"
+                          disabled={activeGameId === 'arma_reforger'}
+                          onChange={(e) => void handleSelectImportFile(e)}
+                          className="hidden"
+                        />
+                      </label>
+
+                      {pendingImport && (
+                        <button
+                          type="button"
+                          disabled={busy || activeGameId === 'arma_reforger'}
+                          onClick={() => void handleConfirmImport()}
+                          className="min-h-[44px] px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs sm:text-sm cursor-pointer disabled:opacity-60 shrink-0"
+                        >
+                          {isAr
+                            ? `تأكيد استيراد ${pendingImport.length} علامة`
+                            : `Import ${pendingImport.length} Markers`}
+                        </button>
+                      )}
+                    </div>
                   </div>
-
-                  <p className="text-xs text-slate-300 leading-relaxed">
-                    {isAr
-                      ? `يتضمن جميع الألعاب (${games.length}) وترتيبها المخصص وقائمة خرائطها. ارفعه إلى مستودع GitHub لتثبيت الإضافات الجديدة.`
-                      : `Includes all ${games.length} games, custom ordering, and map references ready to commit to GitHub.`}
-                  </p>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={handleExportGamesJson}
-                      className="min-h-[44px] px-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Download className="w-4 h-4 shrink-0" />
-                      <span>{isAr ? 'تصدير games.json' : 'Export games.json'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void copyJsonText('games', gamesJsonText)}
-                      className="min-h-[44px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      {copiedTarget === 'games' ? <Check className="w-4 h-4 text-emerald-400 shrink-0" /> : <Copy className="w-4 h-4 shrink-0" />}
-                      <span>
-                        {copiedTarget === 'games'
-                          ? isAr
-                            ? 'تم النسخ!'
-                            : 'Copied!'
-                          : isAr
-                          ? 'نسخ الكود'
-                          : 'Copy Code'}
-                      </span>
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setPreviewTarget((v) => (v === 'games' ? null : 'games'))}
-                    className="text-xs font-semibold text-slate-400 hover:text-white flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Code2 className="w-3.5 h-3.5" />
-                    <span>{previewTarget === 'games' ? (isAr ? 'إخفاء المعاينة' : 'Hide JSON preview') : isAr ? 'معاينة الكود' : 'Preview JSON code'}</span>
-                  </button>
-
-                  {previewTarget === 'games' && (
-                    <pre
-                      dir="ltr"
-                      className="max-h-48 overflow-auto rounded-xl bg-slate-950 border border-white/10 p-3 text-[11px] font-mono text-slate-200 leading-relaxed"
-                    >
-                      {gamesJsonText}
-                    </pre>
-                  )}
                 </div>
-              </div>
-
-              {/* 3. Import Markers JSON */}
-              <div className="rounded-2xl border border-white/10 bg-slate-900/50 p-5 space-y-3">
-                <div className="flex items-center gap-2.5 text-white">
-                  <Upload className="w-5 h-5 text-emerald-400 shrink-0" />
-                  <h3 className="text-sm font-bold">
-                    {isAr ? 'استيراد علامات من ملف JSON' : 'Import Markers from JSON'}
-                  </h3>
-                </div>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  {isAr
-                    ? 'يتم دمج العلامات المستوردة داخل الخريطة الاستكشافية الحالية دون حذف أي علامة موجودة.'
-                    : 'Imported markers are merged into the active exploration map without overwriting existing ones.'}
-                </p>
-
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                  <label className="flex-1 border border-dashed border-white/20 hover:border-amber-400/50 rounded-xl p-3 text-center cursor-pointer text-xs text-slate-200 font-semibold">
-                    {isAr ? 'اختر ملف JSON للاستيراد' : 'Select .json file to preview'}
-                    <input
-                      ref={importInputRef}
-                      type="file"
-                      accept="application/json,.json"
-                      disabled={activeGameId === 'arma_reforger'}
-                      onChange={(e) => void handleSelectImportFile(e)}
-                      className="hidden"
-                    />
-                  </label>
-
-                  {pendingImport && (
-                    <button
-                      type="button"
-                      disabled={busy || activeGameId === 'arma_reforger'}
-                      onClick={() => void handleConfirmImport()}
-                      className="min-h-[44px] px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs sm:text-sm cursor-pointer disabled:opacity-60 shrink-0"
-                    >
-                      {isAr
-                        ? `تأكيد استيراد ${pendingImport.length} علامة`
-                        : `Import ${pendingImport.length} Markers`}
-                    </button>
-                  )}
-                </div>
-              </div>
+              )}
             </div>
-          )}
-        </div>
+          </>
+        )}
       </div>
     </div>
   );

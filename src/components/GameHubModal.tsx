@@ -4,7 +4,7 @@ import {
   X,
   Crosshair,
   Compass,
-  SlidersHorizontal,
+  Lock,
   Globe,
   LogIn,
   LogOut,
@@ -14,7 +14,9 @@ import {
 } from 'lucide-react';
 import { TERRAINS } from '../data/maps';
 import { TerrainId } from '../types';
-import { GameDefinition, GameId } from '../types/multigame';
+import { AdsConfig, GameDefinition, GameId } from '../types/multigame';
+import { isOwnerAdminEmail } from '../config/backendConfig';
+import { AdBannerBar } from './AdBannerBar';
 
 interface GameHubModalProps {
   isOpen: boolean;
@@ -25,7 +27,11 @@ interface GameHubModalProps {
   activeExploreMapId: string;
   onSelectArmaTerrain: (terrainId: TerrainId) => void;
   onSelectExploreMap: (gameId: GameId, mapId: string) => void;
-  onOpenAdminPanel: (initialTab?: 'games' | 'maps' | 'backup', preselectedGameId?: string) => void;
+  onOpenAdminPanel: (
+    initialTab?: 'analytics' | 'games' | 'maps' | 'ads' | 'backup',
+    preselectedGameId?: string,
+  ) => void;
+  adsConfig?: AdsConfig;
   lang: 'en' | 'ar';
   onToggleLang: () => void;
   user: User | null;
@@ -44,6 +50,7 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
   onSelectArmaTerrain,
   onSelectExploreMap,
   onOpenAdminPanel,
+  adsConfig,
   lang,
   onToggleLang,
   user,
@@ -53,7 +60,7 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
 }) => {
   if (!isOpen) return null;
   const isAr = lang === 'ar';
-
+  const isOwner = Boolean(user && isOwnerAdminEmail(user.email));
   const armaTerrains = Object.values(TERRAINS);
 
   return (
@@ -74,8 +81,8 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
             </h2>
             <p className="text-xs text-slate-400">
               {isAr
-                ? 'اختر اللعبة والخريطة الفرعية أو أضف خرائط مخصصة عالية الدقة'
-                : 'Select a game and map or manage custom cloud worlds'}
+                ? 'اختر اللعبة والخريطة الفرعية للتنقل واستكشاف المواقع'
+                : 'Select a game and map to explore or run tactical planning'}
             </p>
           </div>
 
@@ -126,6 +133,10 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
 
         {/* Game Cards Grid */}
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
+          {adsConfig && (
+            <AdBannerBar config={adsConfig} variant="game_hub" lang={lang} />
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {games.map((game) => {
               const isSelectedGame = game.id === activeGameId;
@@ -250,34 +261,24 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
                             </button>
                           );
                         })}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            onOpenAdminPanel('maps', game.id);
-                          }}
-                          className="min-h-[44px] px-3 py-2 rounded-xl border border-dashed border-white/20 hover:border-white/40 text-xs font-semibold text-slate-300 hover:text-white flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>{isAr ? 'خريطة جديدة' : 'Add Map'}</span>
-                        </button>
+                        {isOwner && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onOpenAdminPanel('maps', game.id);
+                            }}
+                            className="min-h-[44px] px-3 py-2 rounded-xl border border-dashed border-white/20 hover:border-white/40 text-xs font-semibold text-slate-300 hover:text-white flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>{isAr ? 'خريطة جديدة' : 'Add Map'}</span>
+                          </button>
+                        )}
                       </div>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onOpenAdminPanel('maps', game.id);
-                        }}
-                        className="w-full min-h-[44px] px-3 rounded-xl border border-dashed border-amber-400/40 bg-amber-400/5 hover:bg-amber-400/10 text-amber-300 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
-                      >
-                        <Plus className="w-4 h-4" />
-                        <span>
-                          {isAr
-                            ? 'أضف أول خريطة لهذه اللعبة'
-                            : 'Add first map to this game'}
-                        </span>
-                      </button>
+                      <div className="text-xs text-slate-500">
+                        {isAr ? 'لا توجد خرائط متاحة لهذه اللعبة حالياً.' : 'No maps available yet.'}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -286,8 +287,8 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
           </div>
         </div>
 
-        {/* Footer Action Bar -> Open Map & Data Management Panel */}
-        <div className="px-4 sm:px-6 py-3.5 border-t border-white/10 bg-slate-950/60 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        {/* Footer with Discreet Owner-Only Lock Entry */}
+        <div className="px-4 sm:px-6 py-3 border-t border-white/10 bg-slate-950/60 flex items-center justify-between gap-3 shrink-0">
           <p className="text-xs text-slate-400">
             {isAr
               ? 'كل لعبة تحتفظ بعلاماتها وإعداداتها بشكل معزول تماماً.'
@@ -297,14 +298,13 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
             type="button"
             onClick={() => {
               onClose();
-              onOpenAdminPanel('maps');
+              onOpenAdminPanel('analytics');
             }}
-            className="min-h-[44px] px-4 rounded-xl bg-white text-slate-950 hover:bg-slate-200 text-xs sm:text-sm font-bold flex items-center gap-2 transition-colors cursor-pointer"
+            aria-label={isAr ? 'لوحة تحكم المالك' : 'Owner Control Panel'}
+            title={isAr ? 'لوحة تحكم المالك' : 'Owner Control Panel'}
+            className="min-w-[36px] min-h-[36px] rounded-lg text-slate-600 hover:text-slate-200 hover:bg-white/5 flex items-center justify-center transition-colors cursor-pointer"
           >
-            <SlidersHorizontal className="w-4 h-4 shrink-0" />
-            <span>
-              {isAr ? 'لوحة إدارة الخرائط والبيانات' : 'Manage Maps & Data'}
-            </span>
+            <Lock className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>

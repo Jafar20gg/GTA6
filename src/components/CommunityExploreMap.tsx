@@ -17,11 +17,19 @@ import {
   SlidersHorizontal,
   ChevronDown,
   ChevronUp,
+  Pin,
+  Navigation,
+  MessageSquare,
+  Send,
+  Upload,
+  Image as ImageIcon,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   CommunityMarkerCategory,
   CommunityMarkerRecord,
   ExploreMapConfig,
+  MarkerTipRecord,
   MarkerVerificationStatus,
   VoteChoice,
 } from '../types/multigame';
@@ -30,25 +38,41 @@ import {
   getMarkerVerificationStatus,
   loadScopedJson,
   saveScopedJson,
+  shouldAutoDeleteMarker,
 } from '../services/gameIsolation';
 import {
-  castOrToggleVote,
+  castSingleVote,
+  createCloudMarkerTip,
   createCommunityMarker,
   deleteOwnCommunityMarker,
   getUserVoteForMarker,
   subscribeToMapMarkers,
+  subscribeToMarkerTips,
 } from '../services/communityMarkersService';
 import { resolveMapRenderUrl } from '../services/platformCatalogService';
+import { prepareMarkerThumbnailImage, validateMarkerImageUrl } from '../services/mapImageService';
 import { resolveActiveBackendProvider } from '../config/backendConfig';
 import {
   addVisitorMarker,
+  addVisitorTip,
   deleteVisitorMarker,
   fetchStaticMapFile,
+  generateMathCaptcha,
+  getMarkerCooldownRemainingMs,
   getOrCreateVisitorUid,
+  hideStaticMarker,
+  incrementLocalAutoDeletedCount,
+  loadHiddenStaticMarkerIds,
+  loadPinnedStaticMarkerOverrides,
   loadVisitorMarkers,
+  loadVisitorTips,
   loadVisitorVotes,
+  markMarkerSubmittedNow,
+  MathCaptchaChallenge,
   mergeMapMarkers,
+  resolveRelativeAssetUrl,
   toggleVisitorVote,
+  updateVisitorMarker,
 } from '../services/staticDataService';
 import {
   createSupabaseMarker,
@@ -150,31 +174,63 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
   const [visitorVotes, setVisitorVotes] = useState<Record<string, VoteChoice>>(() =>
     loadVisitorVotes(mapConfig.gameId, mapConfig.mapId),
   );
+  const [hiddenStaticIds, setHiddenStaticIds] = useState<string[]>(() =>
+    loadHiddenStaticMarkerIds(mapConfig.gameId, mapConfig.mapId),
+  );
+  const [pinnedOverrides, setPinnedOverrides] = useState<Record<string, boolean>>(() =>
+    loadPinnedStaticMarkerOverrides(mapConfig.gameId, mapConfig.mapId),
+  );
   const [loadingMarkers, setLoadingMarkers] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [imageReady, setImageReady] = useState<boolean>(false);
   const [imageFailed, setImageFailed] = useState<boolean>(false);
   const [sourceErrorMsg, setSourceErrorMsg] = useState<string | null>(null);
 
-  // Interaction states
+  // Interaction & rich form states
   const [isAddMode, setIsAddMode] = useState<boolean>(false);
   const [draftCoords, setDraftCoords] = useState<{ x: number; z: number } | null>(null);
   const [draftCategory, setDraftCategory] = useState<CommunityMarkerCategory>('secret');
   const [draftTitle, setDraftTitle] = useState<string>('');
   const [draftDescription, setDraftDescription] = useState<string>('');
+  const [draftAccessGuide, setDraftAccessGuide] = useState<string>('');
+  const [draftImageUrl, setDraftImageUrl] = useState<string>('');
+  const [draftImageBusy, setDraftImageBusy] = useState<boolean>(false);
+  const [captchaChallenge, setCaptchaChallenge] = useState<MathCaptchaChallenge>(() =>
+    generateMathCaptcha(),
+  );
+  const [captchaInput, setCaptchaInput] = useState<string>('');
+  const [cooldownSeconds, setCooldownSeconds] = useState<number>(() =>
+    Math.ceil(getMarkerCooldownRemainingMs() / 1000),
+  );
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [moderationToast, setModerationToast] = useState<string | null>(null);
 
   const [selectedMarkerId, setSelectedMarkerId] = useState<string | null>(null);
+  const [selectedImageBroken, setSelectedImageBroken] = useState<boolean>(false);
   const [userVotesByMarker, setUserVotesByMarker] = useState<Record<string, VoteChoice | null>>({});
   const [votingBusy, setVotingBusy] = useState<boolean>(false);
   const [voteError, setVoteError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingBusy, setDeletingBusy] = useState<boolean>(false);
 
+  // Community Tips state for selected marker
+  const [cloudTips, setCloudTips] = useState<MarkerTipRecord[]>([]);
+  const [localTips, setLocalTips] = useState<MarkerTipRecord[]>([]);
+  const [tipInput, setTipInput] = useState<string>('');
+  const [tipBusy, setTipBusy] = useState<boolean>(false);
+
   const markers = useMemo(
-    () => mergeMapMarkers(staticMarkers, cloudMarkers, visitorMarkers, visitorVotes),
-    [staticMarkers, cloudMarkers, visitorMarkers, visitorVotes],
+    () =>
+      mergeMapMarkers(
+        staticMarkers,
+        cloudMarkers,
+        visitorMarkers,
+        visitorVotes,
+        hiddenStaticIds,
+        pinnedOverrides,
+      ),
+    [staticMarkers, cloudMarkers, visitorMarkers, visitorVotes, hiddenStaticIds, pinnedOverrides],
   );
 
   useEffect(() => {
@@ -189,6 +245,16 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
   const activeFilterCount =
     (filters.category !== 'all' ? 1 : 0) + (filters.status !== 'all' ? 1 : 0);
 
+  // Cooldown ticker
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const timer = setInterval(() => {
+      const rem = Math.ceil(getMarkerCooldownRemainingMs() / 1000);
+      setCooldownSeconds(rem);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldownSeconds]);
+
   // 1. Load static JSON markers + LocalStorage visitor state + Optional Cloud/Supabase sync
   useEffect(() => {
     let cancelled = false;
@@ -199,6 +265,8 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     setCloudMarkers([]);
     setVisitorMarkers(loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId));
     setVisitorVotes(loadVisitorVotes(mapConfig.gameId, mapConfig.mapId));
+    setHiddenStaticIds(loadHiddenStaticMarkerIds(mapConfig.gameId, mapConfig.mapId));
+    setPinnedOverrides(loadPinnedStaticMarkerOverrides(mapConfig.gameId, mapConfig.mapId));
 
     void fetchStaticMapFile(mapConfig.gameId, mapConfig.mapId, mapConfig.dataFile).then((file) => {
       if (!cancelled && file) {
@@ -249,23 +317,46 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     setUserVotesByMarker({});
   }, [user?.uid]);
 
-  // Fetch user's vote for currently selected cloud marker
+  // Fetch user's vote and community tips for currently selected marker
   useEffect(() => {
-    if (!selectedMarker || selectedMarker.sourceScope !== 'cloud' || !user?.uid) return;
+    setSelectedImageBroken(false);
+    setTipInput('');
+    if (!selectedMarker) {
+      setCloudTips([]);
+      setLocalTips([]);
+      return;
+    }
+
+    setLocalTips(loadVisitorTips(mapConfig.gameId, mapConfig.mapId, selectedMarker.id));
+
     let cancelled = false;
-    getUserVoteForMarker(selectedMarker.id, user.uid)
-      .then((vote) => {
-        if (!cancelled) {
-          setUserVotesByMarker((prev) => ({ ...prev, [selectedMarker.id]: vote }));
-        }
-      })
-      .catch(() => {
-        // non-blocking
+    let unsubTips = () => {};
+    const provider = resolveActiveBackendProvider();
+
+    if (selectedMarker.sourceScope === 'cloud' && provider === 'firebase') {
+      unsubTips = subscribeToMarkerTips(selectedMarker.id, (tips) => {
+        if (!cancelled) setCloudTips(tips);
       });
+      if (user?.uid) {
+        getUserVoteForMarker(selectedMarker.id, user.uid)
+          .then((vote) => {
+            if (!cancelled) {
+              setUserVotesByMarker((prev) => ({ ...prev, [selectedMarker.id]: vote }));
+            }
+          })
+          .catch(() => {
+            // non-blocking
+          });
+      }
+    } else {
+      setCloudTips([]);
+    }
+
     return () => {
       cancelled = true;
+      unsubTips();
     };
-  }, [selectedMarker, user?.uid]);
+  }, [selectedMarker, user?.uid, mapConfig.gameId, mapConfig.mapId]);
 
   // Filtered markers
   const filteredMarkers = useMemo(() => {
@@ -445,6 +536,9 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       const x = Math.max(0, Math.min(mapConfig.coordWidth, e.latlng.lng));
       const z = Math.max(0, Math.min(mapConfig.coordHeight, e.latlng.lat));
       setDraftCoords({ x: Math.round(x), z: Math.round(z) });
+      setCaptchaChallenge(generateMathCaptcha());
+      setCaptchaInput('');
+      setCooldownSeconds(Math.ceil(getMarkerCooldownRemainingMs() / 1000));
       setFormError(null);
       setIsAddMode(false);
     };
@@ -506,7 +600,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           height: ${isSelected ? 36 : 30}px;
           border-radius: 9999px;
           background: ${cat.color};
-          border: 2.5px solid ${statusRing};
+          border: 2.5px solid ${marker.pinned ? '#38bdf8' : statusRing};
           box-shadow: 0 3px 12px rgba(0,0,0,0.75)${isSelected ? ', 0 0 0 4px rgba(251,191,36,0.35)' : ''};
           display: flex;
           align-items: center;
@@ -552,13 +646,58 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     }
   }, []);
 
+  const handleDraftImageFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setDraftImageBusy(true);
+    setFormError(null);
+    try {
+      const dataUrl = await prepareMarkerThumbnailImage(file);
+      setDraftImageUrl(dataUrl);
+    } catch (err) {
+      setFormError(
+        err instanceof Error
+          ? err.message
+          : isAr
+          ? 'تعذر تجهيز الصورة المصغرة.'
+          : 'Failed to prepare marker preview image.',
+      );
+    } finally {
+      setDraftImageBusy(false);
+      e.target.value = '';
+    }
+  };
+
   const handleSubmitMarker = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!draftCoords) return;
 
+    const remMs = getMarkerCooldownRemainingMs();
+    if (remMs > 0) {
+      const sec = Math.ceil(remMs / 1000);
+      setCooldownSeconds(sec);
+      setFormError(
+        isAr
+          ? `يرجى الانتظار ${sec} ثانية قبل إضافة علامة جديدة (حماية ضد التكرار).`
+          : `Please wait ${sec}s before adding another marker (anti-spam cooldown).`,
+      );
+      return;
+    }
+
     const cleanTitle = draftTitle.trim();
     if (cleanTitle.length < 2) {
       setFormError(isAr ? 'أدخل عنواناً لا يقل عن حرفين.' : 'Please enter a title (at least 2 characters).');
+      return;
+    }
+
+    if (Number(captchaInput.trim()) !== captchaChallenge.answer) {
+      setFormError(isAr ? 'إجابة سؤال التحقق غير صحيحة.' : 'Incorrect verification answer.');
+      return;
+    }
+
+    const imgCheck = validateMarkerImageUrl(draftImageUrl);
+    if (!imgCheck.valid) {
+      setFormError(imgCheck.error || (isAr ? 'رابط الصورة غير صالح.' : 'Invalid image URL.'));
       return;
     }
 
@@ -579,6 +718,8 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
             mapId: mapConfig.mapId,
             title: cleanTitle,
             description: draftDescription.trim(),
+            accessGuide: draftAccessGuide.trim(),
+            imageUrl: imgCheck.normalized,
             category: draftCategory,
             x: draftCoords.x,
             z: draftCoords.z,
@@ -593,6 +734,8 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
             mapId: mapConfig.mapId,
             title: cleanTitle,
             description: draftDescription.trim(),
+            accessGuide: draftAccessGuide.trim(),
+            imageUrl: imgCheck.normalized,
             category: draftCategory,
             x: draftCoords.x,
             z: draftCoords.z,
@@ -607,6 +750,8 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
             mapId: mapConfig.mapId,
             title: cleanTitle,
             description: draftDescription.trim(),
+            accessGuide: draftAccessGuide.trim(),
+            imageUrl: imgCheck.normalized,
             category: draftCategory,
             x: draftCoords.x,
             z: draftCoords.z,
@@ -614,12 +759,13 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           user,
         );
       } else {
-        // Static GitHub Pages / Visitor LocalStorage save (no forced sign-in)
         const saved = addVisitorMarker({
           gameId: mapConfig.gameId,
           mapId: mapConfig.mapId,
           title: cleanTitle,
           description: draftDescription.trim(),
+          accessGuide: draftAccessGuide.trim(),
+          imageUrl: imgCheck.normalized,
           category: draftCategory,
           x: draftCoords.x,
           z: draftCoords.z,
@@ -630,9 +776,14 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         newId = saved.id;
       }
 
+      markMarkerSubmittedNow();
+      setCooldownSeconds(30);
       setDraftCoords(null);
       setDraftTitle('');
       setDraftDescription('');
+      setDraftAccessGuide('');
+      setDraftImageUrl('');
+      setCaptchaInput('');
       setSelectedMarkerId(newId);
     } catch (err) {
       setFormError(
@@ -655,22 +806,54 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
 
     try {
       if (provider === 'firebase' && selectedMarker.sourceScope === 'cloud' && user) {
-        const nextVote = await castOrToggleVote(selectedMarker, user.uid, choice);
+        const res = await castSingleVote(selectedMarker, user.uid, choice);
         setUserVotesByMarker((prev) => ({
           ...prev,
-          [selectedMarker.id]: nextVote,
+          [selectedMarker.id]: res.vote,
         }));
+        if (res.autoDeleted) {
+          incrementLocalAutoDeletedCount(1);
+          setSelectedMarkerId(null);
+          setModerationToast(
+            isAr
+              ? 'تم حذف العلامة تلقائياً لوصولها إلى 3 أصوات رفض (-3).'
+              : 'Marker was automatically removed at -3 net rejections.',
+          );
+          setTimeout(() => setModerationToast(null), 5000);
+        }
       } else {
         const res = toggleVisitorVote(mapConfig.gameId, mapConfig.mapId, selectedMarker.id, choice);
+        if (res.locked) {
+          setVoteError(
+            isAr
+              ? 'لقد صوّتَ على هذه العلامة بالفعل (تصويت واحد لكل لاعب).'
+              : 'You have already voted on this marker (one vote per marker).',
+          );
+          setVotingBusy(false);
+          return;
+        }
         setVisitorVotes(res.allVotes);
 
-        if (provider === 'supabase' && selectedMarker.sourceScope === 'supabase') {
-          let nextConfirm = selectedMarker.confirmCount;
-          let nextReject = selectedMarker.rejectCount;
-          if (res.prevVote === 'confirm') nextConfirm = Math.max(0, nextConfirm - 1);
-          if (res.prevVote === 'reject') nextReject = Math.max(0, nextReject - 1);
-          if (res.nextVote === 'confirm') nextConfirm += 1;
-          if (res.nextVote === 'reject') nextReject += 1;
+        const nextConfirm = selectedMarker.confirmCount + (choice === 'confirm' ? 1 : 0);
+        const nextReject = selectedMarker.rejectCount + (choice === 'reject' ? 1 : 0);
+
+        if (shouldAutoDeleteMarker(nextConfirm, nextReject, selectedMarker.pinned)) {
+          if (selectedMarker.sourceScope === 'local') {
+            deleteVisitorMarker(mapConfig.gameId, mapConfig.mapId, selectedMarker.id);
+            setVisitorMarkers(loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId));
+          } else {
+            hideStaticMarker(mapConfig.gameId, mapConfig.mapId, selectedMarker.id);
+            setHiddenStaticIds(loadHiddenStaticMarkerIds(mapConfig.gameId, mapConfig.mapId));
+          }
+          incrementLocalAutoDeletedCount(1);
+          setSelectedMarkerId(null);
+          setModerationToast(
+            isAr
+              ? 'تم حذف العلامة تلقائياً لوصولها إلى 3 أصوات رفض (-3).'
+              : 'Marker was automatically removed at -3 net rejections.',
+          );
+          setTimeout(() => setModerationToast(null), 5000);
+        } else if (provider === 'supabase' && selectedMarker.sourceScope === 'supabase') {
           try {
             await updateSupabaseMarkerVoteCounts(selectedMarker.id, nextConfirm, nextReject, res.nextVote);
           } catch {
@@ -688,6 +871,43 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       );
     } finally {
       setVotingBusy(false);
+    }
+  };
+
+  const handleAddTip = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedMarker || !tipInput.trim()) return;
+    setTipBusy(true);
+    setVoteError(null);
+    const provider = resolveActiveBackendProvider();
+    try {
+      if (provider === 'firebase' && selectedMarker.sourceScope === 'cloud' && user) {
+        await createCloudMarkerTip(selectedMarker, tipInput.trim(), user);
+      } else {
+        const added = addVisitorTip({
+          gameId: mapConfig.gameId,
+          mapId: mapConfig.mapId,
+          markerId: selectedMarker.id,
+          text: tipInput.trim(),
+          authorName: user?.displayName || (isAr ? 'مستكشف' : 'Explorer'),
+          authorUid: user?.uid,
+        });
+        if (added) {
+          const updatedTips = loadVisitorTips(mapConfig.gameId, mapConfig.mapId, selectedMarker.id);
+          setLocalTips(updatedTips);
+          if (selectedMarker.sourceScope === 'local') {
+            updateVisitorMarker(mapConfig.gameId, mapConfig.mapId, selectedMarker.id, {
+              tipsCount: updatedTips.length,
+            });
+            setVisitorMarkers(loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId));
+          }
+        }
+      }
+      setTipInput('');
+    } catch (err) {
+      setVoteError(err instanceof Error ? err.message : 'Failed to post tip.');
+    } finally {
+      setTipBusy(false);
     }
   };
 
@@ -721,7 +941,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       return (
         <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-400">
           <ShieldCheck className="w-4 h-4 shrink-0" />
-          <span>{isAr ? 'مؤكد من اللاعبين' : 'Verified by Players'}</span>
+          <span>{isAr ? 'مؤكد من اللاعبين (5+)' : 'Verified by Players (5+)'}</span>
         </span>
       );
     }
@@ -729,14 +949,18 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       return (
         <span className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-400">
           <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{isAr ? 'متنازع عليه' : 'Disputed'}</span>
+          <span>{isAr ? 'متنازع عليه · قريب من الحذف' : 'Disputed · Near Auto-Delete'}</span>
         </span>
       );
     }
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-300">
         <Clock className="w-4 h-4 shrink-0" />
-        <span>{isAr ? 'قيد التحقق' : 'Pending Verification'}</span>
+        <span>
+          {isAr
+            ? `قيد التحقق (${confirmCount}/5 ✅)`
+            : `Pending Verification (${confirmCount}/5 ✅)`}
+        </span>
       </span>
     );
   };
@@ -882,6 +1106,12 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           </div>
         )}
 
+        {moderationToast && (
+          <div className="pointer-events-auto bg-rose-950/95 border border-rose-500/40 text-rose-200 px-3.5 py-2 rounded-xl text-xs font-semibold shadow-lg">
+            {moderationToast}
+          </div>
+        )}
+
         {loadError && (
           <div className="pointer-events-auto bg-rose-950/95 border border-rose-500/50 text-rose-200 px-3 py-2 rounded-xl text-xs">
             {loadError}
@@ -940,13 +1170,13 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         </div>
       </div>
 
-      {/* Selected Marker Detail & Community Voting Sheet */}
+      {/* Selected Marker Detail, Tips & Community Voting Sheet */}
       {selectedMarker && !draftCoords && (
-        <div className="absolute bottom-0 inset-x-0 sm:bottom-5 sm:end-5 sm:start-auto sm:w-[390px] z-[950] p-2 sm:p-0 pointer-events-none">
-          <div className="pointer-events-auto bg-slate-950/92 border border-white/10 rounded-2xl shadow-2xl p-4 space-y-3.5 backdrop-blur-xl">
+        <div className="absolute bottom-0 inset-x-0 sm:bottom-5 sm:end-5 sm:start-auto sm:w-[410px] z-[950] p-2 sm:p-0 pointer-events-none">
+          <div className="pointer-events-auto bg-slate-950/94 border border-white/10 rounded-2xl shadow-2xl p-4 space-y-3.5 backdrop-blur-xl max-h-[78vh] overflow-y-auto">
             <div className="flex items-start justify-between gap-2">
               <div className="space-y-1 min-w-0">
-                <div className="flex items-center gap-2 text-xs text-slate-400">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
                   <span
                     className="w-2.5 h-2.5 rounded-full shrink-0"
                     style={{
@@ -959,6 +1189,15 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                       ? CATEGORY_META_BY_ID[selectedMarker.category]?.labelAr
                       : CATEGORY_META_BY_ID[selectedMarker.category]?.labelEn}
                   </span>
+                  {selectedMarker.pinned && (
+                    <>
+                      <span>·</span>
+                      <span className="inline-flex items-center gap-1 text-sky-400 font-bold">
+                        <Pin className="w-3 h-3" />
+                        <span>{isAr ? 'مثبت' : 'Pinned'}</span>
+                      </span>
+                    </>
+                  )}
                   <span>·</span>
                   <span className="truncate">{selectedMarker.authorName}</span>
                   <span>·</span>
@@ -981,10 +1220,42 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
               </button>
             </div>
 
+            {/* Marker Preview Image */}
+            {selectedMarker.imageUrl &&
+              !selectedImageBroken &&
+              validateMarkerImageUrl(selectedMarker.imageUrl).valid && (
+                <div className="rounded-xl overflow-hidden border border-white/10 bg-slate-900">
+                  <img
+                    src={
+                      selectedMarker.imageUrl.startsWith('./')
+                        ? resolveRelativeAssetUrl(selectedMarker.imageUrl)
+                        : selectedMarker.imageUrl
+                    }
+                    alt={selectedMarker.title}
+                    referrerPolicy="no-referrer"
+                    onError={() => setSelectedImageBroken(true)}
+                    className="w-full max-h-44 object-cover"
+                  />
+                </div>
+              )}
+
             {selectedMarker.description && (
               <p className="text-xs sm:text-sm text-slate-300 leading-relaxed break-words">
                 {selectedMarker.description}
               </p>
+            )}
+
+            {/* How to Reach / Access Guide */}
+            {selectedMarker.accessGuide && (
+              <div className="rounded-xl bg-slate-900/90 border border-white/10 p-3 space-y-1">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-300">
+                  <Navigation className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isAr ? 'طريقة الوصول والمسار' : 'How to Reach'}</span>
+                </div>
+                <p className="text-xs text-slate-300 leading-relaxed break-words">
+                  {selectedMarker.accessGuide}
+                </p>
+              </div>
             )}
 
             {/* Trust Badge Row */}
@@ -998,43 +1269,57 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
               </span>
             </div>
 
-            {/* Community Voting Actions */}
+            {/* Community Voting Actions (Single Vote Lock) */}
             {(() => {
               const myVote =
                 selectedMarker.sourceScope === 'cloud' && user
                   ? userVotesByMarker[selectedMarker.id] || null
                   : visitorVotes[selectedMarker.id] || null;
+              const locked = myVote !== null;
               return (
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    disabled={votingBusy}
-                    onClick={() => void handleVote('confirm')}
-                    className={`min-h-[44px] px-3 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors border cursor-pointer ${
-                      myVote === 'confirm'
-                        ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                        : 'bg-slate-900 hover:bg-slate-800 text-emerald-300 border-slate-800'
-                    }`}
-                  >
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>{isAr ? 'صحيح' : 'Confirm'}</span>
-                    <span className="font-mono tabular-nums">({selectedMarker.confirmCount})</span>
-                  </button>
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      disabled={votingBusy || locked}
+                      onClick={() => void handleVote('confirm')}
+                      className={`min-h-[44px] px-3 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors border ${
+                        myVote === 'confirm'
+                          ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                          : locked
+                          ? 'bg-slate-900/50 text-slate-500 border-slate-800/70 cursor-not-allowed'
+                          : 'bg-slate-900 hover:bg-slate-800 text-emerald-300 border-slate-800 cursor-pointer'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>{isAr ? 'صحيح' : 'Confirm'}</span>
+                      <span className="font-mono tabular-nums">({selectedMarker.confirmCount})</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    disabled={votingBusy}
-                    onClick={() => void handleVote('reject')}
-                    className={`min-h-[44px] px-3 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors border cursor-pointer ${
-                      myVote === 'reject'
-                        ? 'bg-rose-500 text-white border-rose-400'
-                        : 'bg-slate-900 hover:bg-slate-800 text-rose-300 border-slate-800'
-                    }`}
-                  >
-                    <XCircle className="w-4 h-4 shrink-0" />
-                    <span>{isAr ? 'خطأ' : 'Dispute'}</span>
-                    <span className="font-mono tabular-nums">({selectedMarker.rejectCount})</span>
-                  </button>
+                    <button
+                      type="button"
+                      disabled={votingBusy || locked}
+                      onClick={() => void handleVote('reject')}
+                      className={`min-h-[44px] px-3 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors border ${
+                        myVote === 'reject'
+                          ? 'bg-rose-500 text-white border-rose-400'
+                          : locked
+                          ? 'bg-slate-900/50 text-slate-500 border-slate-800/70 cursor-not-allowed'
+                          : 'bg-slate-900 hover:bg-slate-800 text-rose-300 border-slate-800 cursor-pointer'
+                      }`}
+                    >
+                      <XCircle className="w-4 h-4 shrink-0" />
+                      <span>{isAr ? 'خطأ' : 'Dispute'}</span>
+                      <span className="font-mono tabular-nums">({selectedMarker.rejectCount})</span>
+                    </button>
+                  </div>
+                  {locked && (
+                    <p className="text-[11px] text-slate-400 text-center">
+                      {isAr
+                        ? 'تم تسجيل تصويتك بالفعل (تصويت واحد لكل علامة).'
+                        : 'Your single vote is recorded for this marker.'}
+                    </p>
+                  )}
                 </div>
               );
             })()}
@@ -1059,6 +1344,75 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                 {voteError}
               </p>
             )}
+
+            {/* Community Tips / Short Comments */}
+            {(() => {
+              const tips = selectedMarker.sourceScope === 'cloud' ? cloudTips : localTips;
+              return (
+                <div className="pt-2.5 border-t border-white/10 space-y-2">
+                  <div className="flex items-center justify-between text-xs font-bold text-slate-200">
+                    <span className="inline-flex items-center gap-1.5">
+                      <MessageSquare className="w-3.5 h-3.5 text-amber-400" />
+                      <span>{isAr ? 'نصائح وتأكيدات اللاعبين' : 'Player Tips & Notes'}</span>
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                      {Math.max(tips.length, selectedMarker.tipsCount || 0)}
+                    </span>
+                  </div>
+
+                  {tips.length > 0 && (
+                    <div className="max-h-32 overflow-y-auto space-y-1.5 pe-1">
+                      {tips.map((tip) => (
+                        <div
+                          key={tip.id}
+                          className="rounded-xl bg-slate-900/80 border border-white/5 px-2.5 py-2 text-xs space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between text-[11px] text-slate-400">
+                            <span className="font-semibold text-slate-200">{tip.authorName}</span>
+                            <span className="font-mono tabular-nums">
+                              {new Date(tip.createdAtMs).toLocaleDateString(
+                                isAr ? 'ar-EG' : 'en-US',
+                                { month: 'short', day: 'numeric' },
+                              )}
+                            </span>
+                          </div>
+                          <p className="text-slate-300 break-words">{tip.text}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {selectedMarker.sourceScope === 'cloud' && !user ? (
+                    <p className="text-[11px] text-slate-400">
+                      {isAr
+                        ? 'سجّل الدخول بحساب Google لإضافة نصيحة على هذه العلامة السحابية.'
+                        : 'Sign in with Google to post a tip on this cloud marker.'}
+                    </p>
+                  ) : (
+                    <form onSubmit={(e) => void handleAddTip(e)} className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        maxLength={240}
+                        value={tipInput}
+                        onChange={(e) => setTipInput(e.target.value)}
+                        placeholder={
+                          isAr ? 'أضف نصيحة قصيرة للاعبين...' : 'Add a short tip for players...'
+                        }
+                        className="flex-1 min-h-[38px] px-3 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-amber-400"
+                      />
+                      <button
+                        type="submit"
+                        disabled={tipBusy || !tipInput.trim()}
+                        aria-label={isAr ? 'إرسال النصيحة' : 'Post tip'}
+                        className="min-w-[38px] min-h-[38px] rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                      </button>
+                    </form>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Author-only single marker removal (local visitor or cloud author) */}
             {(selectedMarker.sourceScope === 'local' ||
@@ -1110,7 +1464,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           <form
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleSubmitMarker}
-            className="w-full sm:max-w-md bg-slate-950 border border-slate-800 rounded-t-2xl sm:rounded-2xl p-4 sm:p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto"
+            className="w-full sm:max-w-md bg-slate-950 border border-slate-800 rounded-t-2xl sm:rounded-2xl p-4 sm:p-5 shadow-2xl space-y-3.5 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <div>
@@ -1131,6 +1485,17 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
               </button>
             </div>
 
+            {cooldownSeconds > 0 && (
+              <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-200 flex items-center gap-2 tabular-nums">
+                <Clock className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  {isAr
+                    ? `تهدئة منع التكرار: يمكنك الإرسال خلال ${cooldownSeconds} ثانية.`
+                    : `Anti-spam cooldown: ready in ${cooldownSeconds}s.`}
+                </span>
+              </div>
+            )}
+
             {/* Category Selector */}
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-slate-300 block">
@@ -1144,7 +1509,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                       key={cat.id}
                       type="button"
                       onClick={() => setDraftCategory(cat.id)}
-                      className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer ${
+                      className={`min-h-[42px] px-3 rounded-xl border text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer ${
                         selected
                           ? 'bg-slate-100 text-slate-950 border-white'
                           : 'bg-slate-900 text-slate-200 border-slate-800 hover:bg-slate-800'
@@ -1162,7 +1527,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
             </div>
 
             {/* Title Input */}
-            <div className="space-y-1.5">
+            <div className="space-y-1">
               <label htmlFor="community-marker-title" className="text-xs font-semibold text-slate-300 block">
                 {isAr ? 'اسم الموقع أو المعلومة' : 'Marker Title'}
               </label>
@@ -1174,33 +1539,123 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                 value={draftTitle}
                 onChange={(e) => setDraftTitle(e.target.value)}
                 placeholder={isAr ? 'مثال: سيارة نادرة مخبأة قرب الميناء' : 'e.g., Hidden rare vehicle near docks'}
-                className="w-full min-h-[44px] px-3 rounded-xl bg-slate-900 border border-slate-800 text-white text-base sm:text-sm focus:outline-none focus:border-amber-400"
+                className="w-full min-h-[42px] px-3 rounded-xl bg-slate-900 border border-slate-800 text-white text-base sm:text-sm focus:outline-none focus:border-amber-400"
               />
             </div>
 
             {/* Description Input */}
-            <div className="space-y-1.5">
+            <div className="space-y-1">
               <label htmlFor="community-marker-desc" className="text-xs font-semibold text-slate-300 block">
-                {isAr ? 'تفاصيل إضافية (اختياري)' : 'Details / Clue (optional)'}
+                {isAr ? 'الوصف التفصيلي (اختياري)' : 'Detailed Description (optional)'}
               </label>
               <textarea
                 id="community-marker-desc"
-                rows={3}
+                rows={2}
                 maxLength={600}
                 value={draftDescription}
                 onChange={(e) => setDraftDescription(e.target.value)}
-                placeholder={isAr ? 'أضف وصفاً يساعد اللاعبين على إيجاده...' : 'Add helpful details for other players...'}
-                className="w-full px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-white text-base sm:text-sm focus:outline-none focus:border-amber-400 resize-none"
+                placeholder={isAr ? 'اشرح ما يميز الموقع أو المكافأة...' : 'Describe the secret, item, or clue...'}
+                className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-white text-base sm:text-sm focus:outline-none focus:border-amber-400 resize-none"
               />
             </div>
 
+            {/* Access Guide Input */}
+            <div className="space-y-1">
+              <label htmlFor="community-marker-guide" className="text-xs font-semibold text-slate-300 block">
+                {isAr ? 'طريقة الوصول / المسار (اختياري)' : 'How to Reach / Access Guide (optional)'}
+              </label>
+              <textarea
+                id="community-marker-guide"
+                rows={2}
+                maxLength={500}
+                value={draftAccessGuide}
+                onChange={(e) => setDraftAccessGuide(e.target.value)}
+                placeholder={
+                  isAr
+                    ? 'مثال: ادخل من البوابة الشمالية ثم انزل للسرداب...'
+                    : 'e.g., Enter from the north alley, climb onto the roof...'
+                }
+                className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-white text-base sm:text-sm focus:outline-none focus:border-amber-400 resize-none"
+              />
+            </div>
+
+            {/* Image URL or Upload Thumbnail */}
+            <div className="space-y-1.5">
+              <label htmlFor="community-marker-img" className="text-xs font-semibold text-slate-300 block">
+                {isAr ? 'صورة توضيحية (رابط أو رفع من الجهاز)' : 'Preview Image (URL or upload)'}
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="community-marker-img"
+                  type="text"
+                  dir="ltr"
+                  value={draftImageUrl.startsWith('data:') ? '' : draftImageUrl}
+                  onChange={(e) => setDraftImageUrl(e.target.value)}
+                  placeholder="https://... or ./assets/..."
+                  className="flex-1 min-h-[40px] px-3 rounded-xl bg-slate-900 border border-slate-800 text-white text-xs font-mono focus:outline-none focus:border-amber-400"
+                />
+                <label className="min-h-[40px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-xs font-bold text-slate-100 flex items-center gap-1.5 shrink-0 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5 text-amber-400" />
+                  <span>{draftImageBusy ? '...' : isAr ? 'رفع' : 'Upload'}</span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(e) => void handleDraftImageFilePick(e)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+              {draftImageUrl && validateMarkerImageUrl(draftImageUrl).valid && (
+                <div className="relative rounded-xl overflow-hidden border border-white/10 bg-slate-900">
+                  <img
+                    src={draftImageUrl.startsWith('./') ? resolveRelativeAssetUrl(draftImageUrl) : draftImageUrl}
+                    alt="Preview"
+                    referrerPolicy="no-referrer"
+                    className="w-full max-h-28 object-cover"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setDraftImageUrl('')}
+                    className="absolute top-1.5 end-1.5 px-2 py-1 rounded-lg bg-slate-950/85 text-xs text-rose-300 font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <ImageIcon className="w-3 h-3" />
+                    <span>{isAr ? 'إزالة' : 'Remove'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Lightweight Anti-Bot Math Captcha */}
+            <div className="rounded-xl bg-slate-900 border border-white/10 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-200">
+                  <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                  <span>
+                    {isAr
+                      ? `تحقق بشري: ${captchaChallenge.prompt}`
+                      : `Human Check: ${captchaChallenge.prompt}`}
+                  </span>
+                </span>
+                <input
+                  type="number"
+                  required
+                  inputMode="numeric"
+                  value={captchaInput}
+                  onChange={(e) => setCaptchaInput(e.target.value)}
+                  placeholder="?"
+                  dir="ltr"
+                  className="w-20 min-h-[38px] px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-center text-white font-mono text-sm focus:outline-none focus:border-amber-400"
+                />
+              </div>
+            </div>
+
             {!user && (
-              <div className="rounded-xl bg-slate-900 border border-white/10 p-3 flex items-center gap-2.5 text-xs text-slate-300">
+              <div className="rounded-xl bg-slate-900 border border-white/10 p-2.5 flex items-center gap-2 text-xs text-slate-300">
                 <HelpCircle className="w-4 h-4 text-amber-400 shrink-0" />
                 <span>
                   {isAr
-                    ? 'تُحفظ العلامة محلياً فوراً ويمكنك تصديرها لـ GitHub، أو تسجيل الدخول بحساب Google للمزامنة السحابية.'
-                    : 'Saved locally on your device right away (and exportable to GitHub), or sign in with Google for cloud sync.'}
+                    ? 'تُحفظ العلامة محلياً فوراً أو سحابياً عند الدخول بحساب Google.'
+                    : 'Saved locally right away, or synced to cloud when signed in with Google.'}
                 </span>
               </div>
             )}
@@ -1221,7 +1676,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || cooldownSeconds > 0}
                 className="flex-1 min-h-[44px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm transition-colors cursor-pointer disabled:opacity-60"
               >
                 {submitting

@@ -16,8 +16,16 @@ export type BackendProviderMode = 'auto' | 'local' | 'firebase' | 'supabase';
 
 export interface BackendConfig {
   provider: BackendProviderMode;
+  ownerAdminEmail: string;
   staticCatalogPath: string;
   staticMapsDir: string;
+  antiSpam: {
+    markerCooldownMs: number;
+    autoVerifyMinConfirms: number;
+    autoVerifyMinRatio: number;
+    autoDeleteMinRejects: number;
+    autoDeleteNetScore: number;
+  };
   supabase: {
     url: string;
     anonKey: string;
@@ -40,8 +48,16 @@ const validProviders: readonly BackendProviderMode[] = ['auto', 'local', 'fireba
 
 export const BACKEND_CONFIG: BackendConfig = {
   provider: validProviders.includes(rawProvider) ? rawProvider : 'auto',
+  ownerAdminEmail: readEnv('VITE_ADMIN_EMAIL') || 'jafar20gg@gmail.com',
   staticCatalogPath: './data/games.json',
   staticMapsDir: './data/maps',
+  antiSpam: {
+    markerCooldownMs: 30_000,
+    autoVerifyMinConfirms: 5,
+    autoVerifyMinRatio: 0.7,
+    autoDeleteMinRejects: 3,
+    autoDeleteNetScore: -3,
+  },
   supabase: {
     url: readEnv('VITE_SUPABASE_URL').replace(/\/+$/, ''),
     anonKey: readEnv('VITE_SUPABASE_ANON_KEY'),
@@ -49,6 +65,11 @@ export const BACKEND_CONFIG: BackendConfig = {
     votesTable: readEnv('VITE_SUPABASE_VOTES_TABLE') || 'marker_votes',
   },
 };
+
+export function isOwnerAdminEmail(email: string | null | undefined): boolean {
+  if (!email) return false;
+  return email.trim().toLowerCase() === BACKEND_CONFIG.ownerAdminEmail.trim().toLowerCase();
+}
 
 export function isSupabaseConfigured(): boolean {
   return Boolean(

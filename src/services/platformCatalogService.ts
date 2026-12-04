@@ -481,6 +481,9 @@ export interface MarkerExportBundle {
   markers: Array<{
     title: string;
     description: string;
+    accessGuide?: string;
+    imageUrl?: string;
+    pinned?: boolean;
     category: CommunityMarkerCategory;
     x: number;
     z: number;
@@ -500,6 +503,9 @@ export function buildMarkersExportJson(
     markers: markers.map((m) => ({
       title: m.title,
       description: m.description,
+      ...(m.accessGuide ? { accessGuide: m.accessGuide } : {}),
+      ...(m.imageUrl ? { imageUrl: m.imageUrl } : {}),
+      ...(m.pinned ? { pinned: true } : {}),
       category: m.category,
       x: m.x,
       z: m.z,
@@ -511,6 +517,7 @@ export function buildMarkersExportJson(
 export function buildStaticGamesCatalogJson(
   games: GameDefinition[],
   gameOrder: string[],
+  adsConfig?: import('../types/multigame').AdsConfig,
 ): string {
   const payload: StaticGamesCatalogFile = {
     schemaVersion: 1,
@@ -551,6 +558,7 @@ export function buildStaticGamesCatalogJson(
           }
         : {}),
     })),
+    ...(adsConfig ? { adsConfig } : {}),
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -587,6 +595,10 @@ export function buildStaticMapFileJson(
       mapId: mapConfig.mapId,
       title: m.title,
       description: m.description,
+      ...(m.accessGuide ? { accessGuide: m.accessGuide } : {}),
+      ...(m.imageUrl ? { imageUrl: m.imageUrl } : {}),
+      ...(m.pinned ? { pinned: true } : {}),
+      ...(m.tipsCount ? { tipsCount: m.tipsCount } : {}),
       category: m.category,
       x: m.x,
       z: m.z,
@@ -615,6 +627,9 @@ export function parseImportedMarkersJson(
 ): Array<{
   title: string;
   description: string;
+  accessGuide?: string;
+  imageUrl?: string;
+  pinned?: boolean;
   category: CommunityMarkerCategory;
   x: number;
   z: number;
@@ -633,6 +648,9 @@ export function parseImportedMarkersJson(
   const out: Array<{
     title: string;
     description: string;
+    accessGuide?: string;
+    imageUrl?: string;
+    pinned?: boolean;
     category: CommunityMarkerCategory;
     x: number;
     z: number;
@@ -652,6 +670,13 @@ export function parseImportedMarkersJson(
     out.push({
       title,
       description: typeof item.description === 'string' ? item.description.trim().slice(0, 600) : '',
+      ...(typeof item.accessGuide === 'string' && item.accessGuide.trim()
+        ? { accessGuide: item.accessGuide.trim().slice(0, 500) }
+        : {}),
+      ...(typeof item.imageUrl === 'string' && item.imageUrl.trim()
+        ? { imageUrl: item.imageUrl.trim().slice(0, 120000) }
+        : {}),
+      ...(item.pinned ? { pinned: true } : {}),
       category,
       x: Math.round(Math.max(0, Math.min(10000, x)) * 100) / 100,
       z: Math.round(Math.max(0, Math.min(10000, z)) * 100) / 100,
@@ -664,3 +689,80 @@ export function parseImportedMarkersJson(
 
   return out;
 }
+
+/**
+ * Safely extracts validated Google AdSense client (`ca-pub-...`) and numeric slot ID
+ * from either raw IDs or a pasted AdSense `<ins>` snippet without allowing HTML injection.
+ */
+export function parseAdSenseSnippet(rawText: string): { adClient: string; adSlot: string } | null {
+  const clientMatch = rawText.match(/ca-pub-[0-9]{10,20}/i);
+  const slotMatch =
+    rawText.match(/data-ad-slot=["']?([0-9]{6,20})["']?/i) ||
+    rawText.match(/\b([0-9]{8,16})\b/);
+  if (!clientMatch && !slotMatch) return null;
+  return {
+    adClient: clientMatch ? clientMatch[0] : '',
+    adSlot: slotMatch ? slotMatch[1] : '',
+  };
+}
+
+export function subscribeToAdsConfig(
+  onUpdate: (config: import('../types/multigame').AdsConfig) => void,
+): () => void {
+  const ref = doc(db, 'platform_config', 'ads');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) return;
+      const d = snap.data();
+      onUpdate({
+        enabled: Boolean(d.enabled),
+        mode: d.mode === 'adsense' ? 'adsense' : 'banner',
+        placement:
+          d.placement === 'top_strip' || d.placement === 'game_hub'
+            ? d.placement
+            : 'bottom_strip',
+        title: typeof d.title === 'string' ? d.title : '',
+        imageUrl: typeof d.imageUrl === 'string' ? d.imageUrl : '',
+        linkUrl: typeof d.linkUrl === 'string' ? d.linkUrl : '',
+        adClient: typeof d.adClient === 'string' ? d.adClient : '',
+        adSlot: typeof d.adSlot === 'string' ? d.adSlot : '',
+        updatedAtMs: toMillis(d.updatedAt),
+      });
+    },
+    () => {
+      // Fallback silently to local/static ads config
+    },
+  );
+}
+
+export async function saveAdsConfigToCloud(
+  config: import('../types/multigame').AdsConfig,
+  user: User | null,
+): Promise<{ cloudSaved: boolean }> {
+  if (!user || !user.email || user.email.toLowerCase() !== 'jafar20gg@gmail.com') {
+    return { cloudSaved: false };
+  }
+  const path = 'platform_config/ads';
+  try {
+    await setDoc(doc(db, 'platform_config', 'ads'), {
+      enabled: Boolean(config.enabled),
+      mode: config.mode === 'adsense' ? 'adsense' : 'banner',
+      placement:
+        config.placement === 'top_strip' || config.placement === 'game_hub'
+          ? config.placement
+          : 'bottom_strip',
+      title: (config.title || '').trim().slice(0, 120),
+      imageUrl: (config.imageUrl || '').trim().slice(0, 1000),
+      linkUrl: (config.linkUrl || '').trim().slice(0, 1000),
+      adClient: (config.adClient || '').trim().slice(0, 40),
+      adSlot: (config.adSlot || '').trim().slice(0, 40),
+      updatedBy: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+    return { cloudSaved: true };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+

@@ -39,6 +39,9 @@ export async function fetchSupabaseMapMarkers(
     mapId: String(r.map_id || mapId),
     title: String(r.title || ''),
     description: String(r.description || ''),
+    accessGuide: typeof r.access_guide === 'string' ? r.access_guide : '',
+    imageUrl: typeof r.image_url === 'string' ? r.image_url : '',
+    pinned: Boolean(r.pinned),
     category: (r.category as CommunityMarkerCategory) || 'secret',
     x: Number(r.x) || 0,
     z: Number(r.z) || 0,
@@ -58,6 +61,8 @@ export async function createSupabaseMarker(input: {
   mapId: string;
   title: string;
   description: string;
+  accessGuide?: string;
+  imageUrl?: string;
   category: CommunityMarkerCategory;
   x: number;
   z: number;
@@ -82,6 +87,8 @@ export async function createSupabaseMarker(input: {
       map_id: input.mapId,
       title: input.title,
       description: input.description,
+      ...(input.accessGuide ? { access_guide: input.accessGuide } : {}),
+      ...(input.imageUrl ? { image_url: input.imageUrl } : {}),
       category: input.category,
       x: input.x,
       z: input.z,

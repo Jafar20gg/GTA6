@@ -26,8 +26,6 @@ export const CustomMarkerModal: React.FC<CustomMarkerModalProps> = ({
   defaultCoords,
   lang,
 }) => {
-  if (!isOpen) return null;
-
   const t = TRANSLATIONS[lang];
   const isAr = lang === 'ar';
 
@@ -37,6 +35,15 @@ export const CustomMarkerModal: React.FC<CustomMarkerModalProps> = ({
   const [posX, setPosX] = useState(defaultCoords.x);
   const [posZ, setPosZ] = useState(defaultCoords.z);
   const [notes, setNotes] = useState('');
+
+  React.useEffect(() => {
+    if (isOpen) {
+      setPosX(defaultCoords.x);
+      setPosZ(defaultCoords.z);
+    }
+  }, [isOpen, defaultCoords.x, defaultCoords.z]);
+
+  if (!isOpen) return null;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

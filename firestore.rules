@@ -47,21 +47,46 @@ service cloud.firestore {
         );
     }
 
+    function isSafeOptionalUrl(url) {
+      return url is string
+        && url.size() <= 1000
+        && (
+          url == ''
+          || url.matches('^https?://.*')
+          || (url.matches('^\\./[a-zA-Z0-9_\\-./?=&#%]+$') && !url.matches('.*\\.\\..*'))
+        );
+    }
+
+    function isSafeMarkerImage(url) {
+      return url is string
+        && url.size() <= 120000
+        && (
+          url == ''
+          || url.matches('^https?://.*')
+          || (url.matches('^\\./[a-zA-Z0-9_\\-./]+$') && !url.matches('.*\\.\\..*'))
+          || url.matches('^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
     // ---- Validation Blueprints ----
     function isValidMarker(data) {
       return data.keys().hasAll([
-        'gameId', 'mapId', 'title', 'description', 'category',
-        'x', 'z', 'authorUid', 'authorName',
+        'gameId', 'mapId', 'title', 'description', 'accessGuide', 'imageUrl',
+        'pinned', 'tipsCount', 'category', 'x', 'z', 'authorUid', 'authorName',
         'confirmCount', 'rejectCount', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
-        'gameId', 'mapId', 'title', 'description', 'category',
-        'x', 'z', 'authorUid', 'authorName',
+        'gameId', 'mapId', 'title', 'description', 'accessGuide', 'imageUrl',
+        'pinned', 'tipsCount', 'category', 'x', 'z', 'authorUid', 'authorName',
         'confirmCount', 'rejectCount', 'createdAt', 'updatedAt'
       ])
       && isValidSlug(data.gameId)
       && isValidSlug(data.mapId)
       && data.title is string && data.title.size() >= 2 && data.title.size() <= 100
       && data.description is string && data.description.size() <= 600
+      && data.accessGuide is string && data.accessGuide.size() <= 500
+      && isSafeMarkerImage(data.imageUrl)
+      && data.pinned is bool
+      && data.tipsCount is int && data.tipsCount >= 0 && data.tipsCount <= 100000
       && data.category in ['secret', 'treasure', 'mystery', 'rare_vehicle', 'container_poi']
       && (data.x is int || data.x is float) && data.x >= 0 && data.x <= 10000
       && (data.z is int || data.z is float) && data.z >= 0 && data.z <= 10000
@@ -82,6 +107,21 @@ service cloud.firestore {
       && isValidSlug(data.mapId)
       && data.vote in ['confirm', 'reject']
       && data.updatedAt is timestamp;
+    }
+
+    function isValidMarkerTip(data, markerId) {
+      return data.keys().hasAll([
+        'markerId', 'gameId', 'mapId', 'authorUid', 'authorName', 'text', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'markerId', 'gameId', 'mapId', 'authorUid', 'authorName', 'text', 'createdAt'
+      ])
+      && data.markerId is string && data.markerId == markerId
+      && isValidSlug(data.gameId)
+      && isValidSlug(data.mapId)
+      && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128
+      && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+      && data.text is string && data.text.size() >= 1 && data.text.size() <= 280
+      && data.createdAt is timestamp;
     }
 
     function isValidCustomGame(data, gameId) {
@@ -153,7 +193,7 @@ service cloud.firestore {
       && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128;
     }
 
-    function isValidPlatformConfig(data) {
+    function isValidPlatformCatalogConfig(data) {
       return data.keys().hasAll(['gameOrder', 'updatedBy', 'updatedAt'])
       && data.keys().hasOnly(['gameOrder', 'updatedBy', 'updatedAt'])
       && data.gameOrder is list
@@ -163,8 +203,28 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
-    // ---- Atomic Vote Count Transition Helpers ----
-    function isAtomicVoteCreateOnMarker(markerId) {
+    function isValidAdsConfig(data) {
+      return data.keys().hasAll([
+        'enabled', 'mode', 'placement', 'title', 'imageUrl',
+        'linkUrl', 'adClient', 'adSlot', 'updatedBy', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'enabled', 'mode', 'placement', 'title', 'imageUrl',
+        'linkUrl', 'adClient', 'adSlot', 'updatedBy', 'updatedAt'
+      ])
+      && data.enabled is bool
+      && data.mode in ['banner', 'adsense']
+      && data.placement in ['bottom_strip', 'top_strip', 'game_hub']
+      && data.title is string && data.title.size() <= 120
+      && isSafeOptionalUrl(data.imageUrl)
+      && isSafeOptionalUrl(data.linkUrl)
+      && data.adClient is string && data.adClient.size() <= 40 && data.adClient.matches('^$|^ca-pub-[0-9]{10,20}$')
+      && data.adSlot is string && data.adSlot.size() <= 40 && data.adSlot.matches('^$|^[0-9]{4,20}$')
+      && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+      && data.updatedAt is timestamp;
+    }
+
+    // ---- Atomic Vote Count Transition Helper (Single Vote Lock) ----
+    function isAtomicSingleVoteCreateOnMarker(markerId) {
       let votePath = /databases/$(database)/documents/community_markers/$(markerId)/votes/$(request.auth.uid);
       return !exists(votePath)
         && existsAfter(votePath)
@@ -175,38 +235,6 @@ service cloud.firestore {
           ||
           (getAfter(votePath).data.vote == 'reject'
             && incoming().rejectCount == existing().rejectCount + 1
-            && incoming().confirmCount == existing().confirmCount)
-        );
-    }
-
-    function isAtomicVoteSwitchOnMarker(markerId) {
-      let votePath = /databases/$(database)/documents/community_markers/$(markerId)/votes/$(request.auth.uid);
-      return exists(votePath)
-        && existsAfter(votePath)
-        && (
-          (get(votePath).data.vote == 'confirm'
-            && getAfter(votePath).data.vote == 'reject'
-            && incoming().confirmCount == existing().confirmCount - 1
-            && incoming().rejectCount == existing().rejectCount + 1)
-          ||
-          (get(votePath).data.vote == 'reject'
-            && getAfter(votePath).data.vote == 'confirm'
-            && incoming().confirmCount == existing().confirmCount + 1
-            && incoming().rejectCount == existing().rejectCount - 1)
-        );
-    }
-
-    function isAtomicVoteDeleteOnMarker(markerId) {
-      let votePath = /databases/$(database)/documents/community_markers/$(markerId)/votes/$(request.auth.uid);
-      return exists(votePath)
-        && !existsAfter(votePath)
-        && (
-          (get(votePath).data.vote == 'confirm'
-            && incoming().confirmCount == existing().confirmCount - 1
-            && incoming().rejectCount == existing().rejectCount)
-          ||
-          (get(votePath).data.vote == 'reject'
-            && incoming().rejectCount == existing().rejectCount - 1
             && incoming().confirmCount == existing().confirmCount)
         );
     }
@@ -225,6 +253,8 @@ service cloud.firestore {
         && incoming().authorUid == request.auth.uid
         && incoming().confirmCount == 0
         && incoming().rejectCount == 0
+        && incoming().tipsCount == 0
+        && (incoming().pinned == false || isAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -240,18 +270,31 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
+          (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'accessGuide', 'imageUrl', 'pinned', 'category', 'updatedAt']))
+          ||
           (existing().authorUid == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'accessGuide', 'imageUrl', 'category', 'updatedAt']))
           ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['confirmCount', 'rejectCount', 'updatedAt'])
-            && (isAtomicVoteCreateOnMarker(markerId)
-              || isAtomicVoteSwitchOnMarker(markerId)
-              || isAtomicVoteDeleteOnMarker(markerId)))
+            && isAtomicSingleVoteCreateOnMarker(markerId))
+          ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['tipsCount', 'updatedAt'])
+            && incoming().tipsCount == existing().tipsCount + 1)
         );
 
       allow delete: if isVerifiedUser()
         && isValidId(markerId)
-        && (existing().authorUid == request.auth.uid || isAdmin());
+        && (
+          existing().authorUid == request.auth.uid
+          || isAdmin()
+          || (
+            existing().pinned == false
+            && existing().rejectCount >= 2
+            && (existing().confirmCount - (existing().rejectCount + 1)) <= -3
+            && !exists(/databases/$(database)/documents/community_markers/$(markerId)/votes/$(request.auth.uid))
+          )
+        );
 
       match /votes/{userId} {
         allow get: if isSignedIn()
@@ -281,39 +324,31 @@ service cloud.firestore {
               && getAfter(/databases/$(database)/documents/community_markers/$(markerId)).data.confirmCount == get(/databases/$(database)/documents/community_markers/$(markerId)).data.confirmCount)
           );
 
-        allow update: if isVerifiedUser()
+        allow update: if false;
+        allow delete: if isAdmin();
+      }
+
+      match /tips/{tipId} {
+        allow get: if isValidId(markerId) && isValidId(tipId);
+        allow list: if isValidId(markerId)
+          && request.query.limit != null
+          && request.query.limit <= 50;
+
+        allow create: if isVerifiedUser()
           && isValidId(markerId)
-          && isValidId(userId)
-          && userId == request.auth.uid
-          && isValidVote(incoming(), markerId, userId)
-          && incoming().diff(existing()).affectedKeys().hasOnly(['vote', 'updatedAt'])
-          && incoming().vote != existing().vote
-          && incoming().updatedAt == request.time
+          && isValidId(tipId)
+          && isValidMarkerTip(incoming(), markerId)
+          && incoming().authorUid == request.auth.uid
+          && incoming().createdAt == request.time
           && exists(/databases/$(database)/documents/community_markers/$(markerId))
-          && (
-            (existing().vote == 'confirm' && incoming().vote == 'reject'
-              && getAfter(/databases/$(database)/documents/community_markers/$(markerId)).data.confirmCount == get(/databases/$(database)/documents/community_markers/$(markerId)).data.confirmCount - 1
-              && getAfter(/databases/$(database)/documents/community_markers/$(markerId)).data.rejectCount == get(/databases/$(database)/documents/community_markers/$(markerId)).data.rejectCount + 1)
-            ||
-            (existing().vote == 'reject' && incoming().vote == 'confirm'
-              && getAfter(/databases/$(database)/documents/community_markers/$(markerId)).data.confirmCount == get(/databases/$(database)/documents/community_markers/$(markerId)).data.confirmCount + 1
-              && getAfter(/databases/$(database)/documents/community_markers/$(markerId)).data.rejectCount == get(/databases/$(database)/documents/community_markers/$(markerId)).data.rejectCount - 1)
-          );
+          && getAfter(/databases/$(database)/documents/community_markers/$(markerId)).data.tipsCount == get(/databases/$(database)/documents/community_markers/$(markerId)).data.tipsCount + 1;
+
+        allow update: if false;
 
         allow delete: if isVerifiedUser()
           && isValidId(markerId)
-          && isValidId(userId)
-          && userId == request.auth.uid
-          && exists(/databases/$(database)/documents/community_markers/$(markerId))
-          && (
-            (existing().vote == 'confirm'
-              && getAfter(/databases/$(database)/documents/community_markers/$(markerId)).data.confirmCount == get(/databases/$(database)/documents/community_markers/$(markerId)).data.confirmCount - 1
-              && getAfter(/databases/$(database)/documents/community_markers/$(markerId)).data.rejectCount == get(/databases/$(database)/documents/community_markers/$(markerId)).data.rejectCount)
-            ||
-            (existing().vote == 'reject'
-              && getAfter(/databases/$(database)/documents/community_markers/$(markerId)).data.rejectCount == get(/databases/$(database)/documents/community_markers/$(markerId)).data.rejectCount - 1
-              && getAfter(/databases/$(database)/documents/community_markers/$(markerId)).data.confirmCount == get(/databases/$(database)/documents/community_markers/$(markerId)).data.confirmCount)
-          );
+          && isValidId(tipId)
+          && (existing().authorUid == request.auth.uid || isAdmin());
       }
     }
 
@@ -419,14 +454,18 @@ service cloud.firestore {
       }
     }
 
-    // ---- Shared Platform Ordering Config ----
+    // ---- Shared Platform Catalog & Ads Config ----
     match /platform_config/{configId} {
       allow get: if isValidId(configId);
       allow list: if false;
 
       allow create, update: if isAdmin()
         && isValidId(configId)
-        && isValidPlatformConfig(incoming())
+        && (
+          (configId == 'catalog' && isValidPlatformCatalogConfig(incoming()))
+          ||
+          (configId == 'ads' && isValidAdsConfig(incoming()))
+        )
         && incoming().updatedBy == request.auth.uid
         && incoming().updatedAt == request.time;
 

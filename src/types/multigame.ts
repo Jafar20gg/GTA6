@@ -62,6 +62,10 @@ export interface CommunityMarkerRecord {
   mapId: string;
   title: string;
   description: string;
+  accessGuide?: string;
+  imageUrl?: string;
+  pinned?: boolean;
+  tipsCount?: number;
   category: CommunityMarkerCategory;
   x: number;
   z: number;
@@ -74,10 +78,43 @@ export interface CommunityMarkerRecord {
   sourceScope?: 'static' | 'local' | 'cloud' | 'supabase';
 }
 
+export interface MarkerTipRecord {
+  id: string;
+  markerId: string;
+  gameId: string;
+  mapId: string;
+  authorUid: string;
+  authorName: string;
+  text: string;
+  createdAtMs: number;
+  sourceScope?: 'local' | 'cloud';
+}
+
+export type AdBannerMode = 'banner' | 'adsense';
+export type AdBannerPlacement = 'bottom_strip' | 'top_strip' | 'game_hub';
+
+export interface AdsConfig {
+  enabled: boolean;
+  mode: AdBannerMode;
+  placement: AdBannerPlacement;
+  title: string;
+  imageUrl: string;
+  linkUrl: string;
+  adClient: string;
+  adSlot: string;
+  updatedAtMs?: number;
+}
+
+export interface ModerationStats {
+  autoDeletedCount: number;
+  updatedAtMs?: number;
+}
+
 export interface StaticGamesCatalogFile {
   schemaVersion: 1;
   gameOrder: string[];
   games: GameDefinition[];
+  adsConfig?: AdsConfig;
 }
 
 export interface StaticMapFile {

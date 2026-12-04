@@ -204,3 +204,84 @@ export function getExternalImageNaturalSize(
     img.src = imageUrl;
   });
 }
+
+export const MAX_MARKER_IMAGE_LENGTH = 120000;
+
+export function validateMarkerImageUrl(
+  rawUrl: string,
+): { valid: boolean; normalized: string; error?: string } {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { valid: true, normalized: '' };
+  }
+
+  if (trimmed.includes('..') || /^(javascript|vbscript|file):/i.test(trimmed)) {
+    return {
+      valid: false,
+      normalized: '',
+      error: 'Unsafe image URI is not allowed.',
+    };
+  }
+
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[a-zA-Z0-9+/=]+$/i.test(trimmed)) {
+    if (trimmed.length > MAX_MARKER_IMAGE_LENGTH) {
+      return {
+        valid: false,
+        normalized: '',
+        error: 'Compressed preview image exceeds size limit.',
+      };
+    }
+    return { valid: true, normalized: trimmed };
+  }
+
+  const extCheck = validateExternalMapUrl(trimmed, false);
+  if (!extCheck.valid) {
+    return {
+      valid: false,
+      normalized: '',
+      error: extCheck.error || 'Use an https:// image URL or upload a preview.',
+    };
+  }
+  return { valid: true, normalized: extCheck.normalized };
+}
+
+export async function prepareMarkerThumbnailImage(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Selected file is not an image.');
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadImageElement(objectUrl);
+    const naturalWidth = img.naturalWidth || 640;
+    const naturalHeight = img.naturalHeight || 480;
+    const maxDim = 640;
+    const scale = Math.min(1, maxDim / Math.max(naturalWidth, naturalHeight));
+    const targetW = Math.max(80, Math.round(naturalWidth * scale));
+    const targetH = Math.max(80, Math.round(naturalHeight * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Browser canvas is unavailable.');
+    }
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    let quality = 0.78;
+    let dataUrl = canvas.toDataURL('image/jpeg', quality);
+    while (dataUrl.length > MAX_MARKER_IMAGE_LENGTH && quality > 0.35) {
+      quality -= 0.1;
+      dataUrl = canvas.toDataURL('image/jpeg', quality);
+    }
+
+    if (dataUrl.length > MAX_MARKER_IMAGE_LENGTH) {
+      throw new Error('Image is still too large after compression.');
+    }
+    return dataUrl;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+

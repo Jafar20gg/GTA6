@@ -84,7 +84,10 @@ export function saveScopedJson<T>(gameId: string, mapId: string, featureKey: str
 }
 
 /**
- * Computes community trust status badge from player confirmation and false-report counts.
+ * Computes community trust status from player confirmation and false-report counts.
+ * - Verified: >= 5 confirm votes AND >= 70% acceptance ratio.
+ * - Disputed: >= 2 reject votes and rejects >= confirms (before reaching auto-delete threshold).
+ * - Pending: initial state ("قيد التحقق").
  */
 export function getMarkerVerificationStatus(
   confirmCount: number,
@@ -92,9 +95,29 @@ export function getMarkerVerificationStatus(
 ): MarkerVerificationStatus {
   const confirms = Number.isFinite(confirmCount) ? Math.max(0, confirmCount) : 0;
   const rejects = Number.isFinite(rejectCount) ? Math.max(0, rejectCount) : 0;
+  const total = confirms + rejects;
 
-  if (confirms >= 2 && rejects === 0) return 'verified';
-  if (confirms >= 3 && confirms > rejects * 2) return 'verified';
-  if (rejects >= 2 && rejects >= confirms) return 'disputed';
+  if (confirms >= 5 && total > 0 && confirms * 10 >= total * 7) {
+    return 'verified';
+  }
+  if (rejects >= 2 && rejects >= confirms) {
+    return 'disputed';
+  }
   return 'pending';
 }
+
+/**
+ * Returns true when a marker reaches >= 3 false votes with a net score <= -3
+ * (confirmCount - rejectCount <= -3), triggering automatic removal.
+ */
+export function shouldAutoDeleteMarker(
+  confirmCount: number,
+  rejectCount: number,
+  pinned?: boolean,
+): boolean {
+  if (pinned) return false;
+  const confirms = Number.isFinite(confirmCount) ? Math.max(0, confirmCount) : 0;
+  const rejects = Number.isFinite(rejectCount) ? Math.max(0, rejectCount) : 0;
+  return rejects >= 3 && confirms - rejects <= -3;
+}
+

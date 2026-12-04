@@ -4,6 +4,7 @@ import { AlertTriangle, RotateCcw } from 'lucide-react';
 interface ErrorBoundaryProps {
   children: React.ReactNode;
   lang?: 'en' | 'ar';
+  onFullReset?: () => void;
 }
 
 interface ErrorBoundaryState {
@@ -38,6 +39,15 @@ export class FirebaseErrorBoundary extends React.Component<ErrorBoundaryProps, E
     this.setState({ hasError: false, message: '' });
   };
 
+  handleFullReset = () => {
+    try {
+      this.props.onFullReset?.();
+    } catch {
+      // ignore
+    }
+    this.setState({ hasError: false, message: '' });
+  };
+
   render() {
     if (this.state.hasError) {
       const isAr = this.props.lang === 'ar';
@@ -53,24 +63,35 @@ export class FirebaseErrorBoundary extends React.Component<ErrorBoundaryProps, E
               </div>
               <div>
                 <h2 className="text-base font-bold text-white">
-                  {isAr ? 'حدث خطأ أثناء الاتصال بالخريطة' : 'Something went wrong'}
+                  {isAr ? 'حدث خطأ أثناء عرض الواجهة' : 'Something went wrong'}
                 </h2>
                 <p className="text-xs text-slate-400">
-                  {isAr ? 'يمكنك إعادة المحاولة دون فقدان بياناتك.' : 'You can retry safely without losing your data.'}
+                  {isAr ? 'يمكنك إعادة المحاولة أو العودة للوضع الافتراضي بأمان.' : 'You can retry or safely return to default state.'}
                 </p>
               </div>
             </div>
             <p className="text-xs text-red-300 bg-red-950/40 border border-red-900/50 rounded-lg p-3 break-words">
               {this.state.message}
             </p>
-            <button
-              type="button"
-              onClick={this.handleReset}
-              className="w-full min-h-[44px] rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
-            >
-              <RotateCcw className="w-4 h-4" />
-              <span>{isAr ? 'إعادة المحاولة' : 'Try Again'}</span>
-            </button>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <button
+                type="button"
+                onClick={this.handleReset}
+                className="flex-1 min-h-[44px] rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>{isAr ? 'إعادة المحاولة' : 'Try Again'}</span>
+              </button>
+              {this.props.onFullReset && (
+                <button
+                  type="button"
+                  onClick={this.handleFullReset}
+                  className="flex-1 min-h-[44px] rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <span>{isAr ? 'إعادة ضبط آمنة' : 'Safe Reset'}</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       );

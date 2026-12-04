@@ -31,6 +31,26 @@
           "minLength": 0,
           "maxLength": 600
         },
+        "accessGuide": {
+          "type": "string",
+          "description": "How to reach / route instructions for this spot",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Safe external URL, relative asset path, or compact data URI preview",
+          "minLength": 0,
+          "maxLength": 120000
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether pinned by platform owner (immune to -3 auto-delete)"
+        },
+        "tipsCount": {
+          "type": "integer",
+          "description": "Count of player tips posted on this marker"
+        },
         "category": {
           "type": "string",
           "description": "Marker category",
@@ -80,6 +100,10 @@
         "mapId",
         "title",
         "description",
+        "accessGuide",
+        "imageUrl",
+        "pinned",
+        "tipsCount",
         "category",
         "x",
         "z",
@@ -90,6 +114,21 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MarkerTip": {
+      "title": "MarkerTip",
+      "description": "Short player tip or confirmation note attached to a community marker.",
+      "type": "object",
+      "properties": {
+        "markerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "gameId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "mapId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 280 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["markerId", "gameId", "mapId", "authorUid", "authorName", "text", "createdAt"]
     },
     "MarkerVote": {
       "title": "MarkerVote",
@@ -358,6 +397,24 @@
         }
       },
       "required": ["gameOrder", "updatedBy", "updatedAt"]
+    },
+    "PlatformAdsConfig": {
+      "title": "PlatformAdsConfig",
+      "description": "Owner-managed site banner or structured Google AdSense configuration.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "mode": { "type": "string", "enum": ["banner", "adsense"] },
+        "placement": { "type": "string", "enum": ["bottom_strip", "top_strip", "game_hub"] },
+        "title": { "type": "string", "maxLength": 120 },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "linkUrl": { "type": "string", "maxLength": 1000 },
+        "adClient": { "type": "string", "maxLength": 40 },
+        "adSlot": { "type": "string", "maxLength": 40 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["enabled", "mode", "placement", "title", "imageUrl", "linkUrl", "adClient", "adSlot", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -372,6 +429,12 @@
         "$ref": "#/entities/MarkerVote"
       },
       "description": "Per-user vote records enforcing one vote per user per marker and atomic count updates."
+    },
+    "/community_markers/{markerId}/tips/{tipId}": {
+      "schema": {
+        "$ref": "#/entities/MarkerTip"
+      },
+      "description": "Short player tips & notes attached to a marker."
     },
     "/custom_games/{gameId}": {
       "schema": {
@@ -395,7 +458,7 @@
       "schema": {
         "$ref": "#/entities/PlatformCatalogConfig"
       },
-      "description": "Shared platform catalog ordering."
+      "description": "Shared platform catalog ordering (`catalog`) and owner ad settings (`ads`)."
     }
   }
 }

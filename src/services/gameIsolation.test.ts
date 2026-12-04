@@ -9,16 +9,30 @@ import {
   loadScopedJson,
   saveActiveGameId,
   saveScopedJson,
+  shouldAutoDeleteMarker,
 } from './gameIsolation';
 import { StorageService } from './storageService';
 import { grantStorage } from './storageConsent';
 import { GAMES_REGISTRY } from '../data/games';
-import { computeNormalizedBounds, validateExternalMapUrl } from './mapImageService';
-import { buildMarkersExportJson, buildStaticGamesCatalogJson, buildStaticMapFileJson, parseImportedMarkersJson } from './platformCatalogService';
+import {
+  computeNormalizedBounds,
+  validateExternalMapUrl,
+  validateMarkerImageUrl,
+} from './mapImageService';
+import {
+  buildMarkersExportJson,
+  buildStaticGamesCatalogJson,
+  buildStaticMapFileJson,
+  parseAdSenseSnippet,
+  parseImportedMarkersJson,
+} from './platformCatalogService';
 import {
   addVisitorMarker,
+  addVisitorTip,
+  generateMathCaptcha,
   getStaticMapJsonPath,
   loadVisitorMarkers,
+  loadVisitorTips,
   loadVisitorVotes,
   mergeMapMarkers,
   resolveRelativeAssetUrl,
@@ -88,14 +102,20 @@ describe('Multi-Game Strict Isolation', () => {
     });
   });
 
-  it('computes player verification status badges accurately from confirm/reject counts', () => {
+  it('computes player verification status badges and auto-delete thresholds accurately', () => {
     expect(getMarkerVerificationStatus(0, 0)).toBe('pending');
-    expect(getMarkerVerificationStatus(1, 0)).toBe('pending');
-    expect(getMarkerVerificationStatus(2, 0)).toBe('verified');
-    expect(getMarkerVerificationStatus(5, 2)).toBe('verified');
+    expect(getMarkerVerificationStatus(4, 0)).toBe('pending');
+    expect(getMarkerVerificationStatus(5, 0)).toBe('verified');
+    expect(getMarkerVerificationStatus(5, 2)).toBe('verified'); // 5/7 = 71.4% >= 70%
+    expect(getMarkerVerificationStatus(5, 3)).toBe('pending');  // 5/8 = 62.5% < 70%
     expect(getMarkerVerificationStatus(2, 2)).toBe('disputed');
-    expect(getMarkerVerificationStatus(0, 3)).toBe('disputed');
-    expect(getMarkerVerificationStatus(3, 2)).toBe('pending');
+    expect(getMarkerVerificationStatus(0, 2)).toBe('disputed');
+
+    expect(shouldAutoDeleteMarker(0, 2)).toBe(false);
+    expect(shouldAutoDeleteMarker(0, 3)).toBe(true);
+    expect(shouldAutoDeleteMarker(1, 3)).toBe(false); // net -2, not -3
+    expect(shouldAutoDeleteMarker(1, 4)).toBe(true);  // net -3
+    expect(shouldAutoDeleteMarker(0, 5, true)).toBe(false); // pinned markers protected
   });
 
   it('includes GTA 6 Leonida map config with exact aspect ratio and zero mortar tools', () => {
@@ -145,6 +165,8 @@ describe('Multi-Game Strict Isolation', () => {
       mapId: 'leonida',
       title: 'Hidden Crate',
       description: 'Under the pier',
+      accessGuide: 'Swim from east dock',
+      imageUrl: 'https://cdn.example.com/crate.jpg',
       category: 'treasure',
       x: 1500,
       z: 2200,
@@ -153,13 +175,47 @@ describe('Multi-Game Strict Isolation', () => {
     expect(loadVisitorMarkers('gta6', 'leonida')).toHaveLength(1);
     expect(loadVisitorMarkers('gta6', 'vice_city')).toHaveLength(0);
 
+    // Single-vote lock per visitor per marker
     const voteRes = toggleVisitorVote('gta6', 'leonida', added.id, 'confirm');
     expect(voteRes.nextVote).toBe('confirm');
+    expect(voteRes.locked).toBe(false);
+    const secondVote = toggleVisitorVote('gta6', 'leonida', added.id, 'reject');
+    expect(secondVote.locked).toBe(true);
+    expect(secondVote.nextVote).toBe('confirm');
     expect(loadVisitorVotes('gta6', 'leonida')[added.id]).toBe('confirm');
+
+    const tip = addVisitorTip({
+      gameId: 'gta6',
+      mapId: 'leonida',
+      markerId: added.id,
+      text: 'Bring a flashlight inside the tunnel',
+      authorName: 'Scout',
+    });
+    expect(tip.text).toContain('flashlight');
+    expect(loadVisitorTips('gta6', 'leonida', added.id)).toHaveLength(1);
 
     const merged = mergeMapMarkers([], [], loadVisitorMarkers('gta6', 'leonida'), loadVisitorVotes('gta6', 'leonida'));
     expect(merged).toHaveLength(1);
     expect(merged[0].confirmCount).toBe(1);
+    expect(merged[0].accessGuide).toBe('Swim from east dock');
+
+    // Auto-delete at net -3 during merge
+    const doomed = addVisitorMarker({
+      gameId: 'gta6',
+      mapId: 'leonida',
+      title: 'Fake Glitch',
+      description: 'Spam spot',
+      category: 'secret',
+      x: 100,
+      z: 100,
+    });
+    const afterSpamVote = mergeMapMarkers(
+      [],
+      [],
+      [{ ...doomed, confirmCount: 0, rejectCount: 2 }],
+      { [doomed.id]: 'reject' },
+    );
+    expect(afterSpamVote.some((m) => m.id === doomed.id)).toBe(false);
 
     // Arma Reforger tactical data untouched
     expect(StorageService.loadMarkers()).toHaveLength(1);
@@ -183,12 +239,15 @@ describe('Multi-Game Strict Isolation', () => {
       mapId: 'leonida',
       title: 'Secret Bunker',
       description: 'North bridge underpass',
+      accessGuide: 'Enter via broken grate on the north bank',
+      imageUrl: 'https://cdn.example.com/bunker.jpg',
+      pinned: true,
       category: 'secret' as const,
       x: 1200,
       z: 4500,
       authorUid: 'u1',
       authorName: 'Explorer',
-      confirmCount: 3,
+      confirmCount: 5,
       rejectCount: 0,
       createdAtMs: 1700000000000,
       updatedAtMs: 1700000000000,
@@ -201,15 +260,31 @@ describe('Multi-Game Strict Isolation', () => {
     expect(parsed[0]).toEqual({
       title: 'Secret Bunker',
       description: 'North bridge underpass',
+      accessGuide: 'Enter via broken grate on the north bank',
+      imageUrl: 'https://cdn.example.com/bunker.jpg',
+      pinned: true,
       category: 'secret',
       x: 1200,
       z: 4500,
     });
 
     const gta6 = GAMES_REGISTRY.find((g) => g.id === 'gta6')!;
-    const catalogJson = JSON.parse(buildStaticGamesCatalogJson(GAMES_REGISTRY, ['arma_reforger', 'gta6']));
+    const catalogJson = JSON.parse(
+      buildStaticGamesCatalogJson(GAMES_REGISTRY, ['arma_reforger', 'gta6'], {
+        enabled: true,
+        mode: 'adsense',
+        placement: 'bottom_strip',
+        title: 'Sponsor',
+        imageUrl: '',
+        linkUrl: '',
+        adClient: 'ca-pub-1234567890123456',
+        adSlot: '9876543210',
+      }),
+    );
     expect(catalogJson.schemaVersion).toBe(1);
     expect(catalogJson.gameOrder).toEqual(['arma_reforger', 'gta6']);
+    expect(catalogJson.adsConfig.enabled).toBe(true);
+    expect(catalogJson.adsConfig.adClient).toBe('ca-pub-1234567890123456');
     const exportedGta6 = catalogJson.games.find((g: { id: string }) => g.id === 'gta6');
     expect(exportedGta6.maps[0].dataFile).toBe('./data/maps/gta6_leonida.json');
 
@@ -219,5 +294,28 @@ describe('Multi-Game Strict Isolation', () => {
     expect(mapJson.mapId).toBe('leonida');
     expect(mapJson.markers).toHaveLength(1);
     expect(mapJson.markers[0].sourceScope).toBe('static');
+    expect(mapJson.markers[0].accessGuide).toBe('Enter via broken grate on the north bank');
+    expect(mapJson.markers[0].pinned).toBe(true);
+  });
+
+  it('validates marker preview images, math captcha, and AdSense snippets safely', () => {
+    expect(validateMarkerImageUrl('').valid).toBe(true);
+    expect(validateMarkerImageUrl('javascript:alert(1)').valid).toBe(false);
+    expect(validateMarkerImageUrl('data:text/html;base64,PHNjcmlwdD4=').valid).toBe(false);
+    expect(validateMarkerImageUrl('data:image/jpeg;base64,/9j/4AAQSkZJRg==').valid).toBe(true);
+    expect(validateMarkerImageUrl('https://cdn.example.com/preview.webp').valid).toBe(true);
+
+    const captcha = generateMathCaptcha();
+    expect(captcha.prompt).toContain('=');
+    expect(Number.isInteger(captcha.answer)).toBe(true);
+
+    const parsedAd = parseAdSenseSnippet(
+      '<ins class="adsbygoogle" data-ad-client="ca-pub-1234567890123456" data-ad-slot="1122334455"></ins>',
+    );
+    expect(parsedAd).toEqual({
+      adClient: 'ca-pub-1234567890123456',
+      adSlot: '1122334455',
+    });
+    expect(parseAdSenseSnippet('<script>alert(1)</script>')).toBeNull();
   });
 });
