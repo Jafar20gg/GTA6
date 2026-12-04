@@ -1,15 +1,10 @@
 # Arma Reforger — Vanilla Fire Control System (FCS) & Tactical Map
 
-[![Live App](https://img.shields.io/badge/Live_App-Open_Tactical_Map-22c55e?style=for-the-badge&logo=google-cloud)](https://ais-pre-whrvahlixoj34lpgo7gkih-495943085103.europe-west3.run.app)
-[![GitHub](https://img.shields.io/badge/GitHub-Jafar20gg%2Farma--reforger--fcs-blue?style=for-the-badge&logo=github)](https://github.com/Jafar20gg/arma-reforger-fcs)
+[![GitHub Pages](https://img.shields.io/badge/Deploy-GitHub%20Pages-blue?logo=github)](https://jafar20gg.github.io/arma-reforger-fcs/)
 [![Vite](https://img.shields.io/badge/Vite-8.3-646CFF?logo=vite)](https://vitejs.dev/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript)](https://www.typescriptlang.org/)
 [![Leaflet](https://img.shields.io/badge/Leaflet-1.9-199900?logo=leaflet)](https://leafletjs.com/)
-
-> 🌐 **رابط الموقع المباشر (GitHub Pages Live App):**  
-> 🔗 **[https://jafar20gg.github.io/arma-reforger-fcs/](https://jafar20gg.github.io/arma-reforger-fcs/)**  
-> *(رابط بديل / Alternative Mirror): [https://ais-pre-whrvahlixoj34lpgo7gkih-495943085103.europe-west3.run.app](https://ais-pre-whrvahlixoj34lpgo7gkih-495943085103.europe-west3.run.app)*
 
 A high-precision fire control calculator and interactive tactical map built specifically for **Arma Reforger** vanilla mortar artillery and direct fire weapons.
 
@@ -77,7 +72,7 @@ Designed for mortar squads, forward observers, and fire direction centers (FDC) 
 This project is configured with a automated GitHub Actions deployment workflow (`.github/workflows/deploy.yml`).
 
 ### Required GitHub Repository Setup:
-1. Navigate to your repository on GitHub: `https://github.com/Jafar20gg/arma-reforger-fcs`.
+1. Navigate to your repository on GitHub: `https://github.com/krsdq-pixel/arma-reforger-2`.
 2. Go to **Settings** → **Pages**.
 3. Under **Build and deployment** → **Source**, select **GitHub Actions** (do **not** select "Deploy from a branch").
 4. Every `push` to `main` will automatically build the Vite application and publish to GitHub Pages.
@@ -95,8 +90,8 @@ This project is configured with a automated GitHub Actions deployment workflow (
 ### Setup & Run
 ```bash
 # Clone the repository
-git clone https://github.com/Jafar20gg/arma-reforger-fcs.git
-cd arma-reforger-fcs
+git clone https://github.com/krsdq-pixel/arma-reforger-2.git
+cd arma-reforger-2
 
 # Install dependencies (zero conflicts)
 npm install
@@ -185,38 +180,3 @@ Root cause: with a height difference (the defaults are gun 65 m / target 72 m) t
 - **Movable compass.** The compass can be dragged anywhere, made smaller/bigger and hidden. Tap it for the − / + / reset / hide buttons. The ⋮ menu has an on/off switch, a size slider and "reset positions & sizes".
 - **Servers list removed** (widget, popup, settings switch and BattleMetrics code).
 - **Permission to save in the browser.** On the first visit the site asks "Allow saving data in your browser?". Until the user answers Allow, nothing (settings, markers, widget positions) is written to the browser; Allow also asks the browser to keep the data permanently. The choice can be changed any time in the ⋮ menu → "Save on this browser"; turning it off deletes the data this app saved. Only the yes/no answer itself is remembered.
-
-### v2.20 — Fire corrections, splash timer, mission log, offline PWA
-- **Adjust Fire card** (FCS panel): enter the observed correction — add/drop in meters, left/right in mils (quick chips ±25/±50/±100 m and ±10/±50 mil, or custom values) — and the target point moves by exactly that correction in the firing-line frame (`offsetTarget` in `src/services/distance.ts`), so the solution updates instantly. Lateral offset uses the exact `range × tan(angle)` form and the selected weapon's mil circle (6400/6000).
-- **Splash timer** (FCS panel): press **FIRE!** as the shell leaves the tube; it counts down the time of flight with a progress bar, beeps every second during the last 5 s and flashes **SPLASH!** at impact (Web Audio, timing via `performance.now()`).
-- **Fire mission log** (⋮ menu → Mission Log): every FIRE press saves the mission automatically; a "Save mission" button does it manually. Each entry keeps terrain, weapon, ammo, ring, gun/target grids, AZ/EL/range/TOF and the radio callout, with one-tap **Re-engage**, callout copy, delete and clear-all. The log respects the storage consent, is capped at 100 entries, validated field by field on load, and is included in backup export/import.
-- **Share by link**: "Share link" copies a URL whose hash carries the whole mission (terrain, weapon, ammo, ring, gun, target). A squadmate opening it gets the same setup — the data never leaves the browser except inside the link itself.
-- **Wind-corrected elevation**: the wind box already gave corrected azimuth and range; it now also re-solves the ring's table at the corrected aim range and shows the **corrected elevation and TOF to dial** (still an advisory estimate).
-- **Arland & Kolguyev place names**: Arland shows its 7 real locations (Airport Base, Military Training Base, Beauregard, Arleville, Farm, Moss Hill, Signal Hill — game-meter coordinates from EnfusionMapMaker, the same source as Everon). Kolguyev shows its 7 known settlements (Kamensk, Mineraly, Gorshkovo, Ugoldar, Crossroad, Villa, Zenit Mine — community-extracted, verify in game). Arabic names included.
-- **Offline PWA**: installable app with its own icons; a service worker caches the app shell and map tiles (LRU-capped), so after one online visit the FCS works in the field with no connection. AI-check calls are never cached.
-- **Cleanup**: removed unused packages (`express`, `dotenv`, `motion`, `tsx`, `@google/genai`); the three leaflet-based test suites now run under jsdom — **200 tests, 0 failing** (`npm test`).
-
-### v2.21 — Offline maps download, install as app, cleanup
-- **Offline maps** (⋮ menu → Offline maps): pick terrain, layer and zoom depth, download the tiles into the browser (Cache Storage, `fcs-offline-tiles-v1`) and use the map with no internet. Stop/resume, per-layer delete, size estimate, storage meter, warning on mobile data. Downloaded maps survive app updates (the service worker only deletes its own old caches). Code: `src/services/offlineTiles.ts`, `src/components/OfflineMapsModal.tsx`.
-- **Install as an app**: ⋮ menu → Install app (Android/desktop Chrome/Edge prompt; iPhone/iPad shows the Add to Home Screen steps). The site and the app are the same build.
-- **Tile hosting on GitHub**: `tools/make-tiles.py` cuts one big map picture into the tile folders; `tools/tiles-repo-template/` is a ready GitHub Pages repo. Set the `VITE_TILE_HOST` variable to use it. See `docs/offline-maps-github.md` (sizes, GitHub limits, license warning).
-- **Service worker** (`fcs-v2.21`): no longer stores opaque (no-CORS) tile answers (browsers count each as ~7 MB of quota); map tiles are requested with CORS again so they can be stored.
-- **Cleanup**: package renamed `arma-reforger-fcs` 2.21.0, `clean` script fixed, AI-Studio leftovers removed from `.env.example`, deploy workflow runs the tests before building.
-
-### v2.22 — Android APK build
-- `.github/workflows/android-apk.yml` builds an installable debug APK with Capacitor (Actions → Build Android APK → Run workflow). Uses `android-actions/setup-android@v4` (v3 requested the removed `tools` package and failed). See `docs/android-apk.md`.
-
-### v2.23 — Offline maps read directly (no service worker needed)
-- The map now looks each tile up in the downloaded maps first (`src/services/offlineTileLayer.ts`), then falls back to the network. Downloaded maps therefore work inside the Android app even if the WebView service worker is unavailable. The "install app" button is hidden inside the native app.
-
-### v2.25 — Satellite-only offline download, faster start
-- **Offline maps**: only the satellite layer is offered. One button "Download all maps (satellite)" at the chosen depth (5 recommended); the download runs in the background of the whole app (a small progress bar shows when the screen is closed), keeps the screen awake, resumes where it stopped, and each map shows "✓ installed offline" when finished. Failures now show the real reason (`HTTP 403`, `blocked (no CORS)`, `network / CORS`). Code: `src/services/offlineManager.ts`.
-- **Download speed/size**: downloaded tiles were also being copied into the viewing cache by the service worker (stored twice, cache re-scanned after every tile). The downloader now uses `cache: 'reload'` and the service worker ignores those requests; the viewing cache is trimmed only every 50 tiles.
-- **Faster start**: Google Fonts no longer blocks the first paint (non-blocking load, unused Inter font removed); the service worker opens the saved app instantly and updates in the background (it waited for the network before); Settings, Help, Diagnostics, Mission log, Markers, Mortar info and Offline maps load only when first opened (smaller first download).
-
-### v2.26 — Standalone Android app
-- The Android build is now a **signed release APK** published on the Releases page (direct download). Every build uses the same signing key (kept in the Actions cache, or in repository secrets), so new APKs update the installed app without losing its data. Scripts: `tools/android/`. See `docs/android-apk.md`.
-- Inside the installed app: own storage (settings, markers, missions, offline maps), no service worker, Android back button closes the top screen, launcher icon from `assets/icon.png`, version number rises with every build.
-
-### v2.27 — Fix: "Failed to fetch dynamically imported module"
-- After a new version was published, a phone could keep the old saved page, which asked for a Settings/Help screen file that no longer existed. Now: the app notices this, deletes only the saved page copy and reloads by itself (no data lost). Any remaining case shows a friendly "new version, tap to reload" screen instead of "Reset saved data". The service worker now asks the network first (3 s), then the saved page. Code: `src/services/lazyWithReload.ts`.

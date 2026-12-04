@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "gameId": "gta6",
+  "mapId": "leonida",
+  "mapConfig": {
+    "gameId": "gta6",
+    "mapId": "leonida",
+    "name": "Leonida",
+    "nameAr": "ليونيدا",
+    "dataFile": "./data/maps/gta6_leonida.json",
+    "sourceType": "image_url",
+    "imageUrl": "./assets/leonida_map_web.jpg",
+    "sourceUrl": "./assets/leonida_map_web.jpg",
+    "coordWidth": 5775,
+    "coordHeight": 7900,
+    "minZoom": -4,
+    "maxNativeZoom": 2,
+    "maxZoom": 3,
+    "description": "Interactive community exploration map for Leonida — secrets, treasures, mysteries, rare vehicles, and key locations.",
+    "descriptionAr": "خريطة استكشاف مجتمعية تفاعلية لولاية ليونيدا — الأسرار، الكنوز، الألغاز، السيارات النادرة، والمواقع المهمة."
+  },
+  "markers": []
+}

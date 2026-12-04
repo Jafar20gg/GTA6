@@ -38,6 +38,17 @@ export interface TranslationDictionary {
   degrees: string;
   copyMission: string;
   copiedMission: string;
+  undo: string;
+  fitMission: string;
+  quickSolution: string;
+  expandPanel: string;
+  collapsePanel: string;
+  estimatedWind: string;
+  crosswindLabel: string;
+  headwindLabel: string;
+  tailwindLabel: string;
+  placeGun: string;
+  placeTarget: string;
   weatherTitle: string;
   weatherDisclaimer: string;
   windSpeed: string;
@@ -212,6 +223,17 @@ export const TRANSLATIONS: Record<'en' | 'ar', TranslationDictionary> = {
     degrees: 'deg',
     copyMission: 'Copy Fire Mission',
     copiedMission: 'Copied Mission!',
+    undo: 'Undo',
+    fitMission: 'Fit Mission',
+    quickSolution: 'Quick Solution',
+    expandPanel: 'Expand Panel',
+    collapsePanel: 'Collapse Panel',
+    estimatedWind: 'Estimated Wind',
+    crosswindLabel: 'Crosswind',
+    headwindLabel: 'Headwind',
+    tailwindLabel: 'Tailwind',
+    placeGun: 'Set Gun',
+    placeTarget: 'Set Target',
     weatherTitle: 'Weather & Wind Observation',
     weatherDisclaimer: 'Manual user-entered observation. Does not alter in-game ballistics unless supported by verified game integration.',
     windSpeed: 'Wind Speed',
@@ -384,6 +406,17 @@ export const TRANSLATIONS: Record<'en' | 'ar', TranslationDictionary> = {
     degrees: 'درجة',
     copyMission: 'نسخ أمر الرماية',
     copiedMission: 'تم نسخ أمر الرماية!',
+    undo: 'تراجع',
+    fitMission: 'توسيط الرماية',
+    quickSolution: 'حل الرماية السريع',
+    expandPanel: 'توسيع اللوحة',
+    collapsePanel: 'طي اللوحة',
+    estimatedWind: 'رياح تقديرية',
+    crosswindLabel: 'رياح جانبية',
+    headwindLabel: 'رياح معاكسة',
+    tailwindLabel: 'رياح موافقة',
+    placeGun: 'تثبيت المدفع',
+    placeTarget: 'تثبيت الهدف',
     weatherTitle: 'رصد الطقس واتجاه الرياح',
     weatherDisclaimer: 'بيانات رصد يدوية من المستخدم. لا تغير الخصائص الباليستية ما لم تدعمها بيانات اللعبة المعتمدة.',
     windSpeed: 'سرعة الرياح',

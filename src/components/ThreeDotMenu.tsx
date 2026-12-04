@@ -2,11 +2,8 @@ import React from 'react';
 import { 
   AppCustomizationSettings, 
   InterfaceVisibilitySettings,
-  MapOverlaySettings,
-  TerrainId,
-  TerrainConfig
+  MapOverlaySettings
 } from '../types';
-import { useInstallState, promptInstall, isIosSafari } from '../services/installPrompt';
 import { resetWidgetLayout, setWidgetLayout, useWidgetLayout, MIN_SCALE, MAX_SCALE } from '../services/widgetLayout';
 import { TRANSLATIONS } from '../locales/translations';
 import { 
@@ -32,10 +29,7 @@ import {
   Sparkles,
   Shield,
   Compass,
-  History,
-  Info,
-  WifiOff,
-  Smartphone
+  Info
 } from 'lucide-react';
 
 interface ThreeDotMenuProps {
@@ -59,18 +53,12 @@ interface ThreeDotMenuProps {
   onOpenMortarInfo?: () => void;
   onOpenDiagnostics?: () => void;
   onOpenHelp?: () => void;
-  onOpenMissionLog?: () => void;
-  onOpenOfflineMaps?: () => void;
-  missionsCount?: number;
   failedTiles?: number;
   overlays?: MapOverlaySettings;
   onUpdateOverlays?: (patch: Partial<MapOverlaySettings>) => void;
   storageAllowed?: boolean;
   onSetStorage?: (allow: boolean) => void;
   lang: 'en' | 'ar';
-  terrains?: Record<TerrainId, TerrainConfig>;
-  activeTerrainId?: TerrainId;
-  onSelectTerrain?: (id: TerrainId) => void;
 }
 
 /** One row for a floating widget: show/hide switch + size slider */
@@ -124,29 +112,22 @@ export const ThreeDotMenu: React.FC<ThreeDotMenuProps> = ({
   onOpenMortarInfo,
   onOpenDiagnostics,
   onOpenHelp,
-  onOpenMissionLog,
-  onOpenOfflineMaps,
-  missionsCount = 0,
   failedTiles = 0,
   overlays,
   onUpdateOverlays,
   storageAllowed,
   onSetStorage,
   lang,
-  terrains,
-  activeTerrainId,
-  onSelectTerrain,
 }) => {
   const t = TRANSLATIONS[lang];
   const isAr = lang === 'ar';
-  const install = useInstallState();
   const v = settings.visibility;
 
   // Determine button placement
   const pos = v.menuButtonPosition || 'top-right';
   const posClasses = {
-    'top-right': 'top-3 right-3 sm:top-4 sm:right-4',
-    'top-left': 'top-3 left-3 sm:top-4 sm:left-4',
+    'top-right': 'top-[68px] right-3 sm:top-[72px] sm:right-4',
+    'top-left': 'top-[68px] left-3 sm:top-[72px] sm:left-4',
     'bottom-right': 'bottom-16 right-3 sm:bottom-4 sm:right-4',
     'bottom-left': 'bottom-16 left-3 sm:bottom-4 sm:left-4',
   }[pos];
@@ -289,40 +270,6 @@ export const ThreeDotMenu: React.FC<ThreeDotMenuProps> = ({
                 </div>
               </div>
 
-              {/* Active Terrain Switcher inside Three-Dot Menu */}
-              {terrains && onSelectTerrain && (
-                <div>
-                  <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-2">
-                    {isAr ? 'الخريطة والمنطقة التكتيكية' : 'Active Tactical Terrain'}
-                  </label>
-                  <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-950/60 rounded-xl border border-slate-800">
-                    {(Object.keys(terrains) as TerrainId[]).map((tid) => {
-                      const tinfo = terrains[tid];
-                      const active = tid === activeTerrainId;
-                      return (
-                        <button
-                          key={tid}
-                          onClick={() => {
-                            onSelectTerrain(tid);
-                            onClose();
-                          }}
-                          className={`py-2 px-1 text-center rounded-lg font-mono font-bold text-xs uppercase transition-all flex flex-col items-center justify-center gap-0.5 cursor-pointer touch-manipulation active:scale-95 ${
-                            active
-                              ? 'bg-sky-500 text-slate-950 shadow-md ring-1 ring-sky-300 font-extrabold'
-                              : 'text-slate-300 hover:text-white hover:bg-slate-800/80 bg-slate-900/50'
-                          }`}
-                        >
-                          <span>{tinfo.name}</span>
-                          <span className="text-[9px] opacity-75">
-                            {tinfo.worldSize === 4096 ? '4.1k' : '12.8k'}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
               {/* Instant Tactical Action Buttons */}
               <div>
                 <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-2">
@@ -434,58 +381,6 @@ export const ThreeDotMenu: React.FC<ThreeDotMenuProps> = ({
                     </button>
                   )}
 
-                  {/* Fire mission log */}
-                  {onOpenMissionLog && (
-                    <button
-                      onClick={() => {
-                        onClose();
-                        onOpenMissionLog();
-                      }}
-                      className="p-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center gap-2 font-bold transition-all"
-                    >
-                      <History className="w-4 h-4 shrink-0 text-amber-400" />
-                      <span className="truncate">{isAr ? 'سجل المهام' : 'Mission Log'}</span>
-                      <span className="ms-auto text-[10px] px-1.5 rounded font-bold bg-slate-900 text-amber-300">
-                        {missionsCount}
-                      </span>
-                    </button>
-                  )}
-
-                  {/* Offline maps (download tiles for field use) */}
-                  {onOpenOfflineMaps && (
-                    <button
-                      onClick={() => {
-                        onClose();
-                        onOpenOfflineMaps();
-                      }}
-                      className="p-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center gap-2 font-bold transition-all"
-                    >
-                      <WifiOff className="w-4 h-4 shrink-0 text-emerald-400" />
-                      <span className="truncate">{isAr ? 'الخرائط بدون إنترنت' : 'Offline maps'}</span>
-                    </button>
-                  )}
-
-                  {/* Install as an app (hidden when already installed) */}
-                  {!install.installed && (install.canPrompt || isIosSafari()) && (
-                    <button
-                      onClick={async () => {
-                        if (install.canPrompt) {
-                          await promptInstall();
-                        } else {
-                          window.alert(
-                            isAr
-                              ? 'على آيفون/آيباد: اضغط زر المشاركة في Safari، ثم "إضافة إلى الشاشة الرئيسية".'
-                              : 'On iPhone/iPad: tap the Share button in Safari, then "Add to Home Screen".',
-                          );
-                        }
-                      }}
-                      className="p-2 rounded-lg border border-sky-500/60 bg-sky-950/40 hover:bg-sky-900/50 text-sky-200 flex items-center gap-2 font-bold transition-all"
-                    >
-                      <Smartphone className="w-4 h-4 shrink-0 text-sky-400" />
-                      <span className="truncate">{isAr ? 'تثبيت التطبيق' : 'Install app'}</span>
-                    </button>
-                  )}
-
                   {/* Mortar Information System Launch Button */}
                   {onOpenMortarInfo && (
                     <button
@@ -594,56 +489,28 @@ export const ThreeDotMenu: React.FC<ThreeDotMenuProps> = ({
                 </div>
               </div>
 
-              {/* Header Position (Top vs Bottom) Customizer */}
+              {/* Three-Dot Menu Position Customizer */}
               <div className="border-t border-slate-800 pt-3">
                 <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-2">
-                  {isAr ? 'موقع شريط العنوان (فوق / تحت)' : 'Header Bar Position (Top / Bottom)'}
+                  {t.visibility.menuPosition}
                 </label>
                 <div className="grid grid-cols-2 gap-2 text-xs font-semibold">
-                  <button
-                    onClick={() => updateVis('headerPosition', 'top')}
-                    className={`p-2 rounded-lg border text-xs transition-all ${
-                      (v.headerPosition || 'top') === 'top'
-                        ? 'bg-sky-500/20 text-sky-300 border-sky-400'
-                        : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {isAr ? 'أعلى الشاشة (فوق)' : 'Top of Screen'}
-                  </button>
-                  <button
-                    onClick={() => updateVis('headerPosition', 'bottom')}
-                    className={`p-2 rounded-lg border text-xs transition-all ${
-                      v.headerPosition === 'bottom'
-                        ? 'bg-sky-500/20 text-sky-300 border-sky-400'
-                        : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {isAr ? 'أسفل الشاشة (جوه)' : 'Bottom of Screen'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Header Bar Size Customizer (Compact / Normal / Large) */}
-              <div className="border-t border-slate-800 pt-3">
-                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-2">
-                  {isAr ? 'حجم شريط العنوان (مدمج للهاتف)' : 'Header Bar Height (Compact for Phone)'}
-                </label>
-                <div className="grid grid-cols-3 gap-1.5 text-xs font-semibold">
                   {[
-                    { id: 'sm', label: isAr ? 'صغير (هاتف)' : 'Small' },
-                    { id: 'md', label: isAr ? 'متوسط' : 'Medium' },
-                    { id: 'lg', label: isAr ? 'افتراضي' : 'Default' },
-                  ].map((s) => (
+                    { id: 'top-right', label: isAr ? 'أعلى اليمين' : 'Top Right' },
+                    { id: 'top-left', label: isAr ? 'أعلى اليسار' : 'Top Left' },
+                    { id: 'bottom-right', label: isAr ? 'أسفل اليمين' : 'Bottom Right' },
+                    { id: 'bottom-left', label: isAr ? 'أسفل اليسار' : 'Bottom Left' },
+                  ].map((p) => (
                     <button
-                      key={s.id}
-                      onClick={() => updateVis('headerSize', s.id)}
-                      className={`p-1.5 rounded-lg border text-xs transition-all ${
-                        (v.headerSize || 'sm') === s.id
+                      key={p.id}
+                      onClick={() => updateVis('menuButtonPosition', p.id)}
+                      className={`p-2 rounded-lg border text-xs transition-all ${
+                        v.menuButtonPosition === p.id
                           ? 'bg-sky-500/20 text-sky-300 border-sky-400'
                           : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-white'
                       }`}
                     >
-                      {s.label}
+                      {p.label}
                     </button>
                   ))}
                 </div>

@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "gameOrder": [
+    "arma_reforger",
+    "gta6"
+  ],
+  "games": [
+    {
+      "id": "arma_reforger",
+      "name": "Arma Reforger",
+      "nameAr": "Arma Reforger",
+      "shortName": "Arma FCS",
+      "badgeText": "FCS",
+      "description": "Tactical ballistic fire control, grid coordinates & artillery planner for Everon, Arland, and Kolguyev.",
+      "descriptionAr": "منظومة حسابات الهاون التكتيكية وإحداثيات الشبكة لخرائط Everon و Arland و Kolguyev.",
+      "accentColor": "#38bdf8",
+      "sortOrder": 0,
+      "isBuiltIn": true,
+      "mode": "tactical_fcs",
+      "storageNamespace": "arma_reforger_fcs"
+    },
+    {
+      "id": "gta6",
+      "name": "GTA 6",
+      "nameAr": "GTA 6",
+      "shortName": "GTA 6",
+      "badgeText": "Leonida",
+      "description": "Open-world exploration map for Leonida with community secrets, treasures, vehicles, and live voting.",
+      "descriptionAr": "خريطة استكشاف ولاية ليونيدا للأسرار والكنوز والسيارات النادرة بتصويت اللاعبين الفوري.",
+      "accentColor": "#fbbf24",
+      "sortOrder": 1,
+      "isBuiltIn": true,
+      "mode": "community_explore",
+      "storageNamespace": "game_gta6",
+      "maps": [
+        {
+          "gameId": "gta6",
+          "mapId": "leonida",
+          "name": "Leonida",
+          "nameAr": "ليونيدا",
+          "dataFile": "./data/maps/gta6_leonida.json",
+          "sourceType": "image_url",
+          "imageUrl": "./assets/leonida_map_web.jpg",
+          "sourceUrl": "./assets/leonida_map_web.jpg",
+          "coordWidth": 5775,
+          "coordHeight": 7900,
+          "minZoom": -4,
+          "maxNativeZoom": 2,
+          "maxZoom": 3,
+          "description": "Interactive community exploration map for Leonida — secrets, treasures, mysteries, rare vehicles, and key locations.",
+          "descriptionAr": "خريطة استكشاف مجتمعية تفاعلية لولاية ليونيدا — الأسرار، الكنوز، الألغاز، السيارات النادرة، والمواقع المهمة."
+        }
+      ]
+    }
+  ]
+}

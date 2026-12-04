@@ -26,8 +26,6 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const isSoviet = selectedWeapon?.milSystem === 'SOVIET';
   const menuPos = visibility?.menuButtonPosition || 'top-right';
-  const headerPos = visibility?.headerPosition || 'top';
-  const headerSize = visibility?.headerSize || 'sm';
 
   const azMilFormatted = solution 
     ? (isSoviet 
@@ -41,38 +39,30 @@ export const Header: React.FC<HeaderProps> = ({
         : `${solution.elevationMils}`)
     : '----';
 
-  // Responsive height and sizing: comfortable on phones (>=44px touch-ready)
-  const heightClass = headerSize === 'sm'
-    ? 'min-h-[44px] h-12 sm:h-12'
-    : headerSize === 'lg'
-    ? 'min-h-[56px] h-14 sm:h-16'
-    : 'min-h-[48px] h-12 sm:h-13';
-
-  const borderClass = headerPos === 'bottom'
-    ? 'border-t border-slate-800'
-    : 'border-b border-slate-800';
-
   return (
     <header
-      className={`${heightClass} ${borderClass} bg-slate-950/95 backdrop-blur-md px-2 sm:px-4 flex items-center justify-between z-20 shrink-0 gap-2 transition-all overflow-x-auto overflow-y-hidden no-scrollbar`}
+      className="h-14 bg-slate-950 border-b border-slate-800 px-3 sm:px-4 flex items-center justify-between z-10 shrink-0 gap-2"
       style={{
-        // In RTL Arabic, 'top-right' is visually on the far RIGHT of the screen (physical right).
-        // Using explicit padding-right / padding-left ensures the 3-dot floating button never overlaps!
-        paddingRight: (headerPos === 'top' && menuPos === 'top-right') || (headerPos === 'bottom' && menuPos === 'bottom-right') ? 54 : 8,
-        paddingLeft: (headerPos === 'top' && menuPos === 'top-left') || (headerPos === 'bottom' && menuPos === 'bottom-left') ? 54 : 8,
+        // keep the top bar content clear of the floating ⋮ button
+        paddingRight: menuPos === 'top-right' ? 60 : undefined,
+        paddingLeft: menuPos === 'top-left' ? 60 : undefined,
       }}
     >
-      {/* Brand & Title (Compact on mobile) */}
-      <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-        <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-md bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
-          <Crosshair className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+      {/* Brand & Title */}
+      <div className="flex items-center gap-2.5 sm:gap-3">
+        <div className="w-8 h-8 rounded-lg bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400">
+          <Crosshair className="w-5 h-5" />
         </div>
-        <div className="shrink-0 leading-tight">
-          <h1 className="text-[11px] sm:text-xs md:text-sm font-bold tracking-wider text-white font-mono uppercase whitespace-nowrap">
-            <span className="hidden sm:inline">Arma Reforger </span>
-            <span className="text-sky-400 font-extrabold">FCS</span>
-          </h1>
-          <p className="text-[9px] sm:text-[10px] text-slate-400 tracking-tight hidden md:block whitespace-nowrap leading-none mt-0.5">
+        <div>
+          <div className="flex items-center gap-2">
+            <h1 className="text-xs sm:text-sm font-bold tracking-wider text-white font-mono uppercase">
+              Arma Reforger <span className="text-sky-400">FCS</span>
+            </h1>
+            <span className="text-[10px] bg-slate-800 text-sky-300 font-mono px-1.5 py-0.2 rounded border border-slate-700 hidden sm:inline-block">
+              Vanilla v1.2+
+            </span>
+          </div>
+          <p className="text-[10px] text-slate-400 tracking-tight hidden md:block">
             {lang === 'ar' 
               ? 'منظومة إدارة النيران وحسابات الهاون التكتيكية'
               : 'Fire Control System & Tactical Artillery Planner'}
@@ -82,7 +72,7 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Top Status Bar (Elevation in Degrees, Azimuth, and Ring) - Desktop & Tablet */}
       {(!visibility || visibility.showLiveSolutionPill) && solution && (
-        <div className="hidden lg:flex items-center gap-2 font-mono text-[11px] bg-slate-900/90 border border-slate-800 px-3 py-1 rounded-lg shadow-inner shrink-0">
+        <div className="hidden md:flex items-center gap-2 font-mono text-[11px] bg-slate-900/90 border border-slate-800 px-3 py-1.5 rounded-lg shadow-inner">
           <span className="text-sky-400 font-bold flex items-center gap-1">
             <span>AZ:</span>
             <span>{azMilFormatted}</span>
@@ -103,9 +93,9 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       )}
 
-      {/* Terrain Selector Tabs (Clearly visible, touchable on mobile, never clipped) */}
+      {/* Terrain Selector Tabs */}
       {(!visibility || visibility.showTerrainTabs) && (
-        <div className="flex items-center bg-slate-900/90 border border-slate-700/80 rounded-lg p-0.5 sm:p-1 gap-1 shrink sm:shrink-0 flex-1 sm:flex-initial max-w-[280px] sm:max-w-none justify-end sm:justify-start">
+        <div className="flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5 sm:p-1">
           {(Object.keys(terrains) as TerrainId[]).map((id) => {
             const terrain = terrains[id];
             const isActive = id === activeTerrainId;
@@ -113,17 +103,15 @@ export const Header: React.FC<HeaderProps> = ({
               <button
                 key={id}
                 onClick={() => onSelectTerrain(id)}
-                className={`min-h-[32px] sm:min-h-[36px] flex-1 sm:flex-initial px-1.5 sm:px-3 py-1 text-[10px] xs:text-[11px] sm:text-xs font-mono font-bold rounded transition-all flex items-center justify-center gap-1 cursor-pointer touch-manipulation active:scale-95 whitespace-nowrap ${
+                className={`px-2 sm:px-3 py-1 text-[11px] sm:text-xs font-mono font-bold rounded-md transition-all flex items-center gap-1 sm:gap-1.5 ${
                   isActive
-                    ? 'bg-sky-500 text-slate-950 shadow-md font-extrabold ring-1 ring-sky-300'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800/80 active:bg-slate-800'
+                    ? 'bg-sky-500 text-slate-950 shadow-md font-extrabold'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                 }`}
-                aria-label={terrain.name}
-                title={terrain.name}
               >
-                <MapIcon className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 hidden sm:inline-block" />
-                <span className="uppercase tracking-wider font-bold">{terrain.name}</span>
-                <span className="text-[10px] opacity-75 hidden xl:inline">
+                <MapIcon className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                <span className="uppercase">{terrain.name}</span>
+                <span className="text-[9px] opacity-75 hidden lg:inline">
                   ({terrain.worldSize === 4096 ? '4.1k' : '12.8k'})
                 </span>
               </button>
@@ -131,6 +119,8 @@ export const Header: React.FC<HeaderProps> = ({
           })}
         </div>
       )}
+
+      {/* Calculator, Settings, Language, Diagnostics and Help now live in the floating ⋮ menu */}
     </header>
   );
 };

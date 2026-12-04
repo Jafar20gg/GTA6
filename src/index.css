@@ -7,8 +7,14 @@
     --font-mono: 'JetBrains Mono', monospace;
   }
   
-  body {
-    background-color: #0b0f14;
+  html,
+  body,
+  #root {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background-color: #070b11;
     color: #e2e8f0;
     font-family: var(--font-tactical), system-ui, -apple-system, sans-serif;
     overflow: hidden;
@@ -25,7 +31,7 @@
 
 /* Leaflet styling fixes for Arma Reforger theme */
 .leaflet-container {
-  background-color: #070a0f !important;
+  background-color: #0a0e14 !important;
   font-family: 'JetBrains Mono', monospace !important;
   outline: none;
 }

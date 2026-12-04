@@ -1,0 +1,401 @@
+{
+  "entities": {
+    "CommunityMarker": {
+      "title": "CommunityMarker",
+      "description": "A player-contributed exploration marker on a specific game map, isolated by gameId and mapId.",
+      "type": "object",
+      "properties": {
+        "gameId": {
+          "type": "string",
+          "description": "Game identifier (e.g., gta6)",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "mapId": {
+          "type": "string",
+          "description": "Map identifier within the game (e.g., leonida)",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Short marker title",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional marker description or clue",
+          "minLength": 0,
+          "maxLength": 600
+        },
+        "category": {
+          "type": "string",
+          "description": "Marker category",
+          "enum": ["secret", "treasure", "mystery", "rare_vehicle", "container_poi"]
+        },
+        "x": {
+          "type": "number",
+          "description": "Normalized horizontal map coordinate (0..10000)"
+        },
+        "z": {
+          "type": "number",
+          "description": "Normalized vertical map coordinate (0..10000)"
+        },
+        "authorUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of marker creator",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Public display name of marker creator (no PII)",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "confirmCount": {
+          "type": "integer",
+          "description": "Count of player confirmations"
+        },
+        "rejectCount": {
+          "type": "integer",
+          "description": "Count of player false-marker reports"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated"
+        }
+      },
+      "required": [
+        "gameId",
+        "mapId",
+        "title",
+        "description",
+        "category",
+        "x",
+        "z",
+        "authorUid",
+        "authorName",
+        "confirmCount",
+        "rejectCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MarkerVote": {
+      "title": "MarkerVote",
+      "description": "Single authenticated user's vote (confirm or reject) on a community marker.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "markerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "gameId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "mapId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "vote": {
+          "type": "string",
+          "enum": ["confirm", "reject"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "markerId", "gameId", "mapId", "vote", "updatedAt"]
+    },
+    "CustomGame": {
+      "title": "CustomGame",
+      "description": "Cloud-shared custom game definition added through the management panel.",
+      "type": "object",
+      "properties": {
+        "gameId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "nameAr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "shortName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "badgeText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "descriptionAr": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "accentColor": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{3,8}$"
+        },
+        "sortOrder": {
+          "type": "integer"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "gameId",
+        "name",
+        "nameAr",
+        "shortName",
+        "badgeText",
+        "description",
+        "descriptionAr",
+        "accentColor",
+        "sortOrder",
+        "authorUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomMap": {
+      "title": "CustomMap",
+      "description": "Cloud-shared custom map configuration supporting external image URLs, XYZ tile URLs, or chunked uploaded images.",
+      "type": "object",
+      "properties": {
+        "mapId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "gameId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "nameAr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "descriptionAr": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["image_url", "xyz_tiles", "uploaded_image"]
+        },
+        "sourceUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "coordWidth": {
+          "type": "number"
+        },
+        "coordHeight": {
+          "type": "number"
+        },
+        "minZoom": {
+          "type": "integer"
+        },
+        "maxNativeZoom": {
+          "type": "integer"
+        },
+        "maxZoom": {
+          "type": "integer"
+        },
+        "tileSize": {
+          "type": "integer"
+        },
+        "chunkCount": {
+          "type": "integer"
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "mapId",
+        "gameId",
+        "name",
+        "nameAr",
+        "description",
+        "descriptionAr",
+        "sourceType",
+        "sourceUrl",
+        "coordWidth",
+        "coordHeight",
+        "minZoom",
+        "maxNativeZoom",
+        "maxZoom",
+        "tileSize",
+        "chunkCount",
+        "mimeType",
+        "authorUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MapImageChunk": {
+      "title": "MapImageChunk",
+      "description": "Chunked base64 slice (<500KB) of an uploaded map image for cloud sharing within Firestore limits.",
+      "type": "object",
+      "properties": {
+        "mapId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "index": {
+          "type": "integer"
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 550000
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": ["mapId", "index", "data", "authorUid"]
+    },
+    "PlatformCatalogConfig": {
+      "title": "PlatformCatalogConfig",
+      "description": "Shared display ordering for built-in and custom games.",
+      "type": "object",
+      "properties": {
+        "gameOrder": {
+          "type": "array",
+          "description": "Ordered list of game IDs"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["gameOrder", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/community_markers/{markerId}": {
+      "schema": {
+        "$ref": "#/entities/CommunityMarker"
+      },
+      "description": "Public community map markers scoped strictly by gameId and mapId."
+    },
+    "/community_markers/{markerId}/votes/{userId}": {
+      "schema": {
+        "$ref": "#/entities/MarkerVote"
+      },
+      "description": "Per-user vote records enforcing one vote per user per marker and atomic count updates."
+    },
+    "/custom_games/{gameId}": {
+      "schema": {
+        "$ref": "#/entities/CustomGame"
+      },
+      "description": "Cloud-shared custom games added via the management panel."
+    },
+    "/custom_maps/{mapId}": {
+      "schema": {
+        "$ref": "#/entities/CustomMap"
+      },
+      "description": "Cloud-shared custom maps supporting URLs, XYZ tile layers, or uploaded images."
+    },
+    "/custom_maps/{mapId}/chunks/{chunkId}": {
+      "schema": {
+        "$ref": "#/entities/MapImageChunk"
+      },
+      "description": "Chunked image segments for uploaded maps."
+    },
+    "/platform_config/{configId}": {
+      "schema": {
+        "$ref": "#/entities/PlatformCatalogConfig"
+      },
+      "description": "Shared platform catalog ordering."
+    }
+  }
+}

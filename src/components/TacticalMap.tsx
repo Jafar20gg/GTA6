@@ -15,8 +15,6 @@ import { gameToLatLng, createTerrainCRS } from '../services/mapCoordinates';
 import { TRANSLATIONS } from '../locales/translations';
 import { CompassRose } from './CompassRose';
 import { FloatingBox } from './FloatingBox';
-import { measurePath } from '../services/distance';
-import { createOfflineAwareTileLayer } from '../services/offlineTileLayer';
 import { bearingDeg, cardinalName, pickCircleStep, circleRadii, circleWeight, pixelsPerMeter } from '../services/compass';
 import { 
   Crosshair, 
@@ -35,6 +33,7 @@ import {
   AlertCircle,
   Wind,
   Settings,
+  Navigation,
   Sliders,
   Check,
   X
@@ -65,10 +64,12 @@ interface TacticalMapProps {
   weather: WeatherSettings;
   onToggleWeather: () => void;
   onHideCompass?: () => void;
-  /** mil circle of the selected weapon (6400 US, 6000 RU); the ruler reports bearings in the same unit as the calculator */
-  milsPerCircle?: number;
   lang: 'en' | 'ar';
   fitMissionTrigger?: number;
+  focusRequest?: { x: number; z: number; seq: number } | null;
+  placementMode?: 'none' | 'gun' | 'target' | 'marker';
+  onSetPlacementMode?: (mode: 'none' | 'gun' | 'target' | 'marker') => void;
+  onCommitPosition?: () => void;
 }
 
 export const TacticalMap: React.FC<TacticalMapProps> = ({
@@ -95,9 +96,12 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
   weather,
   onToggleWeather,
   onHideCompass,
-  milsPerCircle = 6400,
   lang,
   fitMissionTrigger,
+  focusRequest,
+  placementMode: controlledPlacementMode,
+  onSetPlacementMode: controlledSetPlacementMode,
+  onCommitPosition,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
@@ -120,7 +124,9 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
   const isDraggingTargetRef = useRef(false);
 
   const [mouseCoords, setMouseCoords] = useState<{ x: number; z: number; grid: string } | null>(null);
-  const [placementMode, setPlacementMode] = useState<'none' | 'gun' | 'target' | 'marker'>('none');
+  const [internalPlacementMode, setInternalPlacementMode] = useState<'none' | 'gun' | 'target' | 'marker'>('none');
+  const placementMode = controlledPlacementMode !== undefined ? controlledPlacementMode : internalPlacementMode;
+  const setPlacementMode = controlledSetPlacementMode || setInternalPlacementMode;
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isRulerActive, setIsRulerActive] = useState(false);
   const [rulerPoints, setRulerPoints] = useState<Array<{ x: number; z: number }>>([]);
@@ -157,13 +163,13 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
     const map = L.map(container, {
       preferCanvas: true, // draw grid/circles/lines on one canvas instead of hundreds of SVG nodes
       crs: initialCRS,
-      minZoom: 1, // comfortable overview zoom without excessive void
+      minZoom: terrain.minZoom,
       maxZoom: activeLimits.maxZoom,
-      zoomSnap: 0.5, // smooth, comfortable zooming levels
-      zoomDelta: 0.5,
-      wheelPxPerZoomLevel: 100,
-      maxBounds: initialBounds.pad(0.04), // comfortably locked to terrain borders, no black empty space
-      maxBoundsViscosity: 1.0, // 100% hard lock: prevents panning off into the black void
+      zoomSnap: 1,
+      zoomDelta: 1,
+      wheelPxPerZoomLevel: 120,
+      maxBounds: initialBounds.pad(0.1),
+      maxBoundsViscosity: 0.8,
       attributionControl: true,
       zoomControl: false,
     });
@@ -246,9 +252,8 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
     (map.options as any).crs = newCRS;
 
     const newBounds = L.latLngBounds([0, 0], [terrain.worldSize, terrain.worldSize]);
-    map.setMaxBounds(newBounds.pad(0.04));
-    (map.options as any).maxBoundsViscosity = 1.0;
-    map.setMinZoom(1);
+    map.setMaxBounds(newBounds.pad(0.1));
+    map.setMinZoom(terrain.minZoom);
     map.setMaxZoom(activeLimits.maxZoom);
 
     map.setView([terrain.defaultCenter[1], terrain.defaultCenter[0]], 2);
@@ -298,14 +303,13 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
 
     map.setMaxZoom(limits.maxZoom);
 
-    const tileLayer = createOfflineAwareTileLayer(urlTemplate, {
+    const tileLayer = L.tileLayer(urlTemplate, {
       maxNativeZoom: limits.maxNativeZoom,
       maxZoom: limits.maxZoom,
       bounds: mapBounds,
       noWrap: true,
-      // CORS mode: the service worker can then store real (non-opaque) tiles for offline use. The tile host must send CORS headers (enfumap.com and GitHub Pages do).
       crossOrigin: 'anonymous',
-      keepBuffer: L.Browser.mobile ? 1 : 2, // phones: keep fewer off-screen tiles (less memory and data)
+      keepBuffer: 2,
       updateWhenIdle: true,
       updateWhenZooming: false,
       errorTileUrl: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
@@ -617,6 +621,8 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
 
         marker.on('dragstart', () => {
           isDraggingGunRef.current = true;
+          map.dragging.disable();
+          if (map.touchZoom) map.touchZoom.disable();
         });
 
         marker.on('drag', (e: L.LeafletEvent) => {
@@ -632,6 +638,9 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
 
         marker.on('dragend', () => {
           isDraggingGunRef.current = false;
+          map.dragging.enable();
+          if (map.touchZoom) map.touchZoom.enable();
+          onCommitPosition?.();
         });
 
         marker.bindTooltip(`Gun: ${formatGridCoord(gunPos.x, gunPos.z, 6)} (${gunPos.alt}m)`, {
@@ -676,6 +685,8 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
 
         marker.on('dragstart', () => {
           isDraggingTargetRef.current = true;
+          map.dragging.disable();
+          if (map.touchZoom) map.touchZoom.disable();
         });
 
         marker.on('drag', (e: L.LeafletEvent) => {
@@ -691,6 +702,9 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
 
         marker.on('dragend', () => {
           isDraggingTargetRef.current = false;
+          map.dragging.enable();
+          if (map.touchZoom) map.touchZoom.enable();
+          onCommitPosition?.();
         });
 
         marker.bindTooltip(`T1: ${formatGridCoord(targetPos.x, targetPos.z, 6)} (${targetPos.alt}m)`, {
@@ -901,7 +915,8 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
       rulerGroup.addLayer(L.marker([p.z, p.x], { icon: ptIcon, interactive: false }));
       setRulerMeasurement(null);
     } else if (rulerPoints.length >= 2) {
-      // Multi-point polyline: all numbers come from game meters (see services/distance.ts)
+      // Multi-point polyline calculation
+      let totalDist = 0;
       const polyCoords: Array<[number, number]> = [];
 
       rulerPoints.forEach((p, idx) => {
@@ -913,14 +928,22 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
           iconAnchor: [7, 7],
         });
         rulerGroup.addLayer(L.marker([p.z, p.x], { icon: dotIcon, interactive: false }));
+
+        if (idx > 0) {
+          const prev = rulerPoints[idx - 1];
+          const segDx = p.x - prev.x;
+          const segDz = p.z - prev.z;
+          totalDist += Math.sqrt(segDx * segDx + segDz * segDz);
+        }
       });
 
       const p1 = rulerPoints[0];
       const p2 = rulerPoints[rulerPoints.length - 1];
-      const m = measurePath(rulerPoints, milsPerCircle)!;
-      const totalDist = m.total;
-      const azDeg = m.azimuthDeg.toFixed(1);
-      const azMils = Math.round(m.azimuthMils);
+      const overallDx = p2.x - p1.x;
+      const overallDz = p2.z - p1.z;
+      const azRad = (Math.atan2(overallDx, overallDz) + 2 * Math.PI) % (2 * Math.PI);
+      const azDeg = ((azRad * 180) / Math.PI).toFixed(1);
+      const azMils = Math.round((azRad / (2 * Math.PI)) * 6400);
 
       setRulerMeasurement({ dist: Math.round(totalDist), azDeg, azMils });
 
@@ -945,7 +968,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
     } else {
       setRulerMeasurement(null);
     }
-  }, [rulerPoints, settings.distanceUnit, milsPerCircle]);
+  }, [rulerPoints, settings.distanceUnit]);
 
   // Click-to-place handler
   useEffect(() => {
@@ -964,9 +987,11 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
       if (placementMode === 'gun') {
         onGunChange({ x: clickX, z: clickZ, alt: gunPos.alt });
         setPlacementMode('none');
+        onCommitPosition?.();
       } else if (placementMode === 'target') {
         onTargetChange({ x: clickX, z: clickZ, alt: targetPos.alt });
         setPlacementMode('none');
+        onCommitPosition?.();
       } else if (placementMode === 'marker') {
         onOpenMarkerModal({ x: clickX, z: clickZ });
         setPlacementMode('none');
@@ -977,6 +1002,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
       if (isRulerActive) return;
       e.originalEvent.preventDefault();
       onTargetChange({ x: Math.round(e.latlng.lng), z: Math.round(e.latlng.lat), alt: targetPos.alt });
+      onCommitPosition?.();
     };
 
     map.on('click', handleMapClick);
@@ -985,7 +1011,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
       map.off('click', handleMapClick);
       map.off('contextmenu', handleContextMenu);
     };
-  }, [placementMode, isRulerActive, gunPos.alt, targetPos.alt, onGunChange, onTargetChange, onOpenMarkerModal]);
+  }, [placementMode, isRulerActive, gunPos.alt, targetPos.alt, onGunChange, onTargetChange, onOpenMarkerModal, onCommitPosition, setPlacementMode]);
 
   const fitMission = useCallback(() => {
     const map = mapInstanceRef.current;
@@ -999,6 +1025,16 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
       fitMission();
     }
   }, [fitMissionTrigger, fitMission]);
+
+  useEffect(() => {
+    if (!focusRequest) return;
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    map.flyTo(gameToLatLng(focusRequest.x, focusRequest.z), Math.max(map.getZoom(), 4), {
+      animate: true,
+      duration: 0.6,
+    });
+  }, [focusRequest]);
 
   const handleZoomIn = () => {
     mapInstanceRef.current?.zoomIn();
@@ -1079,7 +1115,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
           {settings.visibility.showMarkerControls && (
             <div className="flex bg-slate-900/90 backdrop-blur-md border border-slate-700/70 rounded-lg p-0.5 md:p-1 shadow-xl">
               <button
-                onClick={() => setPlacementMode((prev) => (prev === 'gun' ? 'none' : 'gun'))}
+                onClick={() => setPlacementMode(placementMode === 'gun' ? 'none' : 'gun')}
                 className={`flex items-center gap-1 px-2 py-1 md:px-2.5 text-xs font-semibold rounded transition-all ${
                   placementMode === 'gun'
                     ? 'bg-sky-500 text-slate-950 animate-pulse font-bold'
@@ -1092,7 +1128,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
               </button>
 
               <button
-                onClick={() => setPlacementMode((prev) => (prev === 'target' ? 'none' : 'target'))}
+                onClick={() => setPlacementMode(placementMode === 'target' ? 'none' : 'target')}
                 className={`flex items-center gap-1 px-2 py-1 md:px-2.5 text-xs font-semibold rounded transition-all ${
                   placementMode === 'target'
                     ? 'bg-red-500 text-slate-950 animate-pulse font-bold'
@@ -1105,7 +1141,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
               </button>
 
               <button
-                onClick={() => setPlacementMode((prev) => (prev === 'marker' ? 'none' : 'marker'))}
+                onClick={() => setPlacementMode(placementMode === 'marker' ? 'none' : 'marker')}
                 className={`flex items-center gap-1 px-2 py-1 md:px-2.5 text-xs font-semibold rounded transition-all ${
                   placementMode === 'marker'
                     ? 'bg-amber-500 text-slate-950 animate-pulse font-bold'
@@ -1192,6 +1228,30 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
         <FloatingBox id="compass" corner="bottom-right" offsetX={12} offsetY={96} grip="body" lang={isAr ? 'ar' : 'en'} onHide={onHideCompass}>
           <CompassRose lang={isAr ? 'ar' : 'en'} />
         </FloatingBox>
+      )}
+
+      {/* Wind Vector Indicator on Map (Phase 8) */}
+      {weather.enabled && weather.windSpeed > 0 && (
+        <div className="absolute top-16 right-3 sm:right-4 z-[999] bg-slate-950/90 backdrop-blur-md border border-slate-700/80 rounded-xl p-2 shadow-2xl text-slate-200 text-xs font-mono select-none pointer-events-auto">
+          <div className="flex items-center gap-2">
+            <div 
+              className="w-7 h-7 rounded-full bg-sky-500/10 border border-sky-500/40 flex items-center justify-center text-sky-400"
+              style={{ transform: `rotate(${(weather.windDirectionDeg + 180) % 360}deg)` }}
+              title={`Wind blows toward ${(weather.windDirectionDeg + 180) % 360}°`}
+            >
+              <Navigation className="w-3.5 h-3.5 fill-sky-400" />
+            </div>
+            <div>
+              <div className="flex items-center gap-1 font-bold text-[11px] leading-tight">
+                <span className="text-white">{weather.windSpeed} {weather.windUnit}</span>
+                <span className="text-sky-400 text-[10px]">({weather.windDirectionDeg}°)</span>
+              </div>
+              <div className="text-[9px] text-amber-400/90 font-sans leading-none mt-0.5">
+                {isAr ? 'رياح تقديرية' : 'Estimated Wind'}
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Over-zoom Notice */}
@@ -1296,36 +1356,22 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
 
       {/* High Failure Rate Warning & Retry Bar */}
       {showFailureWarning && (
-        <div className="absolute bottom-14 left-3 right-3 sm:right-auto sm:max-w-md z-[1000] bg-amber-950/95 border border-amber-500/80 text-amber-200 text-xs px-4 py-2.5 rounded-lg shadow-2xl backdrop-blur flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="font-bold text-amber-100">
-              {isAr
-                ? `تعذّر تحميل جزء من صور الخريطة (${terrain.name} - ${activeLayer === 'topo' ? 'طبوغرافية' : activeLayer === 'sat' ? 'قمر صناعي' : 'مرسومة'})`
-                : `Part of the map pictures failed to load (${terrain.name} - ${activeLayer})`}
+        <div className="absolute bottom-14 left-3 right-3 sm:right-auto z-[1000] bg-amber-950/95 border border-amber-500/80 text-amber-200 text-xs px-4 py-2.5 rounded-lg shadow-2xl backdrop-blur flex items-center justify-between gap-3 pointer-events-auto">
+          <div>
+            <div className="font-bold text-amber-100 flex items-center gap-1.5">
+              <span>{isAr ? 'نسبة عالية من فشل تحميل الخريطة' : 'High tile error rate detected'}</span>
             </div>
             <div className="text-[11px] text-amber-300">
-              {isAr
-                ? `فشل ${tileErrorCount} من ${totalTiles} (${Math.round(failureRate * 100)}%). تأكد من الاتصال، أو أعد المحاولة، أو جرّب طبقة ثانية.`
-                : `${tileErrorCount} of ${totalTiles} failed (${Math.round(failureRate * 100)}%). Check your connection, retry, or try another layer.`}
+              {tileErrorCount} of {totalTiles} tiles failed to respond ({Math.round(failureRate * 100)}%). Check network connectivity.
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {activeLayer !== 'topo' && (
-              <button
-                onClick={() => onLayerChange('topo')}
-                className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-white rounded font-bold text-xs shadow transition-all whitespace-nowrap"
-              >
-                {isAr ? 'الطبقة الطبوغرافية' : 'Topo layer'}
-              </button>
-            )}
-            <button
-              onClick={onRetry}
-              className="flex items-center gap-1 px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded font-bold text-xs shadow transition-all whitespace-nowrap"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>{isAr ? 'إعادة المحاولة' : 'Retry'}</span>
-            </button>
-          </div>
+          <button
+            onClick={onRetry}
+            className="flex items-center gap-1 px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded font-bold text-xs shadow transition-all whitespace-nowrap"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>{isAr ? 'إعادة تحميل المربعات الفاشلة' : 'Retry Failed Tiles'}</span>
+          </button>
         </div>
       )}
 

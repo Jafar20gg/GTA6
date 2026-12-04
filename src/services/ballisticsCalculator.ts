@@ -414,7 +414,11 @@ export function solveMortarFireMission({
     // If the table has no dElev column, a non-zero height difference cannot be corrected: refuse instead of guessing.
     let correctedElev: number | null = interp.elevation;
     if (deltaAlt !== 0) {
-      if (interp.dElevPer100m === null) {
+      const hasAnyDElev = table.some((p) => p.dElevPer100m !== undefined && p.dElevPer100m !== null);
+      if (!hasAnyDElev) {
+        correctedElev = null;
+        warning = warning ?? 'Altitude correction data (D ELEV) missing in table - cannot correct for height difference';
+      } else if (interp.dElevPer100m === null) {
         // High-angle mortars: solve the height correction exactly instead of refusing near the max range.
         const highAngle = (weapon.minElevation * 360) / weapon.milsPerCircle >= 40;
         const baseCharge = baseCharges.find((c) => c.charge === selectedChargeObj.charge) || baseCharges[0];

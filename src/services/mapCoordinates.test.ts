@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import { gameToLatLng, latLngToGame, createTerrainCRS } from './mapCoordinates';
 import { TERRAINS } from '../data/maps';
@@ -33,6 +32,27 @@ describe('Map Coordinate System (L.CRS.Simple & Game Meters)', () => {
 
       expect(Math.abs(back.x - poi.x)).toBeLessThan(0.0001);
       expect(Math.abs(back.z - poi.z)).toBeLessThan(0.0001);
+    }
+  });
+
+  it('preserves exact coordinates across all Arland and Kolguyev POIs', () => {
+    for (const terrainId of ['arland', 'kolguyev'] as const) {
+      const terrain = TERRAINS[terrainId];
+      expect(terrain.pois.length).toBeGreaterThan(5);
+
+      for (const poi of terrain.pois) {
+        expect(poi.x).toBeGreaterThanOrEqual(0);
+        expect(poi.x).toBeLessThanOrEqual(terrain.worldSize);
+        expect(poi.z).toBeGreaterThanOrEqual(0);
+        expect(poi.z).toBeLessThanOrEqual(terrain.worldSize);
+        expect(poi.name).toBeTruthy();
+        expect(poi.nameAr).toBeTruthy();
+
+        const latlng = gameToLatLng(poi.x, poi.z);
+        const back = latLngToGame(latlng);
+        expect(Math.abs(back.x - poi.x)).toBeLessThan(0.0001);
+        expect(Math.abs(back.z - poi.z)).toBeLessThan(0.0001);
+      }
     }
   });
 

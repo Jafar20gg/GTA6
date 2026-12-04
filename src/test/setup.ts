@@ -8,9 +8,6 @@ if (typeof window === 'undefined') {
   (globalThis as any).document = {
     documentElement: { style: {} },
     createElement: () => ({ style: {} }),
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    visibilityState: 'visible',
   };
 }
 
