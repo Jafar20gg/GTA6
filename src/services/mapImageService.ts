@@ -53,6 +53,66 @@ export function validateExternalMapUrl(
   return { valid: true, normalized };
 }
 
+function isDisallowedPrivateHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (
+    lower === 'localhost' ||
+    lower === '0.0.0.0' ||
+    lower === '::1' ||
+    lower === '[::1]' ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal')
+  ) {
+    return true;
+  }
+  if (/^127\./.test(lower) || /^10\./.test(lower) || /^192\.168\./.test(lower)) {
+    return true;
+  }
+  const m172 = lower.match(/^172\.(\d{1,3})\./);
+  if (m172) {
+    const oct = Number(m172[1]);
+    if (oct >= 16 && oct <= 31) return true;
+  }
+  return false;
+}
+
+export function validateIframeEmbedUrl(
+  rawUrl: string,
+): { valid: boolean; normalized: string; error?: string } {
+  const trimmed = rawUrl.trim();
+  if (trimmed.length < 10 || trimmed.length > 1000) {
+    return {
+      valid: false,
+      normalized: '',
+      error: 'Iframe URL must be between 10 and 1000 characters.',
+    };
+  }
+  if (!/^https:\/\//i.test(trimmed)) {
+    return {
+      valid: false,
+      normalized: '',
+      error: 'Iframe embed URLs must use https:// for security.',
+    };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || isDisallowedPrivateHost(parsed.hostname)) {
+      return {
+        valid: false,
+        normalized: '',
+        error: 'Private or loopback hosts are not allowed for iframe embeds.',
+      };
+    }
+    return { valid: true, normalized: parsed.toString() };
+  } catch {
+    return {
+      valid: false,
+      normalized: '',
+      error: 'Invalid https:// URL format.',
+    };
+  }
+}
+
 export function buildDataUrlFromChunks(chunks: string[], mimeType = 'image/jpeg'): string {
   return `data:${mimeType};base64,${chunks.join('')}`;
 }

@@ -27,11 +27,13 @@ import {
   Pin,
   PinOff,
   Save,
+  Eye,
 } from 'lucide-react';
 import {
   AdBannerMode,
   AdBannerPlacement,
   AdsConfig,
+  AdSlotItem,
   CommunityMarkerRecord,
   ExploreMapConfig,
   GameDefinition,
@@ -46,6 +48,7 @@ import {
   PreparedUploadedImage,
   prepareUploadedMapImage,
   validateExternalMapUrl,
+  validateIframeEmbedUrl,
   validateMarkerImageUrl,
 } from '../services/mapImageService';
 import {
@@ -58,7 +61,7 @@ import {
   deleteCustomMap,
   parseAdSenseSnippet,
   parseImportedMarkersJson,
-  saveAdsConfigToCloud,
+  saveAdSlotsToCloud,
   saveCatalogGameOrder,
   saveCustomGame,
   slugifyId,
@@ -70,6 +73,8 @@ import {
   importCommunityMarkersBatch,
 } from '../services/communityMarkersService';
 import {
+  adsConfigToSlotList,
+  adSlotsToAdsConfig,
   deleteLocalCustomGame,
   deleteLocalCustomMap,
   deleteVisitorMarker,
@@ -77,8 +82,9 @@ import {
   hideStaticMarker,
   importVisitorMarkersBatch,
   loadLocalAutoDeletedCount,
+  parseImportedMarkersCsv,
   resolveRelativeAssetUrl,
-  saveLocalAdsConfig,
+  saveLocalAdSlots,
   saveLocalCustomGame,
   saveLocalCustomMap,
   setStaticMarkerPinnedOverride,
@@ -101,7 +107,10 @@ interface PlatformAdminModalProps {
   activeExploreMap?: ExploreMapConfig | null;
   activeMapMarkers: CommunityMarkerRecord[];
   adsConfig: AdsConfig;
+  adSlots?: AdSlotItem[];
+  visitsCount?: number;
   onAdsConfigChange: (next: AdsConfig) => void;
+  onAdSlotsChange?: (next: AdSlotItem[]) => void;
   lang: 'en' | 'ar';
   user: User | null;
   onRequestSignIn: () => Promise<User | null>;
@@ -126,7 +135,10 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   activeExploreMap = null,
   activeMapMarkers,
   adsConfig,
+  adSlots,
+  visitsCount = 1,
   onAdsConfigChange,
+  onAdSlotsChange,
   lang,
   user,
   onRequestSignIn,
@@ -178,7 +190,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       : exploreGames[0]?.id || 'gta6',
   );
   const [mapMode, setMapMode] = useState<'external' | 'upload'>('external');
-  const [externalKind, setExternalKind] = useState<'image_url' | 'xyz_tiles'>('image_url');
+  const [externalKind, setExternalKind] = useState<'image_url' | 'xyz_tiles' | 'iframe_embed'>('image_url');
   const [mapName, setMapName] = useState('');
   const [mapNameAr, setMapNameAr] = useState('');
   const [mapDesc, setMapDesc] = useState('');
@@ -192,13 +204,35 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   const [preparedUpload, setPreparedUpload] = useState<PreparedUploadedImage | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // --- Ad Manager Draft State ---
-  const [draftAds, setDraftAds] = useState<AdsConfig>(adsConfig);
+  // --- Multi-Slot Ad Manager State ---
+  const [draftAdSlots, setDraftAdSlots] = useState<AdSlotItem[]>(() =>
+    adSlots || adsConfigToSlotList(adsConfig),
+  );
+  const [editingAdId, setEditingAdId] = useState<string | null>(null);
+  const [draftAdForm, setDraftAdForm] = useState<AdSlotItem>({
+    id: 'new',
+    enabled: true,
+    mode: 'banner',
+    placement: 'bottom_strip',
+    title: '',
+    imageUrl: '',
+    linkUrl: '',
+    adClient: '',
+    adSlot: '',
+  });
   const [adSenseSnippet, setAdSenseSnippet] = useState('');
 
-  // --- Import/Export State ---
+  // --- Import/Export State (Supports JSON & CSV across any selected game/map) ---
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const [pendingImport, setPendingImport] = useState<ReturnType<typeof parseImportedMarkersJson> | null>(null);
+  const [importTargetGameId, setImportTargetGameId] = useState<string>(
+    activeGameId !== 'arma_reforger' ? activeGameId : exploreGames[0]?.id || 'gta6',
+  );
+  const [importTargetMapId, setImportTargetMapId] = useState<string>(
+    activeGameId !== 'arma_reforger' && activeMapId
+      ? activeMapId
+      : exploreGames[0]?.maps?.[0]?.mapId || 'leonida',
+  );
 
   // Sync modal props & draft ads on open
   useEffect(() => {
@@ -206,12 +240,16 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       setTab(initialTab);
       setNotice(null);
       setAuthGateError(null);
-      setDraftAds(adsConfig);
+      setDraftAdSlots(adSlots || adsConfigToSlotList(adsConfig));
       if (initialGameId && initialGameId !== 'arma_reforger') {
         setMapTargetGameId(initialGameId);
       }
+      if (activeGameId !== 'arma_reforger') {
+        setImportTargetGameId(activeGameId);
+        if (activeMapId) setImportTargetMapId(activeMapId);
+      }
     }
-  }, [isOpen, initialTab, initialGameId, adsConfig]);
+  }, [isOpen, initialTab, initialGameId, adsConfig, adSlots, activeGameId, activeMapId]);
 
   // Fetch analytics markers when authenticated owner views Analytics
   useEffect(() => {
@@ -238,8 +276,8 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   }, [activeGameId, activeMapId, activeExploreMap, activeMapMarkers]);
 
   const gamesJsonText = useMemo(
-    () => buildStaticGamesCatalogJson(games, catalogOrder, draftAds),
-    [games, catalogOrder, draftAds],
+    () => buildStaticGamesCatalogJson(games, catalogOrder, adSlotsToAdsConfig(draftAdSlots), draftAdSlots),
+    [games, catalogOrder, draftAdSlots],
   );
 
   // Combined analytics dataset (deduped by id: cloud + active map static/local)
@@ -591,7 +629,10 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       let newMapId = '';
       if (mapMode === 'external') {
         const isXyz = externalKind === 'xyz_tiles';
-        const urlCheck = validateExternalMapUrl(externalUrl, isXyz);
+        const urlCheck =
+          externalKind === 'iframe_embed'
+            ? validateIframeEmbedUrl(externalUrl)
+            : validateExternalMapUrl(externalUrl, isXyz);
         if (!urlCheck.valid) {
           setNotice({ type: 'err', text: urlCheck.error || 'Invalid URL or path' });
           setBusy(false);
@@ -724,7 +765,23 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
     }
   };
 
-  // --- Ads Manager Handlers ---
+  // --- Multi-Slot Ads Manager Handlers ---
+  const resetAdDraftForm = () => {
+    setEditingAdId(null);
+    setAdSenseSnippet('');
+    setDraftAdForm({
+      id: 'new',
+      enabled: true,
+      mode: 'banner',
+      placement: 'bottom_strip',
+      title: '',
+      imageUrl: '',
+      linkUrl: '',
+      adClient: '',
+      adSlot: '',
+    });
+  };
+
   const handleParseAdSenseSnippet = () => {
     const parsed = parseAdSenseSnippet(adSenseSnippet);
     if (!parsed) {
@@ -736,7 +793,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       });
       return;
     }
-    setDraftAds((prev) => ({
+    setDraftAdForm((prev) => ({
       ...prev,
       mode: 'adsense',
       adClient: parsed.adClient,
@@ -750,43 +807,76 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
     });
   };
 
-  const handleSaveAdsSubmit = async (e: React.FormEvent) => {
+  const persistAdSlots = async (nextSlots: AdSlotItem[], okMsg: string) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const savedLocal = saveLocalAdSlots(nextSlots);
+      setDraftAdSlots(savedLocal);
+      onAdSlotsChange?.(savedLocal);
+      const res = await saveAdSlotsToCloud(savedLocal, user);
+      onAdsConfigChange(res.config);
+      setNotice({
+        type: 'ok',
+        text: res.cloudSaved
+          ? okMsg
+          : isAr
+          ? `${okMsg} (محلياً — صدّر games.json للنشر الثابت)`
+          : `${okMsg} (Saved locally — export games.json to publish statically)`,
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to save ad slots.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveAdSlotSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (draftAds.enabled && draftAds.mode === 'banner' && draftAds.imageUrl.trim()) {
-      const imgCheck = validateMarkerImageUrl(draftAds.imageUrl);
+    if (draftAdForm.mode === 'banner' && draftAdForm.imageUrl.trim()) {
+      const imgCheck = validateMarkerImageUrl(draftAdForm.imageUrl);
       if (!imgCheck.valid) {
         setNotice({ type: 'err', text: imgCheck.error || 'Invalid banner image URL.' });
         return;
       }
     }
-    setBusy(true);
-    setNotice(null);
-    try {
-      const savedAds: AdsConfig = {
-        ...draftAds,
-        updatedAtMs: Date.now(),
-      };
-      saveLocalAdsConfig(savedAds);
-      const res = await saveAdsConfigToCloud(savedAds, user);
-      onAdsConfigChange(savedAds);
-      setNotice({
-        type: 'ok',
-        text: res.cloudSaved
-          ? isAr
-            ? 'تم حفظ وتفعيل إعدادات الإعلانات سحابياً للجميع!'
-            : 'Ad settings saved to cloud for all visitors!'
-          : isAr
-          ? 'تم حفظ إعدادات الإعلانات محلياً (صدّر games.json لتثبيتها على GitHub).'
-          : 'Ad settings saved locally (export games.json to publish statically).',
-      });
-    } catch (err) {
-      setNotice({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to save ad settings.',
-      });
-    } finally {
-      setBusy(false);
-    }
+    const targetId = editingAdId || `ad_${Date.now().toString(36)}`;
+    const nextItem: AdSlotItem = {
+      ...draftAdForm,
+      id: targetId,
+      updatedAtMs: Date.now(),
+    };
+    const nextSlots = editingAdId
+      ? draftAdSlots.map((s) => (s.id === editingAdId ? nextItem : s))
+      : [nextItem, ...draftAdSlots].slice(0, 12);
+
+    await persistAdSlots(
+      nextSlots,
+      isAr ? 'تم حفظ الإعلان ونشره بنجاح!' : 'Ad slot saved and published!',
+    );
+    resetAdDraftForm();
+  };
+
+  const handleToggleAdEnabled = async (id: string) => {
+    const nextSlots = draftAdSlots.map((s) =>
+      s.id === id ? { ...s, enabled: !s.enabled, updatedAtMs: Date.now() } : s,
+    );
+    await persistAdSlots(
+      nextSlots,
+      isAr ? 'تم تحديث حالة الإعلان.' : 'Ad visibility updated.',
+    );
+  };
+
+  const handleDeleteAdSlot = async (id: string) => {
+    const nextSlots = draftAdSlots.filter((s) => s.id !== id);
+    if (editingAdId === id) resetAdDraftForm();
+    await persistAdSlots(
+      nextSlots,
+      isAr ? 'تم حذف الإعلان.' : 'Ad slot deleted.',
+    );
   };
 
   // --- Export & Import Handlers ---
@@ -848,35 +938,39 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = parseImportedMarkersJson(text);
+      const lower = file.name.toLowerCase();
+      const parsed =
+        lower.endsWith('.csv') || !text.trim().startsWith('{') && !text.trim().startsWith('[')
+          ? parseImportedMarkersCsv(text)
+          : parseImportedMarkersJson(text);
       setPendingImport(parsed);
       setNotice({
         type: 'ok',
         text: isAr
-          ? `تمت قراءة ${parsed.length} علامة جاهزة للاستيراد.`
-          : `Parsed ${parsed.length} markers ready for import.`,
+          ? `تمت قراءة ${parsed.length} علامة (${lower.endsWith('.csv') ? 'CSV' : 'JSON'}) جاهزة للاستيراد إلى ${importTargetGameId}/${importTargetMapId}.`
+          : `Parsed ${parsed.length} markers ready for ${importTargetGameId}/${importTargetMapId}.`,
       });
     } catch (err) {
       setPendingImport(null);
-      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Invalid JSON file.' });
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Invalid JSON or CSV file.' });
     }
   };
 
   const handleConfirmImport = async () => {
-    if (!pendingImport || activeGameId === 'arma_reforger') return;
+    if (!pendingImport || !importTargetGameId || !importTargetMapId) return;
     setBusy(true);
     setNotice(null);
     try {
       let count = 0;
       if (user) {
         count = await importCommunityMarkersBatch(
-          activeGameId,
-          activeMapId,
+          importTargetGameId,
+          importTargetMapId,
           pendingImport,
           user,
         );
       } else {
-        const added = importVisitorMarkersBatch(activeGameId, activeMapId, pendingImport);
+        const added = importVisitorMarkersBatch(importTargetGameId, importTargetMapId, pendingImport);
         count = added.length;
         onLocalCatalogChange?.();
       }
@@ -885,8 +979,8 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       setNotice({
         type: 'ok',
         text: isAr
-          ? `تم استيراد ${count} علامة إلى الخريطة الحالية مع الحفاظ على كل العلامات السابقة.`
-          : `Imported ${count} markers cleanly without removing existing ones.`,
+          ? `تم استيراد ${count} علامة إلى (${importTargetGameId} / ${importTargetMapId}) مع الحفاظ على البيانات السابقة.`
+          : `Imported ${count} markers into (${importTargetGameId} / ${importTargetMapId}) cleanly.`,
       });
     } catch (err) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Import failed.' });
@@ -1106,7 +1200,16 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
               {tab === 'analytics' && (
                 <div className="space-y-6">
                   {/* KPI Stat Cards */}
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                    <div className="rounded-2xl bg-slate-900/70 border border-white/10 p-4 space-y-1">
+                      <div className="text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
+                        <Eye className="w-3.5 h-3.5 text-sky-400" />
+                        <span>{isAr ? 'إجمالي الزيارات' : 'Total Visits'}</span>
+                      </div>
+                      <div className="text-2xl font-bold text-sky-300 font-mono tabular-nums">
+                        {visitsCount}
+                      </div>
+                    </div>
                     <div className="rounded-2xl bg-slate-900/70 border border-white/10 p-4 space-y-1">
                       <div className="text-[11px] font-semibold text-slate-400">
                         {isAr ? 'إجمالي العلامات' : 'Total Markers'}
@@ -1117,7 +1220,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                     </div>
                     <div className="rounded-2xl bg-slate-900/70 border border-white/10 p-4 space-y-1">
                       <div className="text-[11px] font-semibold text-slate-400">
-                        {isAr ? 'العلامات المؤكدة (5+)' : 'Verified Markers (5+)'}
+                        {isAr ? 'العلامات المؤكدة (5+)' : 'Verified (5+)'}
                       </div>
                       <div className="text-2xl font-bold text-emerald-400 font-mono tabular-nums">
                         {analyticsDataset.verifiedCount}
@@ -1131,7 +1234,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                         {analyticsDataset.autoDeletedCount}
                       </div>
                     </div>
-                    <div className="rounded-2xl bg-slate-900/70 border border-white/10 p-4 space-y-1">
+                    <div className="rounded-2xl bg-slate-900/70 border border-white/10 p-4 space-y-1 col-span-2 lg:col-span-1">
                       <div className="text-[11px] font-semibold text-slate-400">
                         {isAr ? 'أكثر الخرائط نشاطاً' : 'Most Active Map'}
                       </div>
@@ -1378,7 +1481,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
 
                     {mapMode === 'external' ? (
                       <div className="space-y-3 pt-1">
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                           <button
                             type="button"
                             onClick={() => setExternalKind('image_url')}
@@ -1389,7 +1492,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                             }`}
                           >
                             <ImageIcon className="w-3.5 h-3.5" />
-                            <span>{isAr ? 'رابط صورة عالية الدقة' : 'High-Res Image URL'}</span>
+                            <span>{isAr ? 'رابط صورة' : 'Image URL'}</span>
                           </button>
                           <button
                             type="button"
@@ -1401,7 +1504,19 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                             }`}
                           >
                             <Layers className="w-3.5 h-3.5" />
-                            <span>{isAr ? 'خرائط مقسمة XYZ Tiles' : 'XYZ Tile Layer'}</span>
+                            <span>{isAr ? 'بلاطات XYZ' : 'XYZ Tiles'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setExternalKind('iframe_embed')}
+                            className={`min-h-[40px] px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                              externalKind === 'iframe_embed'
+                                ? 'bg-white text-slate-950 border-white'
+                                : 'bg-slate-950 text-slate-300 border-white/10'
+                            }`}
+                          >
+                            <Link2 className="w-3.5 h-3.5" />
+                            <span>{isAr ? 'تضمين Iframe آمن' : 'Iframe Embed'}</span>
                           </button>
                         </div>
 
@@ -1412,6 +1527,10 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                                 ? isAr
                                   ? 'مسار البلاطات المحلي أو CDN'
                                   : 'Local XYZ Path or CDN URL'
+                                : externalKind === 'iframe_embed'
+                                ? isAr
+                                  ? 'رابط HTTPS الآمن للتضمين (مثل MapGenie)'
+                                  : 'Safe HTTPS Embed URL (e.g., MapGenie)'
                                 : isAr
                                 ? 'رابط الصورة المباشر أو مسار نسبي'
                                 : 'Direct Image URL or Relative Path'}
@@ -1442,6 +1561,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                               value={externalUrl}
                               onChange={(e) => setExternalUrl(e.target.value)}
                               dir="ltr"
+                              placeholder={externalKind === 'iframe_embed' ? 'https://mapgenie.io/...' : ''}
                               className="flex-1 min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs sm:text-sm font-mono"
                             />
                             {externalKind === 'image_url' && (
@@ -1833,41 +1953,39 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                 </div>
               )}
 
-              {/* TAB 4: AD & ADSENSE MANAGER */}
+              {/* TAB 4: MULTI-SLOT AD & ADSENSE MANAGER */}
               {tab === 'ads' && (
-                <form onSubmit={(e) => void handleSaveAdsSubmit(e)} className="space-y-5">
-                  <div className="rounded-2xl bg-slate-900/55 border border-white/10 p-5 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                  <form
+                    onSubmit={(e) => void handleSaveAdSlotSubmit(e)}
+                    className="lg:col-span-7 rounded-2xl bg-slate-900/55 border border-white/10 p-5 space-y-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h3 className="text-sm font-bold text-white">
-                          {isAr ? 'إعدادات الإعلانات والربح' : 'Site Advertising & AdSense Manager'}
+                          {editingAdId
+                            ? isAr
+                              ? 'تعديل الإعلان المحدد'
+                              : 'Edit Ad Slot'
+                            : isAr
+                            ? 'إضافة مساحة إعلانية جديدة'
+                            : 'Create New Ad Slot'}
                         </h3>
                         <p className="text-xs text-slate-400">
                           {isAr
                             ? 'تظهر الإعلانات بشكل أنيق خارج مساحة الخريطة ولا تغطيها أبداً.'
-                            : 'Ads render cleanly outside the map canvas and never obstruct map controls.'}
+                            : 'Ads render cleanly outside the map canvas across Landing, Top/Bottom strips, or Hub.'}
                         </p>
                       </div>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDraftAds((prev) => ({ ...prev, enabled: !prev.enabled }))
-                        }
-                        className={`min-h-[42px] px-4 rounded-xl font-bold text-xs transition-colors cursor-pointer ${
-                          draftAds.enabled
-                            ? 'bg-emerald-500 text-slate-950'
-                            : 'bg-slate-800 text-slate-300 border border-white/10'
-                        }`}
-                      >
-                        {draftAds.enabled
-                          ? isAr
-                            ? 'الإعلانات مفعّلة ✓'
-                            : 'Ads Enabled ✓'
-                          : isAr
-                          ? 'الإعلانات متوقفة'
-                          : 'Ads Disabled'}
-                      </button>
+                      {editingAdId && (
+                        <button
+                          type="button"
+                          onClick={resetAdDraftForm}
+                          className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          {isAr ? 'إلغاء التعديل' : 'Cancel Edit'}
+                        </button>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1880,9 +1998,9 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                             <button
                               key={mode}
                               type="button"
-                              onClick={() => setDraftAds((p) => ({ ...p, mode }))}
+                              onClick={() => setDraftAdForm((p) => ({ ...p, mode }))}
                               className={`min-h-[42px] px-3 rounded-xl border text-xs font-bold cursor-pointer ${
-                                draftAds.mode === mode
+                                draftAdForm.mode === mode
                                   ? 'bg-amber-400 text-slate-950 border-amber-300'
                                   : 'bg-slate-950 text-slate-300 border-white/10'
                               }`}
@@ -1902,17 +2020,20 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                           {isAr ? 'مكان العرض' : 'Placement'}
                         </label>
                         <select
-                          value={draftAds.placement}
+                          value={draftAdForm.placement}
                           onChange={(e) =>
-                            setDraftAds((p) => ({
+                            setDraftAdForm((p) => ({
                               ...p,
                               placement: e.target.value as AdBannerPlacement,
                             }))
                           }
                           className="w-full min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs sm:text-sm"
                         >
+                          <option value="landing">
+                            {isAr ? 'واجهة البداية (Landing Page)' : 'Landing Page Banner'}
+                          </option>
                           <option value="bottom_strip">
-                            {isAr ? 'شريط سفلي نحيف (قابل للإغلاق)' : 'Slim Bottom Strip (Dismissible)'}
+                            {isAr ? 'شريط سفلي نحيف (قابل للإغلاق)' : 'Slim Bottom Strip'}
                           </option>
                           <option value="top_strip">
                             {isAr ? 'شريط علوي تحت الرأس' : 'Top Strip Below Header'}
@@ -1924,7 +2045,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                       </div>
                     </div>
 
-                    {draftAds.mode === 'banner' ? (
+                    {draftAdForm.mode === 'banner' ? (
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
                           <label className="text-xs font-semibold text-slate-300 block mb-1">
@@ -1933,9 +2054,9 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                           <input
                             type="text"
                             maxLength={120}
-                            value={draftAds.title}
+                            value={draftAdForm.title}
                             onChange={(e) =>
-                              setDraftAds((p) => ({ ...p, title: e.target.value }))
+                              setDraftAdForm((p) => ({ ...p, title: e.target.value }))
                             }
                             placeholder={isAr ? 'عرض خاص أو رعاية...' : 'Sponsored offer...'}
                             className="w-full min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs sm:text-sm"
@@ -1948,9 +2069,9 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                           <input
                             type="text"
                             dir="ltr"
-                            value={draftAds.imageUrl}
+                            value={draftAdForm.imageUrl}
                             onChange={(e) =>
-                              setDraftAds((p) => ({ ...p, imageUrl: e.target.value }))
+                              setDraftAdForm((p) => ({ ...p, imageUrl: e.target.value }))
                             }
                             placeholder="https://... or ./assets/..."
                             className="w-full min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-mono"
@@ -1963,9 +2084,9 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                           <input
                             type="text"
                             dir="ltr"
-                            value={draftAds.linkUrl}
+                            value={draftAdForm.linkUrl}
                             onChange={(e) =>
-                              setDraftAds((p) => ({ ...p, linkUrl: e.target.value }))
+                              setDraftAdForm((p) => ({ ...p, linkUrl: e.target.value }))
                             }
                             placeholder="https://..."
                             className="w-full min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-mono"
@@ -1977,8 +2098,8 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                         <div>
                           <label className="text-xs font-semibold text-slate-300 block mb-1">
                             {isAr
-                              ? 'لصق كود AdSense لاستخراج المعرّفات بأمان (اختياري)'
-                              : 'Paste AdSense Snippet to Extract IDs Safely (optional)'}
+                              ? 'لصق كود AdSense لاستخراج المعرّفات بأمان'
+                              : 'Paste AdSense Snippet to Extract IDs Safely'}
                           </label>
                           <div className="flex gap-2">
                             <textarea
@@ -2006,9 +2127,9 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                             <input
                               type="text"
                               dir="ltr"
-                              value={draftAds.adClient}
+                              value={draftAdForm.adClient}
                               onChange={(e) =>
-                                setDraftAds((p) => ({ ...p, adClient: e.target.value.trim() }))
+                                setDraftAdForm((p) => ({ ...p, adClient: e.target.value.trim() }))
                               }
                               placeholder="ca-pub-0000000000000000"
                               className="w-full min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-mono"
@@ -2021,9 +2142,9 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                             <input
                               type="text"
                               dir="ltr"
-                              value={draftAds.adSlot}
+                              value={draftAdForm.adSlot}
                               onChange={(e) =>
-                                setDraftAds((p) => ({ ...p, adSlot: e.target.value.trim() }))
+                                setDraftAdForm((p) => ({ ...p, adSlot: e.target.value.trim() }))
                               }
                               placeholder="1234567890"
                               className="w-full min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-mono"
@@ -2034,14 +2155,14 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                     )}
 
                     {/* Live Ad Preview */}
-                    <div className="space-y-1.5 pt-2">
+                    <div className="space-y-1.5 pt-1">
                       <span className="text-[11px] font-semibold text-slate-400 block">
                         {isAr ? 'معاينة الإعلان:' : 'Live Preview:'}
                       </span>
                       <div className="rounded-xl overflow-hidden border border-white/10 bg-slate-950">
                         <AdBannerBar
-                          config={{ ...draftAds, enabled: true }}
-                          variant={draftAds.placement}
+                          ads={[{ ...draftAdForm, enabled: true }]}
+                          variant={draftAdForm.placement}
                           lang={lang}
                         />
                       </div>
@@ -2050,7 +2171,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                     <button
                       type="submit"
                       disabled={busy}
-                      className="w-full sm:w-auto min-h-[44px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                      className="w-full min-h-[44px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                     >
                       <Save className="w-4 h-4" />
                       <span>
@@ -2058,16 +2179,84 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                           ? isAr
                             ? 'جارٍ الحفظ...'
                             : 'Saving...'
+                          : editingAdId
+                          ? isAr
+                            ? 'تحديث الإعلان ونشره'
+                            : 'Update & Publish Ad'
                           : isAr
-                          ? 'حفظ وتطبيق إعدادات الإعلانات'
-                          : 'Save & Apply Ad Settings'}
+                          ? 'إضافة الإعلان وتفعيله'
+                          : 'Add & Publish Ad Slot'}
                       </span>
                     </button>
+                  </form>
+
+                  {/* Configured Ad Slots List */}
+                  <div className="lg:col-span-5 space-y-3">
+                    <h3 className="text-sm font-bold text-white">
+                      {isAr ? `الإعلانات النشطة والمجدولة (${draftAdSlots.length})` : `Configured Ad Slots (${draftAdSlots.length})`}
+                    </h3>
+                    {draftAdSlots.length === 0 ? (
+                      <div className="rounded-2xl border border-white/10 bg-slate-900/40 p-5 text-xs text-slate-400 text-center">
+                        {isAr ? 'لا توجد إعلانات مضافة بعد.' : 'No ad slots created yet.'}
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5 max-h-[420px] overflow-y-auto pe-1">
+                        {draftAdSlots.map((slot) => (
+                          <div
+                            key={slot.id}
+                            className="rounded-2xl border border-white/10 bg-slate-900/65 p-3.5 space-y-2.5"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-xs sm:text-sm font-bold text-white truncate">
+                                  {slot.title || (slot.mode === 'adsense' ? `AdSense ${slot.adSlot}` : isAr ? 'بانر إعلاني' : 'Banner Ad')}
+                                </div>
+                                <div className="text-[11px] text-slate-400 font-mono">
+                                  {slot.placement} · {slot.mode}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleAdEnabled(slot.id)}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                                  slot.enabled
+                                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                                    : 'bg-slate-800 text-slate-400'
+                                }`}
+                              >
+                                {slot.enabled ? (isAr ? 'مفعّل' : 'Active') : isAr ? 'متوقف' : 'Off'}
+                              </button>
+                            </div>
+                            <div className="flex items-center justify-end gap-1.5 pt-1 border-t border-white/5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingAdId(slot.id);
+                                  setDraftAdForm(slot);
+                                }}
+                                className="min-h-[34px] px-3 rounded-lg bg-white/5 hover:bg-white/15 text-sky-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>{isAr ? 'تعديل' : 'Edit'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteAdSlot(slot.id)}
+                                className="min-h-[34px] px-3 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>{isAr ? 'حذف' : 'Delete'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                </form>
+                </div>
               )}
 
-              {/* TAB 5: GITHUB STATIC EXPORT, COPY CODE & IMPORT JSON */}
+              {/* TAB 5: GITHUB STATIC EXPORT, COPY CODE & CSV/JSON IMPORT */}
               {tab === 'backup' && (
                 <div className="space-y-5">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2146,8 +2335,8 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
 
                       <p className="text-xs text-slate-300 leading-relaxed">
                         {isAr
-                          ? `يتضمن الألعاب (${games.length})، ترتيبها، الخرائط، وإعدادات الإعلانات.`
-                          : `Includes ${games.length} games, ordering, maps, and current AdsConfig.`}
+                          ? `يتضمن الألعاب (${games.length})، ترتيبها، الخرائط، و (${draftAdSlots.length}) مساحة إعلانية.`
+                          : `Includes ${games.length} games, ordering, maps, and ${draftAdSlots.length} configured ad slots.`}
                       </p>
 
                       <div className="grid grid-cols-2 gap-2">
@@ -2186,22 +2375,72 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="rounded-2xl border border-white/10 bg-slate-900/50 p-5 space-y-3">
-                    <div className="flex items-center gap-2.5 text-white">
-                      <Upload className="w-5 h-5 text-emerald-400 shrink-0" />
-                      <h3 className="text-sm font-bold">
-                        {isAr ? 'استيراد علامات من ملف JSON' : 'Import Markers from JSON'}
-                      </h3>
+                  {/* Direct CSV / JSON Data Upload targeting any chosen Game & Map */}
+                  <div className="rounded-2xl border border-white/10 bg-slate-900/50 p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 text-white">
+                        <Upload className="w-5 h-5 text-emerald-400 shrink-0" />
+                        <div>
+                          <h3 className="text-sm font-bold">
+                            {isAr ? 'رفع واستيراد علامات (CSV أو JSON) مباشرة' : 'Upload & Import Markers (CSV or JSON)'}
+                          </h3>
+                          <p className="text-[11px] text-slate-400">
+                            {isAr
+                              ? 'اختر اللعبة والخريطة الهدف ثم ارفع ملف CSV (title, category, x, z, description, accessGuide, imageUrl) أو JSON.'
+                              : 'Pick target game & map then upload CSV (title, category, x, z, description, accessGuide, imageUrl) or JSON.'}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">
+                          {isAr ? 'اللعبة المستهدفة' : 'Target Game'}
+                        </label>
+                        <select
+                          value={importTargetGameId}
+                          onChange={(e) => {
+                            const gid = e.target.value;
+                            setImportTargetGameId(gid);
+                            const gObj = exploreGames.find((g) => g.id === gid);
+                            setImportTargetMapId(gObj?.maps?.[0]?.mapId || '');
+                          }}
+                          className="w-full min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs sm:text-sm"
+                        >
+                          {exploreGames.map((g) => (
+                            <option key={g.id} value={g.id}>
+                              {isAr ? g.nameAr : g.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">
+                          {isAr ? 'الخريطة المستهدفة' : 'Target Map'}
+                        </label>
+                        <select
+                          value={importTargetMapId}
+                          onChange={(e) => setImportTargetMapId(e.target.value)}
+                          className="w-full min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs sm:text-sm"
+                        >
+                          {(exploreGames.find((g) => g.id === importTargetGameId)?.maps || []).map((m) => (
+                            <option key={m.mapId} value={m.mapId}>
+                              {isAr ? m.nameAr : m.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
 
                     <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
                       <label className="flex-1 border border-dashed border-white/20 hover:border-amber-400/50 rounded-xl p-3 text-center cursor-pointer text-xs text-slate-200 font-semibold">
-                        {isAr ? 'اختر ملف JSON للاستيراد' : 'Select .json file to preview'}
+                        {isAr ? 'اختر ملف .CSV أو .JSON للاستيراد' : 'Select .csv or .json file to upload'}
                         <input
                           ref={importInputRef}
                           type="file"
-                          accept="application/json,.json"
-                          disabled={activeGameId === 'arma_reforger'}
+                          accept=".json,.csv,application/json,text/csv"
                           onChange={(e) => void handleSelectImportFile(e)}
                           className="hidden"
                         />
@@ -2210,13 +2449,13 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                       {pendingImport && (
                         <button
                           type="button"
-                          disabled={busy || activeGameId === 'arma_reforger'}
+                          disabled={busy || !importTargetGameId || !importTargetMapId}
                           onClick={() => void handleConfirmImport()}
                           className="min-h-[44px] px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs sm:text-sm cursor-pointer disabled:opacity-60 shrink-0"
                         >
                           {isAr
-                            ? `تأكيد استيراد ${pendingImport.length} علامة`
-                            : `Import ${pendingImport.length} Markers`}
+                            ? `تأكيد رفع ${pendingImport.length} علامة إلى ${importTargetMapId}`
+                            : `Import ${pendingImport.length} Markers to ${importTargetMapId}`}
                         </button>
                       )}
                     </div>

@@ -21,6 +21,7 @@ import { auth, db } from '../firebase';
 import {
   CommunityMarkerCategory,
   CommunityMarkerRecord,
+  ExplorationRoute,
   MarkerTipRecord,
   VoteChoice,
 } from '../types/multigame';
@@ -457,5 +458,97 @@ export async function createCloudMarkerTip(
     return tipId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeToExplorationRoutes(
+  gameId: string,
+  mapId: string,
+  onUpdate: (routes: ExplorationRoute[]) => void,
+  onError?: (err: Error) => void,
+): () => void {
+  const path = 'exploration_routes';
+  const q = query(
+    collection(db, path),
+    where('gameId', '==', gameId),
+    where('mapId', '==', mapId),
+    limit(50),
+  );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: ExplorationRoute[] = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data();
+        items.push({
+          id: docSnap.id,
+          gameId: String(d.gameId || gameId),
+          mapId: String(d.mapId || mapId),
+          title: String(d.title || 'Route'),
+          description: String(d.description || ''),
+          markerIds: Array.isArray(d.markerIds)
+            ? d.markerIds.filter((x): x is string => typeof x === 'string').slice(0, 5)
+            : [],
+          authorUid: String(d.authorUid || ''),
+          authorName: String(d.authorName || 'Explorer'),
+          createdAtMs: toMillis(d.createdAt),
+          sourceScope: 'cloud',
+        });
+      });
+      items.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onUpdate(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    },
+  );
+}
+
+export async function createCloudExplorationRoute(
+  input: {
+    gameId: string;
+    mapId: string;
+    title: string;
+    description: string;
+    markerIds: string[];
+  },
+  user: User,
+): Promise<string> {
+  const routeId = `rt_${sanitizeIdPart(input.gameId)}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const path = `exploration_routes/${routeId}`;
+  const cleanTitle = input.title.trim().slice(0, 90);
+  const cleanDesc = input.description.trim().slice(0, 280);
+  const cleanAuthor = (user.displayName || 'Explorer').trim().slice(0, 60) || 'Explorer';
+  const uniqueIds = Array.from(new Set(input.markerIds.map((id) => id.trim()).filter(Boolean))).slice(0, 5);
+
+  try {
+    await setDoc(doc(db, 'exploration_routes', routeId), {
+      gameId: input.gameId,
+      mapId: input.mapId,
+      title: cleanTitle,
+      description: cleanDesc,
+      markerIds: uniqueIds,
+      authorUid: user.uid,
+      authorName: cleanAuthor,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return routeId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteCloudExplorationRoute(routeId: string): Promise<void> {
+  const path = `exploration_routes/${routeId}`;
+  try {
+    await deleteDoc(doc(db, 'exploration_routes', routeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

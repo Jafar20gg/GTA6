@@ -24,10 +24,15 @@ import {
   Upload,
   Image as ImageIcon,
   ShieldAlert,
+  Route as RouteIcon,
+  Award,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import {
   CommunityMarkerCategory,
   CommunityMarkerRecord,
+  ExplorationRoute,
   ExploreMapConfig,
   MarkerTipRecord,
   MarkerVerificationStatus,
@@ -42,10 +47,13 @@ import {
 } from '../services/gameIsolation';
 import {
   castSingleVote,
+  createCloudExplorationRoute,
   createCloudMarkerTip,
   createCommunityMarker,
+  deleteCloudExplorationRoute,
   deleteOwnCommunityMarker,
   getUserVoteForMarker,
+  subscribeToExplorationRoutes,
   subscribeToMapMarkers,
   subscribeToMarkerTips,
 } from '../services/communityMarkersService';
@@ -54,8 +62,11 @@ import { prepareMarkerThumbnailImage, validateMarkerImageUrl } from '../services
 import { resolveActiveBackendProvider } from '../config/backendConfig';
 import {
   addVisitorMarker,
+  addVisitorRoute,
   addVisitorTip,
+  computeExplorerLeaderboard,
   deleteVisitorMarker,
+  deleteVisitorRoute,
   fetchStaticMapFile,
   generateMathCaptcha,
   getMarkerCooldownRemainingMs,
@@ -65,10 +76,12 @@ import {
   loadHiddenStaticMarkerIds,
   loadPinnedStaticMarkerOverrides,
   loadVisitorMarkers,
+  loadVisitorRoutes,
   loadVisitorTips,
   loadVisitorVotes,
   markMarkerSubmittedNow,
   MathCaptchaChallenge,
+  mergeExplorationRoutes,
   mergeMapMarkers,
   resolveRelativeAssetUrl,
   toggleVisitorVote,
@@ -127,6 +140,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const routesLayerRef = useRef<L.LayerGroup | null>(null);
   const boundsRef = useRef<L.LatLngBounds | null>(null);
 
   // Scoped per-game, per-map UI filter preferences + collapsible state
@@ -220,6 +234,22 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
   const [tipInput, setTipInput] = useState<string>('');
   const [tipBusy, setTipBusy] = useState<boolean>(false);
 
+  // Exploration Routes & Explorer Points state
+  const [staticRoutes, setStaticRoutes] = useState<ExplorationRoute[]>([]);
+  const [cloudRoutes, setCloudRoutes] = useState<ExplorationRoute[]>([]);
+  const [visitorRoutes, setVisitorRoutes] = useState<ExplorationRoute[]>(() =>
+    loadVisitorRoutes(mapConfig.gameId, mapConfig.mapId),
+  );
+  const [routesOpen, setRoutesOpen] = useState<boolean>(false);
+  const [explorersOpen, setExplorersOpen] = useState<boolean>(false);
+  const [activeRouteId, setActiveRouteId] = useState<string | null>(null);
+  const [routeStepIdx, setRouteStepIdx] = useState<number>(0);
+  const [routeDraftMode, setRouteDraftMode] = useState<boolean>(false);
+  const [routeDraftIds, setRouteDraftIds] = useState<string[]>([]);
+  const [routeDraftTitle, setRouteDraftTitle] = useState<string>('');
+  const [routeDraftDesc, setRouteDraftDesc] = useState<string>('');
+  const [routeSaving, setRouteSaving] = useState<boolean>(false);
+
   const markers = useMemo(
     () =>
       mergeMapMarkers(
@@ -231,6 +261,30 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         pinnedOverrides,
       ),
     [staticMarkers, cloudMarkers, visitorMarkers, visitorVotes, hiddenStaticIds, pinnedOverrides],
+  );
+
+  const routes = useMemo(
+    () => mergeExplorationRoutes(staticRoutes, cloudRoutes, visitorRoutes),
+    [staticRoutes, cloudRoutes, visitorRoutes],
+  );
+
+  const activeRoute = useMemo(
+    () => routes.find((r) => r.id === activeRouteId) || null,
+    [routes, activeRouteId],
+  );
+
+  const activeRouteStops = useMemo(() => {
+    if (!activeRoute) return [];
+    return activeRoute.markerIds
+      .map((id) => markers.find((m) => m.id === id))
+      .filter((m): m is CommunityMarkerRecord => Boolean(m));
+  }, [activeRoute, markers]);
+
+  const leaderboard = useMemo(() => computeExplorerLeaderboard(markers), [markers]);
+  const myExplorerUid = user?.uid || getOrCreateVisitorUid();
+  const myExplorerEntry = useMemo(
+    () => leaderboard.find((e) => e.authorKey === myExplorerUid) || null,
+    [leaderboard, myExplorerUid],
   );
 
   useEffect(() => {
@@ -263,7 +317,13 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     setSelectedMarkerId(null);
     setStaticMarkers([]);
     setCloudMarkers([]);
+    setStaticRoutes([]);
+    setCloudRoutes([]);
+    setActiveRouteId(null);
+    setRouteDraftMode(false);
+    setRouteDraftIds([]);
     setVisitorMarkers(loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId));
+    setVisitorRoutes(loadVisitorRoutes(mapConfig.gameId, mapConfig.mapId));
     setVisitorVotes(loadVisitorVotes(mapConfig.gameId, mapConfig.mapId));
     setHiddenStaticIds(loadHiddenStaticMarkerIds(mapConfig.gameId, mapConfig.mapId));
     setPinnedOverrides(loadPinnedStaticMarkerOverrides(mapConfig.gameId, mapConfig.mapId));
@@ -271,12 +331,14 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     void fetchStaticMapFile(mapConfig.gameId, mapConfig.mapId, mapConfig.dataFile).then((file) => {
       if (!cancelled && file) {
         setStaticMarkers(file.markers);
+        setStaticRoutes(file.routes || []);
       }
       if (!cancelled) setLoadingMarkers(false);
     });
 
     const provider = resolveActiveBackendProvider();
     let unsubscribeCloud: (() => void) | null = null;
+    let unsubscribeRoutes: (() => void) | null = null;
 
     if (provider === 'supabase') {
       void fetchSupabaseMapMarkers(mapConfig.gameId, mapConfig.mapId)
@@ -304,11 +366,19 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           if (!cancelled) setLoadingMarkers(false);
         },
       );
+      unsubscribeRoutes = subscribeToExplorationRoutes(
+        mapConfig.gameId,
+        mapConfig.mapId,
+        (items) => {
+          if (!cancelled) setCloudRoutes(items);
+        },
+      );
     }
 
     return () => {
       cancelled = true;
       if (unsubscribeCloud) unsubscribeCloud();
+      if (unsubscribeRoutes) unsubscribeRoutes();
     };
   }, [mapConfig.gameId, mapConfig.mapId, mapConfig.dataFile]);
 
@@ -488,6 +558,9 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           });
         }
 
+        const routesGroup = L.layerGroup().addTo(map);
+        routesLayerRef.current = routesGroup;
+
         const markersGroup = L.layerGroup().addTo(map);
         markersLayerRef.current = markersGroup;
 
@@ -523,6 +596,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       }
       mapInstanceRef.current = null;
       markersLayerRef.current = null;
+      routesLayerRef.current = null;
     };
   }, [mapConfig]);
 
@@ -623,6 +697,16 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       const leafletMarker = L.marker([marker.z, marker.x], { icon });
       leafletMarker.on('click', (ev) => {
         L.DomEvent.stopPropagation(ev);
+        if (routeDraftMode) {
+          setRouteDraftIds((prev) =>
+            prev.includes(marker.id)
+              ? prev.filter((id) => id !== marker.id)
+              : prev.length < 5
+              ? [...prev, marker.id]
+              : prev,
+          );
+          return;
+        }
         setSelectedMarkerId(marker.id);
         setVoteError(null);
         setConfirmDeleteId(null);
@@ -636,7 +720,123 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
 
       leafletMarker.addTo(group);
     });
-  }, [filteredMarkers, selectedMarkerId, imageReady]);
+  }, [filteredMarkers, selectedMarkerId, imageReady, routeDraftMode]);
+
+  // 5b. Render active Exploration Route or Draft Route polyline + numbered step badges
+  useEffect(() => {
+    const rGroup = routesLayerRef.current;
+    if (!rGroup) return;
+    rGroup.clearLayers();
+
+    const orderedStops = routeDraftMode
+      ? routeDraftIds
+          .map((id) => markers.find((m) => m.id === id))
+          .filter((m): m is CommunityMarkerRecord => Boolean(m))
+      : activeRouteStops;
+
+    if (orderedStops.length >= 2) {
+      const latlngs = orderedStops.map((m) => [m.z, m.x] as L.LatLngExpression);
+      L.polyline(latlngs, {
+        color: '#fbbf24',
+        weight: 3.5,
+        opacity: 0.9,
+        dashArray: '8 6',
+      }).addTo(rGroup);
+    }
+
+    orderedStops.forEach((stop, idx) => {
+      const badgeIcon = L.divIcon({
+        className: 'route-step-badge',
+        html: `<div style="
+          width: 22px;
+          height: 22px;
+          border-radius: 9999px;
+          background: #fbbf24;
+          color: #090d14;
+          font-weight: 900;
+          font-size: 11px;
+          font-family: 'JetBrains Mono', monospace;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          border: 2px solid #090d14;
+          box-shadow: 0 2px 8px rgba(0,0,0,0.8);
+        ">${idx + 1}</div>`,
+        iconSize: [22, 22],
+        iconAnchor: [-6, 20],
+      });
+      L.marker([stop.z, stop.x], { icon: badgeIcon, interactive: false }).addTo(rGroup);
+    });
+  }, [activeRouteStops, routeDraftMode, routeDraftIds, markers, imageReady]);
+
+  const focusStopMarker = useCallback(
+    (stop: CommunityMarkerRecord) => {
+      const map = mapInstanceRef.current;
+      if (map && map.getPane('mapPane')) {
+        const targetZoom =
+          mapConfig.sourceType === 'xyz_tiles'
+            ? Math.max(map.getZoom(), Math.min(mapConfig.maxZoom ?? 5, 2))
+            : Math.max(map.getZoom(), 0);
+        map.flyTo([stop.z, stop.x], targetZoom, { animate: true, duration: 0.55 });
+      }
+      setSelectedMarkerId(stop.id);
+    },
+    [mapConfig.sourceType, mapConfig.maxZoom],
+  );
+
+  const handleSaveDraftRoute = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (routeDraftTitle.trim().length < 2 || routeDraftIds.length < 3) return;
+    setRouteSaving(true);
+    const provider = resolveActiveBackendProvider();
+    try {
+      let createdId = '';
+      if (provider === 'firebase' && user) {
+        createdId = await createCloudExplorationRoute(
+          {
+            gameId: mapConfig.gameId,
+            mapId: mapConfig.mapId,
+            title: routeDraftTitle.trim(),
+            description: routeDraftDesc.trim(),
+            markerIds: routeDraftIds.slice(0, 5),
+          },
+          user,
+        );
+      } else {
+        const saved = addVisitorRoute({
+          gameId: mapConfig.gameId,
+          mapId: mapConfig.mapId,
+          title: routeDraftTitle.trim(),
+          description: routeDraftDesc.trim(),
+          markerIds: routeDraftIds.slice(0, 5),
+          authorName: user?.displayName || (isAr ? 'مستكشف' : 'Explorer'),
+          authorUid: user?.uid,
+        });
+        setVisitorRoutes(loadVisitorRoutes(mapConfig.gameId, mapConfig.mapId));
+        createdId = saved.id;
+      }
+      setRouteDraftTitle('');
+      setRouteDraftDesc('');
+      setRouteDraftIds([]);
+      setRouteDraftMode(false);
+      setActiveRouteId(createdId);
+      setRouteStepIdx(0);
+    } finally {
+      setRouteSaving(false);
+    }
+  };
+
+  const handleDeleteRoute = async (route: ExplorationRoute) => {
+    if (route.sourceScope === 'cloud') {
+      await deleteCloudExplorationRoute(route.id);
+    } else if (route.sourceScope === 'local') {
+      deleteVisitorRoute(mapConfig.gameId, mapConfig.mapId, route.id);
+      setVisitorRoutes(loadVisitorRoutes(mapConfig.gameId, mapConfig.mapId));
+    }
+    if (activeRouteId === route.id) {
+      setActiveRouteId(null);
+    }
+  };
 
   const handleFitMap = useCallback(() => {
     const map = mapInstanceRef.current;
@@ -996,9 +1196,9 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         </div>
       )}
 
-      {/* Collapsible Floating Filter Drawer below GlassTopBar */}
+      {/* Collapsible Floating Filter, Routes & Explorer Leaderboard below GlassTopBar */}
       <div className="absolute top-[68px] inset-x-2.5 sm:top-[72px] sm:inset-x-4 z-[800] flex flex-col items-start gap-2 pointer-events-none max-w-5xl mx-auto">
-        <div className="pointer-events-auto flex items-center gap-2">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={toggleFiltersOpen}
@@ -1019,6 +1219,46 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
               <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
             ) : (
               <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setRoutesOpen((v) => !v);
+              setExplorersOpen(false);
+            }}
+            className={`min-h-[38px] px-3 rounded-xl backdrop-blur-xl border text-xs font-bold shadow-lg flex items-center gap-1.5 transition-colors cursor-pointer ${
+              routesOpen || activeRouteId
+                ? 'bg-amber-400 text-slate-950 border-amber-300'
+                : 'bg-slate-950/75 hover:bg-slate-900/90 text-slate-100 border-white/10'
+            }`}
+          >
+            <RouteIcon className="w-3.5 h-3.5 shrink-0" />
+            <span>{isAr ? 'المسارات' : 'Routes'}</span>
+            <span className="font-mono text-[11px] tabular-nums opacity-80">
+              ({routes.length})
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setExplorersOpen((v) => !v);
+              setRoutesOpen(false);
+            }}
+            className={`min-h-[38px] px-3 rounded-xl backdrop-blur-xl border text-xs font-bold shadow-lg flex items-center gap-1.5 transition-colors cursor-pointer ${
+              explorersOpen
+                ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                : 'bg-slate-950/75 hover:bg-slate-900/90 text-slate-100 border-white/10'
+            }`}
+          >
+            <Award className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+            <span className="hidden xs:inline">{isAr ? 'نقاط المكتشف' : 'Explorers'}</span>
+            {myExplorerEntry && (
+              <span className="font-mono text-[11px] tabular-nums">
+                · {myExplorerEntry.points}
+              </span>
             )}
           </button>
 
@@ -1087,6 +1327,159 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           </div>
         )}
 
+        {routesOpen && (
+          <div className="pointer-events-auto w-full sm:w-[370px] rounded-2xl bg-slate-950/90 backdrop-blur-xl border border-white/10 p-3.5 shadow-2xl space-y-3 max-h-[62vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold text-white">
+                {isAr ? 'مسارات الاستكشاف' : 'Exploration Routes'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setRouteDraftMode((v) => !v);
+                  setRouteDraftIds([]);
+                }}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                  routeDraftMode
+                    ? 'bg-rose-500/20 text-rose-300 border border-rose-400/30'
+                    : 'bg-amber-400 text-slate-950'
+                }`}
+              >
+                {routeDraftMode
+                  ? isAr
+                    ? 'إلغاء المسار'
+                    : 'Cancel'
+                  : isAr
+                  ? '+ مسار جديد (3–5)'
+                  : '+ New Route'}
+              </button>
+            </div>
+
+            {routeDraftMode ? (
+              <form onSubmit={(e) => void handleSaveDraftRoute(e)} className="space-y-2 border-t border-white/10 pt-2.5">
+                <p className="text-[11px] text-amber-300 font-semibold">
+                  {isAr
+                    ? `اضغط على العلامات بالخريطة لاختيار 3 إلى 5 محطات (${routeDraftIds.length}/5)`
+                    : `Click markers on the map to chain 3–5 stops (${routeDraftIds.length}/5)`}
+                </p>
+                <input
+                  type="text"
+                  required
+                  maxLength={90}
+                  value={routeDraftTitle}
+                  onChange={(e) => setRouteDraftTitle(e.target.value)}
+                  placeholder={isAr ? 'مثال: مسار تجميع الكنوز السريع' : 'Route name...'}
+                  className="w-full min-h-[38px] px-2.5 rounded-lg bg-slate-900 border border-white/10 text-xs text-white"
+                />
+                <input
+                  type="text"
+                  maxLength={280}
+                  value={routeDraftDesc}
+                  onChange={(e) => setRouteDraftDesc(e.target.value)}
+                  placeholder={isAr ? 'وصف قصير للمسار...' : 'Brief guide...'}
+                  className="w-full min-h-[38px] px-2.5 rounded-lg bg-slate-900 border border-white/10 text-xs text-white"
+                />
+                <button
+                  type="submit"
+                  disabled={routeSaving || routeDraftIds.length < 3 || routeDraftTitle.trim().length < 2}
+                  className="w-full min-h-[38px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-40"
+                >
+                  {isAr ? 'حفظ المسار وتشغيله' : 'Save & Activate Route'}
+                </button>
+              </form>
+            ) : routes.length === 0 ? (
+              <p className="text-xs text-slate-400 py-2">
+                {isAr ? 'لا توجد مسارات على هذه الخريطة بعد.' : 'No exploration routes yet.'}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {routes.map((rt) => {
+                  const active = activeRouteId === rt.id;
+                  return (
+                    <div
+                      key={rt.id}
+                      className={`rounded-xl p-2.5 border transition-colors ${
+                        active
+                          ? 'bg-amber-400/15 border-amber-400/50'
+                          : 'bg-slate-900/70 border-white/10'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (active) {
+                              setActiveRouteId(null);
+                            } else {
+                              setActiveRouteId(rt.id);
+                              setRouteStepIdx(0);
+                              const firstStop = markers.find((m) => m.id === rt.markerIds[0]);
+                              if (firstStop) focusStopMarker(firstStop);
+                              setRoutesOpen(false);
+                            }
+                          }}
+                          className="text-start flex-1 min-w-0 cursor-pointer"
+                        >
+                          <div className="text-xs font-bold text-white truncate">{rt.title}</div>
+                          <div className="text-[11px] text-slate-400 truncate">
+                            {rt.markerIds.length} {isAr ? 'محطات' : 'stops'} · {rt.authorName}
+                          </div>
+                        </button>
+                        {(rt.sourceScope === 'local' || (user && user.uid === rt.authorUid)) && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteRoute(rt)}
+                            aria-label={isAr ? 'حذف المسار' : 'Delete route'}
+                            className="text-rose-400 hover:text-rose-300 p-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {explorersOpen && (
+          <div className="pointer-events-auto w-full sm:w-[340px] rounded-2xl bg-slate-950/90 backdrop-blur-xl border border-white/10 p-3.5 shadow-2xl space-y-2.5 max-h-[55vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold text-white">
+                {isAr ? 'لوحة شرف المكتشفين' : 'Explorer Points Leaderboard'}
+              </h3>
+              <span className="text-[10px] font-mono text-slate-400">
+                {isAr ? '10 نقاط للمؤكدة' : '10 pts / verified'}
+              </span>
+            </div>
+            {leaderboard.slice(0, 8).map((entry, idx) => (
+              <div
+                key={entry.authorKey}
+                className="rounded-xl bg-slate-900/75 border border-white/10 px-3 py-2 flex items-center justify-between gap-2"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-xs font-mono font-bold text-amber-400 tabular-nums">
+                    #{idx + 1}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white truncate">{entry.authorName}</div>
+                    <div className="text-[10px] text-slate-400 tabular-nums">
+                      {isAr
+                        ? `${entry.verifiedCount} مؤكدة · ${entry.markersCount} علامة`
+                        : `${entry.verifiedCount} verified · ${entry.markersCount} pins`}
+                    </div>
+                  </div>
+                </div>
+                <span className="text-xs font-mono font-bold text-emerald-400 tabular-nums shrink-0">
+                  {entry.points} {isAr ? 'نقطة' : 'pts'}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Add-mode prompt banner */}
         {isAddMode && (
           <div className="pointer-events-auto bg-amber-400 text-slate-950 px-3.5 py-2 rounded-xl shadow-lg flex items-center gap-3 text-xs font-bold">
@@ -1118,6 +1511,57 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           </div>
         )}
       </div>
+
+      {/* Active Route Step-Through Floating Bar */}
+      {activeRoute && activeRouteStops.length > 0 && !selectedMarker && !draftCoords && (
+        <div className="absolute bottom-20 inset-x-3 sm:inset-x-auto sm:start-1/2 sm:-translate-x-1/2 z-[820] pointer-events-none flex justify-center">
+          <div className="pointer-events-auto rounded-2xl bg-slate-950/92 backdrop-blur-xl border border-amber-400/40 px-3.5 py-2 shadow-2xl flex items-center gap-3 max-w-md w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={() => {
+                const prevIdx = (routeStepIdx - 1 + activeRouteStops.length) % activeRouteStops.length;
+                setRouteStepIdx(prevIdx);
+                focusStopMarker(activeRouteStops[prevIdx]);
+              }}
+              aria-label="Previous stop"
+              className="min-w-[34px] min-h-[34px] rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 flex items-center justify-center cursor-pointer"
+            >
+              {isAr ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+            </button>
+
+            <div className="min-w-0 flex-1 text-center">
+              <div className="text-[11px] font-mono text-amber-300 tabular-nums">
+                {activeRoute.title} · {routeStepIdx + 1}/{activeRouteStops.length}
+              </div>
+              <div className="text-xs font-bold text-white truncate">
+                {activeRouteStops[Math.min(routeStepIdx, activeRouteStops.length - 1)]?.title}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const nextIdx = (routeStepIdx + 1) % activeRouteStops.length;
+                setRouteStepIdx(nextIdx);
+                focusStopMarker(activeRouteStops[nextIdx]);
+              }}
+              aria-label="Next stop"
+              className="min-w-[34px] min-h-[34px] rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 flex items-center justify-center cursor-pointer"
+            >
+              {isAr ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveRouteId(null)}
+              aria-label="Close route"
+              className="min-w-[30px] min-h-[30px] rounded-lg text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Floating Controls (Fit Map & Add Marker CTA) */}
       <div className="absolute bottom-4 inset-x-3 sm:bottom-5 sm:inset-x-4 z-[800] flex items-center justify-between pointer-events-none">

@@ -9,4 +9,5 @@ coverage/
 bun.lock
 .aistudio/
 backup_v2_17/
-
+debug.keystore
+DRAFT_firestore.rules

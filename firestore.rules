@@ -47,6 +47,14 @@ service cloud.firestore {
         );
     }
 
+    function isSafeIframeUrl(url) {
+      return url is string
+        && url.size() >= 10
+        && url.size() <= 1000
+        && url.matches('^https://.*')
+        && !url.matches('^https://(localhost|127\\.|10\\.|192\\.168\\.|0\\.0\\.0\\.0).*');
+    }
+
     function isSafeOptionalUrl(url) {
       return url is string
         && url.size() <= 1000
@@ -166,11 +174,13 @@ service cloud.firestore {
       && data.nameAr is string && data.nameAr.size() >= 1 && data.nameAr.size() <= 80
       && data.description is string && data.description.size() <= 300
       && data.descriptionAr is string && data.descriptionAr.size() <= 300
-      && data.sourceType in ['image_url', 'xyz_tiles', 'uploaded_image']
+      && data.sourceType in ['image_url', 'xyz_tiles', 'uploaded_image', 'iframe_embed']
       && (
         (data.sourceType == 'uploaded_image' && data.sourceUrl == '' && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 24)
         ||
         ((data.sourceType == 'image_url' || data.sourceType == 'xyz_tiles') && isSafeMapSourceUrl(data.sourceUrl) && data.chunkCount == 0)
+        ||
+        (data.sourceType == 'iframe_embed' && isSafeIframeUrl(data.sourceUrl) && data.chunkCount == 0)
       )
       && (data.coordWidth is int || data.coordWidth is float) && data.coordWidth >= 100 && data.coordWidth <= 10000
       && (data.coordHeight is int || data.coordHeight is float) && data.coordHeight >= 100 && data.coordHeight <= 10000
@@ -193,6 +203,28 @@ service cloud.firestore {
       && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128;
     }
 
+    function isValidExplorationRoute(data) {
+      return data.keys().hasAll([
+        'gameId', 'mapId', 'title', 'description', 'markerIds',
+        'authorUid', 'authorName', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'gameId', 'mapId', 'title', 'description', 'markerIds',
+        'authorUid', 'authorName', 'createdAt', 'updatedAt'
+      ])
+      && isValidSlug(data.gameId)
+      && isValidSlug(data.mapId)
+      && data.title is string && data.title.size() >= 2 && data.title.size() <= 90
+      && data.description is string && data.description.size() <= 280
+      && data.markerIds is list
+      && data.markerIds.size() >= 3
+      && data.markerIds.size() <= 5
+      && data.markerIds[0] is string && data.markerIds[0].size() >= 1 && data.markerIds[0].size() <= 128
+      && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128
+      && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     function isValidPlatformCatalogConfig(data) {
       return data.keys().hasAll(['gameOrder', 'updatedBy', 'updatedAt'])
       && data.keys().hasOnly(['gameOrder', 'updatedBy', 'updatedAt'])
@@ -203,22 +235,49 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidAdSlot(slot) {
+      return slot is map
+        && slot.keys().hasAll(['id', 'enabled', 'mode', 'placement', 'title', 'imageUrl', 'linkUrl', 'adClient', 'adSlot'])
+        && slot.keys().hasOnly(['id', 'enabled', 'mode', 'placement', 'title', 'imageUrl', 'linkUrl', 'adClient', 'adSlot'])
+        && slot.id is string && slot.id.size() >= 1 && slot.id.size() <= 40
+        && slot.enabled is bool
+        && slot.mode in ['banner', 'adsense']
+        && slot.placement in ['landing', 'bottom_strip', 'top_strip', 'game_hub']
+        && slot.title is string && slot.title.size() <= 120
+        && isSafeOptionalUrl(slot.imageUrl)
+        && isSafeOptionalUrl(slot.linkUrl)
+        && slot.adClient is string && slot.adClient.size() <= 40 && slot.adClient.matches('^$|^ca-pub-[0-9]{10,20}$')
+        && slot.adSlot is string && slot.adSlot.size() <= 40 && slot.adSlot.matches('^$|^[0-9]{4,20}$');
+    }
+
     function isValidAdsConfig(data) {
       return data.keys().hasAll([
         'enabled', 'mode', 'placement', 'title', 'imageUrl',
-        'linkUrl', 'adClient', 'adSlot', 'updatedBy', 'updatedAt'
+        'linkUrl', 'adClient', 'adSlot', 'ads', 'updatedBy', 'updatedAt'
       ]) && data.keys().hasOnly([
         'enabled', 'mode', 'placement', 'title', 'imageUrl',
-        'linkUrl', 'adClient', 'adSlot', 'updatedBy', 'updatedAt'
+        'linkUrl', 'adClient', 'adSlot', 'ads', 'updatedBy', 'updatedAt'
       ])
       && data.enabled is bool
       && data.mode in ['banner', 'adsense']
-      && data.placement in ['bottom_strip', 'top_strip', 'game_hub']
+      && data.placement in ['landing', 'bottom_strip', 'top_strip', 'game_hub']
       && data.title is string && data.title.size() <= 120
       && isSafeOptionalUrl(data.imageUrl)
       && isSafeOptionalUrl(data.linkUrl)
       && data.adClient is string && data.adClient.size() <= 40 && data.adClient.matches('^$|^ca-pub-[0-9]{10,20}$')
       && data.adSlot is string && data.adSlot.size() <= 40 && data.adSlot.matches('^$|^[0-9]{4,20}$')
+      && data.ads is list
+      && data.ads.size() <= 12
+      && (data.ads.size() == 0 || isValidAdSlot(data.ads[0]))
+      && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformStats(data) {
+      return data.keys().hasAll(['visitsCount', 'autoDeletedCount', 'updatedBy', 'updatedAt'])
+      && data.keys().hasOnly(['visitsCount', 'autoDeletedCount', 'updatedBy', 'updatedAt'])
+      && data.visitsCount is int && data.visitsCount >= 0 && data.visitsCount <= 100000000
+      && data.autoDeletedCount is int && data.autoDeletedCount >= 0 && data.autoDeletedCount <= 100000000
       && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
       && data.updatedAt is timestamp;
     }
@@ -454,20 +513,67 @@ service cloud.firestore {
       }
     }
 
-    // ---- Shared Platform Catalog & Ads Config ----
+    // ---- Exploration Routes Collection ----
+    match /exploration_routes/{routeId} {
+      allow get: if isValidId(routeId);
+      allow list: if request.query.limit != null
+        && request.query.limit <= 50
+        && existing().gameId is string
+        && existing().mapId is string;
+
+      allow create: if isVerifiedUser()
+        && isValidId(routeId)
+        && isValidExplorationRoute(incoming())
+        && incoming().authorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(routeId)
+        && (existing().authorUid == request.auth.uid || isAdmin());
+    }
+
+    // ---- Shared Platform Catalog, Multi-Slot Ads & Stats ----
     match /platform_config/{configId} {
       allow get: if isValidId(configId);
       allow list: if false;
 
-      allow create, update: if isAdmin()
+      allow create: if isVerifiedUser()
         && isValidId(configId)
-        && (
-          (configId == 'catalog' && isValidPlatformCatalogConfig(incoming()))
-          ||
-          (configId == 'ads' && isValidAdsConfig(incoming()))
-        )
         && incoming().updatedBy == request.auth.uid
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && (
+            (configId == 'catalog' && isValidPlatformCatalogConfig(incoming()))
+            || (configId == 'ads' && isValidAdsConfig(incoming()))
+            || (configId == 'stats' && isValidPlatformStats(incoming()))
+          ))
+          ||
+          (configId == 'stats'
+            && isValidPlatformStats(incoming())
+            && incoming().visitsCount == 1
+            && incoming().autoDeletedCount == 0)
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(configId)
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && (
+            (configId == 'catalog' && isValidPlatformCatalogConfig(incoming()))
+            || (configId == 'ads' && isValidAdsConfig(incoming()))
+            || (configId == 'stats' && isValidPlatformStats(incoming()))
+          ))
+          ||
+          (configId == 'stats'
+            && isValidPlatformStats(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['visitsCount', 'updatedBy', 'updatedAt'])
+            && incoming().visitsCount == existing().visitsCount + 1
+            && incoming().autoDeletedCount == existing().autoDeletedCount)
+        );
 
       allow delete: if false;
     }

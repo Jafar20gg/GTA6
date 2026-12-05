@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "gameId": "elden_ring",
+  "mapId": "shadow_realm",
+  "mapConfig": {
+    "gameId": "elden_ring",
+    "mapId": "shadow_realm",
+    "name": "Shadow Realm (DLC)",
+    "nameAr": "أرض الظلال (DLC)",
+    "dataFile": "./data/maps/elden_ring_shadow_realm.json",
+    "sourceType": "iframe_embed",
+    "imageUrl": "https://mapgenie.io/elden-ring/maps/the-shadow-realm?embed=light",
+    "sourceUrl": "https://mapgenie.io/elden-ring/maps/the-shadow-realm?embed=light",
+    "coordWidth": 8000,
+    "coordHeight": 8000,
+    "description": "Shadow of the Erdtree Realm of Shadow interactive map with Scadutree Fragments and boss notes.",
+    "descriptionAr": "خريطة توسعة Shadow of the Erdtree لشظايا السكادوتري والزعماء والأسرار."
+  },
+  "markers": [
+    {
+      "id": "er_dlc_first_scadu",
+      "gameId": "elden_ring",
+      "mapId": "shadow_realm",
+      "title": "Church of Consolation Scadutree Fragments",
+      "description": "شظيتان من Scadutree لرفع الضرر والدفاع فور دخول أرض الظلال.",
+      "accessGuide": "توجه شرق نقطة البداية Gravesite Plain إلى أطلال الكنيسة أمام تمثال Marika.",
+      "pinned": true,
+      "tipsCount": 2,
+      "category": "treasure",
+      "x": 3700,
+      "z": 2400,
+      "authorUid": "seed_tarnished",
+      "authorName": "Tarnished Guide",
+      "confirmCount": 6,
+      "rejectCount": 0,
+      "createdAtMs": 1764803400000,
+      "updatedAtMs": 1764803400000,
+      "sourceScope": "static"
+    },
+    {
+      "id": "er_dlc_belurat_cross",
+      "gameId": "elden_ring",
+      "mapId": "shadow_realm",
+      "title": "Belurat Tower Hidden Vault & Miquella Cross",
+      "description": "موقع صليب Miquella وممر خفي يقود لدرع وشظايا ترقية في برج بيلورات.",
+      "accessGuide": "بعد البوابة الرئيسية لـ Belurat انعطف يساراً أسفل القوس الحجري المنهار.",
+      "pinned": false,
+      "tipsCount": 1,
+      "category": "secret",
+      "x": 2850,
+      "z": 3150,
+      "authorUid": "seed_elden_scholar",
+      "authorName": "Lore Seeker",
+      "confirmCount": 5,
+      "rejectCount": 0,
+      "createdAtMs": 1764803500000,
+      "updatedAtMs": 1764803500000,
+      "sourceScope": "static"
+    }
+  ],
+  "routes": []
+}

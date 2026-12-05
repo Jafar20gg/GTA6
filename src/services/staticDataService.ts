@@ -1,8 +1,12 @@
 import { BACKEND_CONFIG } from '../config/backendConfig';
 import {
+  AdBannerPlacement,
   AdsConfig,
+  AdSlotItem,
   CommunityMarkerCategory,
   CommunityMarkerRecord,
+  ExplorationRoute,
+  ExplorerLeaderboardEntry,
   ExploreMapConfig,
   GameDefinition,
   MarkerTipRecord,
@@ -10,14 +14,22 @@ import {
   StaticMapFile,
   VoteChoice,
 } from '../types/multigame';
-import { loadScopedJson, saveScopedJson, shouldAutoDeleteMarker } from './gameIsolation';
+import {
+  getMarkerVerificationStatus,
+  loadScopedJson,
+  saveScopedJson,
+  shouldAutoDeleteMarker,
+} from './gameIsolation';
 
 const LOCAL_CUSTOM_GAMES_KEY = 'multigame_local_custom_games_v1';
 const LOCAL_CUSTOM_MAPS_KEY = 'multigame_local_custom_maps_v1';
 const LOCAL_VISITOR_ID_KEY = 'multigame_visitor_uid_v1';
 const LOCAL_COOLDOWN_KEY = 'multigame_marker_cooldown_ts_v1';
 const LOCAL_AUTO_DELETED_COUNT_KEY = 'multigame_auto_deleted_count_v1';
+const LOCAL_VISITS_COUNT_KEY = 'multigame_visits_count_v1';
+const SESSION_VISIT_RECORDED_KEY = 'multigame_session_visit_v1';
 const LOCAL_ADS_CONFIG_KEY = 'multigame_ads_config_v1';
+const LOCAL_ADS_LIST_KEY = 'multigame_ads_slots_v1';
 
 export const DEFAULT_ADS_CONFIG: AdsConfig = {
   enabled: false,
@@ -28,6 +40,7 @@ export const DEFAULT_ADS_CONFIG: AdsConfig = {
   linkUrl: '',
   adClient: '',
   adSlot: '',
+  ads: [],
 };
 
 function getStorage(): Storage | null {
@@ -37,6 +50,17 @@ function getStorage(): Storage | null {
     }
     if (typeof localStorage !== 'undefined') {
       return localStorage;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function getSessionStorage(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      return window.sessionStorage;
     }
   } catch {
     return null;
@@ -94,6 +118,7 @@ export async function fetchStaticGamesCatalog(): Promise<StaticGamesCatalogFile 
         : [],
       games: json.games,
       ...(json.adsConfig ? { adsConfig: json.adsConfig } : {}),
+      ...(Array.isArray(json.ads) ? { ads: normalizeAdSlots(json.ads) } : {}),
     };
   } catch {
     return null;
@@ -130,9 +155,53 @@ export async function fetchStaticMapFile(
         ...m,
         sourceScope: 'static' as const,
       })),
+      ...(Array.isArray(json.routes)
+        ? {
+            routes: json.routes.map((r) => ({
+              ...r,
+              gameId: String(r.gameId || gameId),
+              mapId: String(r.mapId || mapId),
+              sourceScope: 'static' as const,
+            })),
+          }
+        : {}),
     };
   } catch {
     return null;
+  }
+}
+
+// --- Session Visit Counter ---
+
+export function loadLocalVisitsCount(): number {
+  try {
+    const storage = getStorage();
+    if (!storage) return 0;
+    const n = Number(storage.getItem(LOCAL_VISITS_COUNT_KEY) || 0);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function recordLocalVisitIfNewSession(): { count: number; isNewSession: boolean } {
+  const current = loadLocalVisitsCount();
+  try {
+    const sess = getSessionStorage();
+    if (sess && sess.getItem(SESSION_VISIT_RECORDED_KEY) === '1') {
+      return { count: Math.max(1, current), isNewSession: false };
+    }
+    const next = current + 1;
+    const storage = getStorage();
+    if (storage) {
+      storage.setItem(LOCAL_VISITS_COUNT_KEY, String(next));
+    }
+    if (sess) {
+      sess.setItem(SESSION_VISIT_RECORDED_KEY, '1');
+    }
+    return { count: next, isNewSession: true };
+  } catch {
+    return { count: Math.max(1, current), isNewSession: false };
   }
 }
 
@@ -446,6 +515,104 @@ export function addVisitorTip(input: {
   return tip;
 }
 
+// --- Scoped Exploration Routes (3-5 linked spots per route) ---
+
+export function loadVisitorRoutes(gameId: string, mapId: string): ExplorationRoute[] {
+  const list = loadScopedJson<ExplorationRoute[]>(gameId, mapId, 'routes', []);
+  return Array.isArray(list)
+    ? list.map((r) => ({ ...r, sourceScope: 'local' as const }))
+    : [];
+}
+
+export function saveVisitorRoutes(
+  gameId: string,
+  mapId: string,
+  routes: ExplorationRoute[],
+): void {
+  saveScopedJson(gameId, mapId, 'routes', routes.slice(0, 50));
+}
+
+export function addVisitorRoute(input: {
+  gameId: string;
+  mapId: string;
+  title: string;
+  description: string;
+  markerIds: string[];
+  authorName?: string;
+  authorUid?: string;
+}): ExplorationRoute {
+  const uniqueIds = Array.from(new Set(input.markerIds)).slice(0, 5);
+  const now = Date.now();
+  const route: ExplorationRoute = {
+    id: `rt_${input.gameId}_${now}_${Math.random().toString(36).slice(2, 6)}`,
+    gameId: input.gameId,
+    mapId: input.mapId,
+    title: input.title.trim().slice(0, 90),
+    description: input.description.trim().slice(0, 280),
+    markerIds: uniqueIds,
+    authorUid: input.authorUid || getOrCreateVisitorUid(),
+    authorName: (input.authorName || 'Explorer').trim().slice(0, 60) || 'Explorer',
+    createdAtMs: now,
+    sourceScope: 'local',
+  };
+  const existing = loadVisitorRoutes(input.gameId, input.mapId);
+  saveVisitorRoutes(input.gameId, input.mapId, [route, ...existing]);
+  return route;
+}
+
+export function deleteVisitorRoute(gameId: string, mapId: string, routeId: string): void {
+  const existing = loadVisitorRoutes(gameId, mapId);
+  saveVisitorRoutes(
+    gameId,
+    mapId,
+    existing.filter((r) => r.id !== routeId),
+  );
+}
+
+export function mergeExplorationRoutes(
+  staticRoutes: ExplorationRoute[],
+  cloudRoutes: ExplorationRoute[],
+  visitorRoutes: ExplorationRoute[],
+): ExplorationRoute[] {
+  const byId = new Map<string, ExplorationRoute>();
+  staticRoutes.forEach((r) => byId.set(r.id, { ...r, sourceScope: 'static' }));
+  cloudRoutes.forEach((r) => byId.set(r.id, { ...r, sourceScope: 'cloud' }));
+  visitorRoutes.forEach((r) => {
+    if (!byId.has(r.id)) byId.set(r.id, { ...r, sourceScope: 'local' });
+  });
+  return Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+}
+
+// --- Explorer Points Gamification ---
+
+export function computeExplorerLeaderboard(
+  markers: CommunityMarkerRecord[],
+): ExplorerLeaderboardEntry[] {
+  const byAuthor = new Map<string, ExplorerLeaderboardEntry>();
+
+  markers.forEach((m) => {
+    const key = m.authorUid || m.authorName || 'explorer';
+    const current = byAuthor.get(key) || {
+      authorKey: key,
+      authorName: m.authorName || 'Explorer',
+      points: 0,
+      verifiedCount: 0,
+      markersCount: 0,
+    };
+    const isVerified = getMarkerVerificationStatus(m.confirmCount, m.rejectCount) === 'verified';
+    const markerPts = (isVerified ? 10 : 2) + Math.min(5, Math.max(0, m.tipsCount || 0));
+    current.points += markerPts;
+    current.markersCount += 1;
+    if (isVerified) current.verifiedCount += 1;
+    byAuthor.set(key, current);
+  });
+
+  return Array.from(byAuthor.values()).sort((a, b) => {
+    if (b.points !== a.points) return b.points - a.points;
+    return b.verifiedCount - a.verifiedCount;
+  });
+}
+
 /**
  * Merges base static markers, cloud/Supabase markers, and local visitor markers
  * without duplicate IDs, applies local visitor votes, enforces auto-deletion at -3 net,
@@ -513,9 +680,281 @@ export function mergeMapMarkers(
   return merged;
 }
 
-// --- Ads Configuration (LocalStorage + Static Catalog fallback) ---
+// --- RFC-4180 CSV Marker Importer ---
+
+const ALLOWED_CSV_CATEGORIES: readonly CommunityMarkerCategory[] = [
+  'secret',
+  'treasure',
+  'mystery',
+  'rare_vehicle',
+  'container_poi',
+];
+
+function parseCsvRows(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field.trim());
+      field = '';
+    } else if (ch === '\r') {
+      // handled on \n or standalone
+      if (text[i + 1] !== '\n') {
+        row.push(field.trim());
+        rows.push(row);
+        row = [];
+        field = '';
+      }
+    } else if (ch === '\n') {
+      row.push(field.trim());
+      rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+
+  if (field.length > 0 || row.length > 0) {
+    row.push(field.trim());
+    rows.push(row);
+  }
+
+  return rows.filter((r) => r.some((cell) => cell.length > 0));
+}
+
+export function parseImportedMarkersCsv(rawText: string): Array<{
+  title: string;
+  description: string;
+  accessGuide?: string;
+  imageUrl?: string;
+  pinned?: boolean;
+  category: CommunityMarkerCategory;
+  x: number;
+  z: number;
+}> {
+  const cleanedText = rawText.replace(/^\uFEFF/, '');
+  const rows = parseCsvRows(cleanedText);
+  if (rows.length === 0) {
+    throw new Error('CSV file is empty.');
+  }
+
+  const firstLower = rows[0].map((c) => c.toLowerCase());
+  const hasHeader =
+    firstLower.includes('title') ||
+    firstLower.includes('x') ||
+    firstLower.includes('z') ||
+    firstLower.includes('category');
+
+  const headerMap: Record<string, number> = hasHeader
+    ? Object.fromEntries(firstLower.map((h, i) => [h, i]))
+    : {
+        title: 0,
+        category: 1,
+        x: 2,
+        z: 3,
+        description: 4,
+        accessguide: 5,
+        imageurl: 6,
+      };
+
+  const dataRows = hasHeader ? rows.slice(1) : rows;
+  const titleIdx = headerMap.title ?? 0;
+  const catIdx = headerMap.category ?? 1;
+  const xIdx = headerMap.x ?? 2;
+  const zIdx = headerMap.z ?? 3;
+  const descIdx = headerMap.description ?? 4;
+  const guideIdx = headerMap.accessguide ?? headerMap.access_guide ?? headerMap.guide ?? 5;
+  const imgIdx = headerMap.imageurl ?? headerMap.image_url ?? headerMap.image ?? 6;
+  const pinnedIdx = headerMap.pinned ?? 7;
+
+  const out: Array<{
+    title: string;
+    description: string;
+    accessGuide?: string;
+    imageUrl?: string;
+    pinned?: boolean;
+    category: CommunityMarkerCategory;
+    x: number;
+    z: number;
+  }> = [];
+
+  for (const cols of dataRows.slice(0, 150)) {
+    const title = (cols[titleIdx] || '').trim().slice(0, 100);
+    const x = Number(cols[xIdx]);
+    const z = Number(cols[zIdx]);
+    if (title.length < 2 || !Number.isFinite(x) || !Number.isFinite(z)) continue;
+
+    const rawCat = (cols[catIdx] || '').trim().toLowerCase() as CommunityMarkerCategory;
+    const category: CommunityMarkerCategory = ALLOWED_CSV_CATEGORIES.includes(rawCat)
+      ? rawCat
+      : 'secret';
+
+    const accessGuide = (cols[guideIdx] || '').trim().slice(0, 500);
+    const imageUrl = (cols[imgIdx] || '').trim().slice(0, 120000);
+    const pinnedRaw = (cols[pinnedIdx] || '').trim().toLowerCase();
+
+    out.push({
+      title,
+      description: (cols[descIdx] || '').trim().slice(0, 600),
+      ...(accessGuide ? { accessGuide } : {}),
+      ...(imageUrl ? { imageUrl } : {}),
+      ...(pinnedRaw === 'true' || pinnedRaw === '1' || pinnedRaw === 'yes' ? { pinned: true } : {}),
+      category,
+      x: Math.round(Math.max(0, Math.min(10000, x)) * 100) / 100,
+      z: Math.round(Math.max(0, Math.min(10000, z)) * 100) / 100,
+    });
+  }
+
+  if (out.length === 0) {
+    throw new Error('No valid CSV rows found. Expected columns: title, category, x, z, description.');
+  }
+  return out;
+}
+
+// --- Multi-Slot Ads Configuration (LocalStorage + Static Catalog fallback) ---
+
+function sanitizePlacement(val: unknown): AdBannerPlacement {
+  if (val === 'landing' || val === 'top_strip' || val === 'game_hub' || val === 'bottom_strip') {
+    return val;
+  }
+  return 'bottom_strip';
+}
+
+export function normalizeAdSlotItem(raw: Partial<AdSlotItem>, fallbackIdx = 0): AdSlotItem {
+  return {
+    id:
+      typeof raw.id === 'string' && raw.id.trim().length > 0
+        ? raw.id.trim().slice(0, 40)
+        : `ad_${Date.now().toString(36)}_${fallbackIdx}`,
+    enabled: Boolean(raw.enabled),
+    mode: raw.mode === 'adsense' ? 'adsense' : 'banner',
+    placement: sanitizePlacement(raw.placement),
+    title: typeof raw.title === 'string' ? raw.title.slice(0, 120) : '',
+    imageUrl: typeof raw.imageUrl === 'string' ? raw.imageUrl.slice(0, 1000) : '',
+    linkUrl: typeof raw.linkUrl === 'string' ? raw.linkUrl.slice(0, 1000) : '',
+    adClient: typeof raw.adClient === 'string' ? raw.adClient.slice(0, 40) : '',
+    adSlot: typeof raw.adSlot === 'string' ? raw.adSlot.slice(0, 40) : '',
+    updatedAtMs: Number(raw.updatedAtMs) || 0,
+  };
+}
+
+export function normalizeAdSlots(list: unknown): AdSlotItem[] {
+  if (!Array.isArray(list)) return [];
+  return list
+    .slice(0, 12)
+    .filter((item): item is Partial<AdSlotItem> => Boolean(item && typeof item === 'object'))
+    .map((item, idx) => normalizeAdSlotItem(item, idx));
+}
+
+export function adsConfigToSlotList(config: Partial<AdsConfig>): AdSlotItem[] {
+  if (Array.isArray(config.ads) && config.ads.length > 0) {
+    return normalizeAdSlots(config.ads);
+  }
+  const hasMeaningfulLegacy =
+    Boolean(config.enabled) ||
+    Boolean(config.title) ||
+    Boolean(config.imageUrl) ||
+    Boolean(config.adClient);
+  if (!hasMeaningfulLegacy) return [];
+  return [
+    normalizeAdSlotItem({
+      id: 'ad_primary',
+      enabled: Boolean(config.enabled),
+      mode: config.mode,
+      placement: config.placement,
+      title: config.title,
+      imageUrl: config.imageUrl,
+      linkUrl: config.linkUrl,
+      adClient: config.adClient,
+      adSlot: config.adSlot,
+      updatedAtMs: config.updatedAtMs,
+    }),
+  ];
+}
+
+export function adSlotsToAdsConfig(slots: AdSlotItem[]): AdsConfig {
+  const firstActive = slots.find((s) => s.enabled) || slots[0];
+  if (!firstActive) {
+    return {
+      ...DEFAULT_ADS_CONFIG,
+      ads: [],
+      updatedAtMs: Date.now(),
+    };
+  }
+  return {
+    enabled: firstActive.enabled,
+    mode: firstActive.mode,
+    placement: firstActive.placement,
+    title: firstActive.title,
+    imageUrl: firstActive.imageUrl,
+    linkUrl: firstActive.linkUrl,
+    adClient: firstActive.adClient,
+    adSlot: firstActive.adSlot,
+    ads: slots.slice(0, 12),
+    updatedAtMs: Date.now(),
+  };
+}
+
+export function loadLocalAdSlots(): AdSlotItem[] {
+  try {
+    const storage = getStorage();
+    if (!storage) return [];
+    const listRaw = storage.getItem(LOCAL_ADS_LIST_KEY);
+    if (listRaw) {
+      return normalizeAdSlots(JSON.parse(listRaw));
+    }
+    const legacyRaw = storage.getItem(LOCAL_ADS_CONFIG_KEY);
+    if (!legacyRaw) return [];
+    const legacy = JSON.parse(legacyRaw) as Partial<AdsConfig>;
+    return adsConfigToSlotList(legacy);
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalAdSlots(slots: AdSlotItem[]): AdSlotItem[] {
+  const normalized = normalizeAdSlots(slots).map((s) => ({
+    ...s,
+    updatedAtMs: s.updatedAtMs || Date.now(),
+  }));
+  try {
+    const storage = getStorage();
+    if (storage) {
+      storage.setItem(LOCAL_ADS_LIST_KEY, JSON.stringify(normalized));
+      storage.setItem(LOCAL_ADS_CONFIG_KEY, JSON.stringify(adSlotsToAdsConfig(normalized)));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return normalized;
+}
 
 export function loadLocalAdsConfig(): AdsConfig {
+  const slots = loadLocalAdSlots();
+  if (slots.length > 0) {
+    return adSlotsToAdsConfig(slots);
+  }
   try {
     const storage = getStorage();
     if (!storage) return { ...DEFAULT_ADS_CONFIG };
@@ -525,15 +964,13 @@ export function loadLocalAdsConfig(): AdsConfig {
     return {
       enabled: Boolean(parsed.enabled),
       mode: parsed.mode === 'adsense' ? 'adsense' : 'banner',
-      placement:
-        parsed.placement === 'top_strip' || parsed.placement === 'game_hub'
-          ? parsed.placement
-          : 'bottom_strip',
+      placement: sanitizePlacement(parsed.placement),
       title: typeof parsed.title === 'string' ? parsed.title.slice(0, 120) : '',
       imageUrl: typeof parsed.imageUrl === 'string' ? parsed.imageUrl.slice(0, 1000) : '',
       linkUrl: typeof parsed.linkUrl === 'string' ? parsed.linkUrl.slice(0, 1000) : '',
       adClient: typeof parsed.adClient === 'string' ? parsed.adClient.slice(0, 40) : '',
       adSlot: typeof parsed.adSlot === 'string' ? parsed.adSlot.slice(0, 40) : '',
+      ads: Array.isArray(parsed.ads) ? normalizeAdSlots(parsed.ads) : [],
       updatedAtMs: Number(parsed.updatedAtMs) || 0,
     };
   } catch {
@@ -542,19 +979,13 @@ export function loadLocalAdsConfig(): AdsConfig {
 }
 
 export function saveLocalAdsConfig(config: AdsConfig): AdsConfig {
-  const normalized: AdsConfig = {
+  const slots = adsConfigToSlotList(config);
+  const savedSlots = saveLocalAdSlots(slots);
+  return {
     ...config,
+    ads: savedSlots,
     updatedAtMs: Date.now(),
   };
-  try {
-    const storage = getStorage();
-    if (storage) {
-      storage.setItem(LOCAL_ADS_CONFIG_KEY, JSON.stringify(normalized));
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return normalized;
 }
 
 // --- Safe Platform Data Reset (preserves GitHub Pages SPA recovery) ---

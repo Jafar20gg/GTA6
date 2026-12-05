@@ -15,24 +15,31 @@ import {
 } from './services/gameIsolation';
 import { StorageService } from './services/storageService';
 import {
+  incrementCloudVisitCount,
   loadLocalGameOrder,
   subscribeToAdsConfig,
   subscribeToCatalogOrder,
   subscribeToCustomGames,
   subscribeToCustomMaps,
+  subscribeToPlatformStats,
 } from './services/platformCatalogService';
 import {
+  adsConfigToSlotList,
   DEFAULT_ADS_CONFIG,
   fetchStaticGamesCatalog,
+  loadLocalAdSlots,
   loadLocalAdsConfig,
   loadLocalCustomGames,
   loadLocalCustomMaps,
+  recordLocalVisitIfNewSession,
   resetPlatformMultiGameData,
+  saveLocalAdSlots,
   saveLocalAdsConfig,
 } from './services/staticDataService';
 import { TerrainId } from './types';
 import {
   AdsConfig,
+  AdSlotItem,
   CommunityMarkerRecord,
   ExploreMapConfig,
   GameDefinition,
@@ -44,12 +51,21 @@ import { GameHubModal } from './components/GameHubModal';
 import { AdminModalTab, PlatformAdminModal } from './components/PlatformAdminModal';
 import { ArmaReforgerWorkspace } from './components/ArmaReforgerWorkspace';
 import { CommunityExploreMap, ExploreFocusRequest } from './components/CommunityExploreMap';
+import { IframeMapWorkspace } from './components/IframeMapWorkspace';
+import { LandingPage } from './components/LandingPage';
 import { FirebaseErrorBoundary } from './components/FirebaseErrorBoundary';
 import { AdBannerBar } from './components/AdBannerBar';
 
 export default function App() {
   const initialBuiltinIds = useMemo(() => GAMES_REGISTRY.map((g) => g.id), []);
 
+  const [showLanding, setShowLanding] = useState<boolean>(() => {
+    try {
+      return window.location.hash !== '#admin';
+    } catch {
+      return true;
+    }
+  });
   const [activeGameId, setActiveGameId] = useState<GameId>(() =>
     loadActiveGameId(initialBuiltinIds),
   );
@@ -60,6 +76,11 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authBusy, setAuthBusy] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
+
+  // Visits analytics state (session-deduped local + cloud)
+  const [localVisitsCount, setLocalVisitsCount] = useState<number>(1);
+  const [cloudVisitsCount, setCloudVisitsCount] = useState<number>(0);
+  const cloudVisitRecordedRef = useRef<boolean>(false);
 
   // Static JSON catalog + LocalStorage drafts + Optional Firebase Cloud Catalog
   const [staticGames, setStaticGames] = useState<GameDefinition[] | null>(null);
@@ -73,7 +94,8 @@ export default function App() {
   const [cloudMaps, setCloudMaps] = useState<ExploreMapConfig[]>([]);
   const [catalogOrder, setCatalogOrder] = useState<string[]>(() => loadLocalGameOrder());
   const [adsConfig, setAdsConfig] = useState<AdsConfig>(() => loadLocalAdsConfig());
-  const [adDismissed, setAdDismissed] = useState<boolean>(false);
+  const [adSlots, setAdSlots] = useState<AdSlotItem[]>(() => loadLocalAdSlots());
+  const [dismissedAdIds, setDismissedAdIds] = useState<string[]>([]);
   const [exploreRefreshNonce, setExploreRefreshNonce] = useState<number>(0);
 
   // Platform overlays & search focus
@@ -99,6 +121,7 @@ export default function App() {
   useEffect(() => {
     const syncAdminHash = () => {
       if (window.location.hash === '#admin') {
+        setShowLanding(false);
         setIsHubOpen(false);
         setAdminModal({ open: true, tab: 'analytics' });
       }
@@ -108,22 +131,35 @@ export default function App() {
     return () => window.removeEventListener('hashchange', syncAdminHash);
   }, []);
 
-  // Load static games.json + Subscribe to Firebase Auth & Optional Cloud Catalog/Ads
+  // Load static games.json + record visit + Subscribe to Firebase Auth & Optional Cloud Catalog/Ads
   useEffect(() => {
     let cancelled = false;
+    const visitInfo = recordLocalVisitIfNewSession();
+    setLocalVisitsCount(visitInfo.count);
+
     void fetchStaticGamesCatalog().then((catalog) => {
       if (cancelled || !catalog) return;
       setStaticGames(catalog.games);
       if (catalog.gameOrder.length > 0 && loadLocalGameOrder().length === 0) {
         setCatalogOrder(catalog.gameOrder);
       }
-      if (catalog.adsConfig && loadLocalAdsConfig().updatedAtMs === 0) {
-        setAdsConfig({ ...DEFAULT_ADS_CONFIG, ...catalog.adsConfig });
+      if (loadLocalAdSlots().length === 0) {
+        if (catalog.ads && catalog.ads.length > 0) {
+          setAdSlots(catalog.ads);
+        } else if (catalog.adsConfig) {
+          const merged = { ...DEFAULT_ADS_CONFIG, ...catalog.adsConfig };
+          setAdsConfig(merged);
+          setAdSlots(adsConfigToSlotList(merged));
+        }
       }
     });
 
     const unsubAuth = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
+      if (nextUser && nextUser.emailVerified && !cloudVisitRecordedRef.current) {
+        cloudVisitRecordedRef.current = true;
+        void incrementCloudVisitCount(nextUser);
+      }
     });
 
     const provider = resolveActiveBackendProvider();
@@ -131,6 +167,7 @@ export default function App() {
     let unsubMaps = () => {};
     let unsubOrder = () => {};
     let unsubAds = () => {};
+    let unsubStats = () => {};
 
     if (provider === 'firebase') {
       unsubGames = subscribeToCustomGames(setCloudGames, () => {});
@@ -140,7 +177,13 @@ export default function App() {
         if (cloudAds && !cancelled) {
           setAdsConfig(cloudAds);
           saveLocalAdsConfig(cloudAds);
+          const nextSlots = adsConfigToSlotList(cloudAds);
+          setAdSlots(nextSlots);
+          saveLocalAdSlots(nextSlots);
         }
+      });
+      unsubStats = subscribeToPlatformStats((stats) => {
+        if (!cancelled) setCloudVisitsCount(stats.visitsCount);
       });
     }
 
@@ -151,6 +194,7 @@ export default function App() {
       unsubMaps();
       unsubOrder();
       unsubAds();
+      unsubStats();
     };
   }, []);
 
@@ -178,9 +222,11 @@ export default function App() {
     setActiveArmaTerrainId('everon');
     setSelectedMapByGame({});
     setIsHubOpen(false);
+    setShowLanding(true);
     setAdminModal({ open: false, tab: 'analytics' });
     setAdsConfig(loadLocalAdsConfig());
-    setAdDismissed(false);
+    setAdSlots(loadLocalAdSlots());
+    setDismissedAdIds([]);
     refreshLocalCatalog();
     try {
       if (window.location.hash === '#admin') {
@@ -190,6 +236,11 @@ export default function App() {
       // ignore
     }
   }, [refreshLocalCatalog]);
+
+  const handleDismissAd = useCallback((adId?: string) => {
+    const key = adId || '__all__';
+    setDismissedAdIds((prev) => (prev.includes(key) ? prev : [...prev, key]));
+  }, []);
 
   // Merge Static JSON / Built-in games + LocalStorage custom + Cloud custom games & maps
   const allCustomMaps = useMemo<ExploreMapConfig[]>(() => {
@@ -284,6 +335,7 @@ export default function App() {
     setActiveGameId('arma_reforger');
     saveActiveGameId('arma_reforger');
     setActiveArmaTerrainId(terrainId);
+    setShowLanding(false);
     setAuthError(null);
   }, []);
 
@@ -293,8 +345,28 @@ export default function App() {
     saveActiveGameId(gameId);
     setSelectedMapByGame((prev) => ({ ...prev, [gameId]: mapId }));
     saveScopedJson(gameId, 'shell', 'active_map', mapId);
+    setShowLanding(false);
     setAuthError(null);
   }, []);
+
+  const handleQuickJumpFromLanding = useCallback(
+    (gameId: string) => {
+      const target = mergedGames.find((g) => g.id === gameId);
+      if (!target) return;
+      hasManuallySwitchedRef.current = true;
+      setActiveGameId(target.id);
+      saveActiveGameId(target.id);
+      if (target.mode === 'community_explore' && target.maps?.[0]) {
+        const chosenMapId =
+          selectedMapByGame[target.id] ||
+          loadScopedJson<string>(target.id, 'shell', 'active_map', target.maps[0].mapId);
+        setSelectedMapByGame((prev) => ({ ...prev, [target.id]: chosenMapId }));
+      }
+      setShowLanding(false);
+      setIsHubOpen(false);
+    },
+    [mergedGames, selectedMapByGame],
+  );
 
   const handleToggleLang = useCallback(() => {
     setUiLang((prev) => (prev === 'en' ? 'ar' : 'en'));
@@ -381,6 +453,7 @@ export default function App() {
     activeGame.accentColor || (activeGame.mode === 'tactical_fcs' ? '#38bdf8' : '#fbbf24');
 
   const isOwner = Boolean(user && isOwnerAdminEmail(user.email));
+  const totalVisitsCount = Math.max(localVisitsCount, cloudVisitsCount);
 
   return (
     <div
@@ -388,94 +461,136 @@ export default function App() {
       dir={uiLang === 'ar' ? 'rtl' : 'ltr'}
     >
       <FirebaseErrorBoundary lang={uiLang} onFullReset={handleSafePlatformReset}>
-        {/* Persistent Minimal Glassmorphism Top Bar */}
-        <GlassTopBar
-          gameName={activeGameName}
-          mapName={activeMapName}
-          accentColor={activeAccent}
-          lang={uiLang}
-          onOpenGameHub={() => setIsHubOpen(true)}
-          searchItems={searchItems}
-          onSelectSearchResult={handleSelectSearchResult}
-        />
-
-        {/* Optional Slim Top Ad Strip (Never covers map canvas) */}
-        <AdBannerBar
-          config={adsConfig}
-          variant="top_strip"
-          lang={uiLang}
-          dismissed={adDismissed}
-          onDismiss={() => setAdDismissed(true)}
-        />
-
-        {authError && (
-          <div className="fixed top-16 inset-x-3 sm:inset-x-auto sm:end-4 sm:max-w-sm z-[1065] rounded-xl bg-rose-950/95 backdrop-blur-md border border-rose-500/40 px-3.5 py-2 text-xs text-rose-200 flex items-center justify-between gap-3 shadow-xl">
-            <span>{authError}</span>
-            <button
-              type="button"
-              onClick={() => setAuthError(null)}
-              className="underline text-rose-300 shrink-0 cursor-pointer"
-            >
-              {uiLang === 'ar' ? 'إغلاق' : 'Dismiss'}
-            </button>
-          </div>
-        )}
-
-        {/* Full-Screen Isolated Game Workspaces */}
-        <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
-          {activeGame.mode === 'tactical_fcs' ? (
-            <ArmaReforgerWorkspace
-              langOverride={uiLang}
-              onLanguageChange={setUiLang}
-              externalTerrainId={activeArmaTerrainId}
-              onTerrainChange={setActiveArmaTerrainId}
-              focusRequest={armaFocusRequest}
-              onSearchItemsChange={setArmaSearchItems}
-            />
-          ) : activeExploreMap ? (
-            <CommunityExploreMap
-              key={`${activeExploreMap.gameId}:${activeExploreMap.mapId}:${activeExploreMap.updatedAtMs || 0}:${exploreRefreshNonce}`}
-              mapConfig={activeExploreMap}
+        {showLanding ? (
+          <LandingPage
+            lang={uiLang}
+            onToggleLang={handleToggleLang}
+            games={mergedGames}
+            lastGameName={activeGameName}
+            lastMapName={activeMapName}
+            lastAccentColor={activeAccent}
+            adSlots={adSlots}
+            dismissedAdIds={dismissedAdIds}
+            onDismissAd={handleDismissAd}
+            onEnterHub={() => {
+              setShowLanding(false);
+              setIsHubOpen(true);
+            }}
+            onResumeLastMap={() => {
+              setShowLanding(false);
+              setIsHubOpen(false);
+            }}
+            onQuickJumpGame={handleQuickJumpFromLanding}
+            onOpenAdmin={() => setAdminModal({ open: true, tab: 'analytics' })}
+            user={user}
+          />
+        ) : (
+          <>
+            {/* Persistent Minimal Glassmorphism Top Bar */}
+            <GlassTopBar
+              gameName={activeGameName}
+              mapName={activeMapName}
+              accentColor={activeAccent}
               lang={uiLang}
-              user={user}
-              onRequestSignIn={handleSignIn}
-              focusRequest={exploreFocusRequest}
-              onMarkersChange={setActiveExploreMarkers}
+              onOpenGameHub={() => setIsHubOpen(true)}
+              onOpenLanding={() => setShowLanding(true)}
+              searchItems={searchItems}
+              onSelectSearchResult={handleSelectSearchResult}
             />
-          ) : (
-            <div className="flex-1 flex items-center justify-center p-6 bg-[#070b11]">
-              <div className="max-w-md w-full rounded-3xl bg-slate-900/70 border border-white/10 p-6 text-center space-y-4 shadow-2xl">
-                <h2 className="text-lg font-bold text-white">{activeGameName}</h2>
-                <p className="text-xs sm:text-sm text-slate-400">
-                  {uiLang === 'ar'
-                    ? 'لا توجد خريطة مضافة لهذه اللعبة بعد.'
-                    : 'This game does not have an exploration map yet.'}
-                </p>
-                {isOwner && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAdminModal({ open: true, tab: 'maps', gameId: activeGame.id })
-                    }
-                    className="w-full min-h-[44px] rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>{uiLang === 'ar' ? 'إضافة خريطة الآن' : 'Add First Map'}</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
 
-        {/* Optional Slim Dismissible Bottom Ad Strip (Never covers map canvas) */}
-        <AdBannerBar
-          config={adsConfig}
-          variant="bottom_strip"
-          lang={uiLang}
-          dismissed={adDismissed}
-          onDismiss={() => setAdDismissed(true)}
-        />
+            {/* Optional Slim Top Ad Strip (Never covers map canvas) */}
+            <AdBannerBar
+              ads={adSlots}
+              config={adsConfig}
+              variant="top_strip"
+              lang={uiLang}
+              dismissedIds={dismissedAdIds}
+              onDismiss={handleDismissAd}
+            />
+
+            {authError && (
+              <div className="fixed top-16 inset-x-3 sm:inset-x-auto sm:end-4 sm:max-w-sm z-[1065] rounded-xl bg-rose-950/95 backdrop-blur-md border border-rose-500/40 px-3.5 py-2 text-xs text-rose-200 flex items-center justify-between gap-3 shadow-xl">
+                <span>{authError}</span>
+                <button
+                  type="button"
+                  onClick={() => setAuthError(null)}
+                  className="underline text-rose-300 shrink-0 cursor-pointer"
+                >
+                  {uiLang === 'ar' ? 'إغلاق' : 'Dismiss'}
+                </button>
+              </div>
+            )}
+
+            {/* Full-Screen Isolated Game Workspaces */}
+            <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+              {activeGame.mode === 'tactical_fcs' ? (
+                <ArmaReforgerWorkspace
+                  langOverride={uiLang}
+                  onLanguageChange={setUiLang}
+                  externalTerrainId={activeArmaTerrainId}
+                  onTerrainChange={setActiveArmaTerrainId}
+                  focusRequest={armaFocusRequest}
+                  onSearchItemsChange={setArmaSearchItems}
+                />
+              ) : activeExploreMap ? (
+                activeExploreMap.sourceType === 'iframe_embed' ? (
+                  <IframeMapWorkspace
+                    key={`iframe:${activeExploreMap.gameId}:${activeExploreMap.mapId}:${activeExploreMap.updatedAtMs || 0}:${exploreRefreshNonce}`}
+                    mapConfig={activeExploreMap}
+                    lang={uiLang}
+                    user={user}
+                    onRequestSignIn={handleSignIn}
+                    focusRequest={exploreFocusRequest}
+                    onMarkersChange={setActiveExploreMarkers}
+                  />
+                ) : (
+                  <CommunityExploreMap
+                    key={`${activeExploreMap.gameId}:${activeExploreMap.mapId}:${activeExploreMap.updatedAtMs || 0}:${exploreRefreshNonce}`}
+                    mapConfig={activeExploreMap}
+                    lang={uiLang}
+                    user={user}
+                    onRequestSignIn={handleSignIn}
+                    focusRequest={exploreFocusRequest}
+                    onMarkersChange={setActiveExploreMarkers}
+                  />
+                )
+              ) : (
+                <div className="flex-1 flex items-center justify-center p-6 bg-[#070b11]">
+                  <div className="max-w-md w-full rounded-3xl bg-slate-900/70 border border-white/10 p-6 text-center space-y-4 shadow-2xl">
+                    <h2 className="text-lg font-bold text-white">{activeGameName}</h2>
+                    <p className="text-xs sm:text-sm text-slate-400">
+                      {uiLang === 'ar'
+                        ? 'لا توجد خريطة مضافة لهذه اللعبة بعد.'
+                        : 'This game does not have an exploration map yet.'}
+                    </p>
+                    {isOwner && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAdminModal({ open: true, tab: 'maps', gameId: activeGame.id })
+                        }
+                        className="w-full min-h-[44px] rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>{uiLang === 'ar' ? 'إضافة خريطة الآن' : 'Add First Map'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Optional Slim Dismissible Bottom Ad Strip (Never covers map canvas) */}
+            <AdBannerBar
+              ads={adSlots}
+              config={adsConfig}
+              variant="bottom_strip"
+              lang={uiLang}
+              dismissedIds={dismissedAdIds}
+              onDismiss={handleDismissAd}
+            />
+          </>
+        )}
 
         {/* Game Hub Drawer / Modal */}
         <GameHubModal
@@ -491,6 +606,7 @@ export default function App() {
             setAdminModal({ open: true, tab, gameId })
           }
           adsConfig={adsConfig}
+          adSlots={adSlots}
           lang={uiLang}
           onToggleLang={handleToggleLang}
           user={user}
@@ -519,9 +635,15 @@ export default function App() {
             activeGame.mode === 'tactical_fcs' ? [] : activeExploreMarkers
           }
           adsConfig={adsConfig}
+          adSlots={adSlots}
+          visitsCount={totalVisitsCount}
           onAdsConfigChange={(next) => {
             setAdsConfig(next);
-            setAdDismissed(false);
+            setDismissedAdIds([]);
+          }}
+          onAdSlotsChange={(nextSlots) => {
+            setAdSlots(nextSlots);
+            setDismissedAdIds([]);
           }}
           lang={uiLang}
           user={user}

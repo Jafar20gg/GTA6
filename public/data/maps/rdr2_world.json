@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "gameId": "rdr2",
+  "mapId": "world",
+  "mapConfig": {
+    "gameId": "rdr2",
+    "mapId": "world",
+    "name": "World Map",
+    "nameAr": "الخريطة الكاملة",
+    "dataFile": "./data/maps/rdr2_world.json",
+    "sourceType": "iframe_embed",
+    "imageUrl": "https://mapgenie.io/red-dead-redemption-2/maps/world?embed=light",
+    "sourceUrl": "https://mapgenie.io/red-dead-redemption-2/maps/world?embed=light",
+    "coordWidth": 8000,
+    "coordHeight": 6000,
+    "description": "Interactive RDR2 world map with embedded MapGenie layers and community exploration pins.",
+    "descriptionAr": "خريطة RDR2 الكاملة مع تضمين تفاعلي مباشر وقائمة نقاط ومسارات المجتمع."
+  },
+  "markers": [
+    {
+      "id": "rdr2_limpany_gold",
+      "gameId": "rdr2",
+      "mapId": "world",
+      "title": "Limpany Burned Sheriff Gold Bar",
+      "description": "سبيكة ذهب بقيمة 500$ داخل مكتب الشريف المحترق جنوب غرب معسكر Horseshoe Overlook.",
+      "accessGuide": "تفحص أسفل مكتب الشريف المتفحم في أطلال Limpany وافتح الصندوق المعدني.",
+      "pinned": true,
+      "tipsCount": 2,
+      "category": "treasure",
+      "x": 3820,
+      "z": 3100,
+      "authorUid": "seed_rdr2_scout",
+      "authorName": "Arthur Tracker",
+      "confirmCount": 7,
+      "rejectCount": 0,
+      "createdAtMs": 1764802000000,
+      "updatedAtMs": 1764802000000,
+      "sourceScope": "static"
+    },
+    {
+      "id": "rdr2_white_arabian",
+      "gameId": "rdr2",
+      "mapId": "world",
+      "title": "Lake Isabella White Arabian Horse",
+      "description": "الحصان العربي الأبيض النادر (أفضل خيول البداية) في الثلوج غرب بحيرة Lake Isabella.",
+      "accessGuide": "اقترب ببطء غرب البحيرة الثلجية، هدّئ الحصان باستمرار ثم تسلّق لترويضه.",
+      "pinned": true,
+      "tipsCount": 3,
+      "category": "rare_vehicle",
+      "x": 2210,
+      "z": 5120,
+      "authorUid": "seed_rdr2_scout",
+      "authorName": "Arthur Tracker",
+      "confirmCount": 8,
+      "rejectCount": 0,
+      "createdAtMs": 1764802100000,
+      "updatedAtMs": 1764802100000,
+      "sourceScope": "static"
+    },
+    {
+      "id": "rdr2_braithwaite_secret",
+      "gameId": "rdr2",
+      "mapId": "world",
+      "title": "Braithwaite Manor Hidden Gold & Brooch",
+      "description": "كنز مخفي داخل أنقاض قصر Braithwaite بعد أحداث الفصل الثالث.",
+      "accessGuide": "ادخل منتصف القصر المحترق وانزل نحو البلاط المتفحم شرق الدرج.",
+      "pinned": false,
+      "tipsCount": 1,
+      "category": "secret",
+      "x": 5440,
+      "z": 1950,
+      "authorUid": "seed_west_guide",
+      "authorName": "Outlaw Guide",
+      "confirmCount": 6,
+      "rejectCount": 0,
+      "createdAtMs": 1764802200000,
+      "updatedAtMs": 1764802200000,
+      "sourceScope": "static"
+    }
+  ],
+  "routes": [
+    {
+      "id": "rt_rdr2_gold_start",
+      "gameId": "rdr2",
+      "mapId": "world",
+      "title": "مسار الذهب والحصان الأسطوري (البداية)",
+      "description": "أهم 3 محطات لبداية غنية في الفصل الثاني: الذهب السريع والحصان العربي.",
+      "markerIds": [
+        "rdr2_limpany_gold",
+        "rdr2_white_arabian",
+        "rdr2_braithwaite_secret"
+      ],
+      "authorUid": "seed_rdr2_scout",
+      "authorName": "Arthur Tracker",
+      "createdAtMs": 1764802300000,
+      "sourceScope": "static"
+    }
+  ]
+}

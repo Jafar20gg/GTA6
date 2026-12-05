@@ -282,7 +282,7 @@
         },
         "sourceType": {
           "type": "string",
-          "enum": ["image_url", "xyz_tiles", "uploaded_image"]
+          "enum": ["image_url", "xyz_tiles", "uploaded_image", "iframe_embed"]
         },
         "sourceUrl": {
           "type": "string",
@@ -377,6 +377,58 @@
       },
       "required": ["mapId", "index", "data", "authorUid"]
     },
+    "ExplorationRoute": {
+      "title": "ExplorationRoute",
+      "description": "Ordered 3-5 marker exploration path scoped strictly to a specific gameId and mapId.",
+      "type": "object",
+      "properties": {
+        "gameId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "mapId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 90
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 280
+        },
+        "markerIds": {
+          "type": "array",
+          "description": "Ordered array of 3 to 5 marker IDs forming the route"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["gameId", "mapId", "title", "description", "markerIds", "authorUid", "authorName", "createdAt", "updatedAt"]
+    },
     "PlatformCatalogConfig": {
       "title": "PlatformCatalogConfig",
       "description": "Shared display ordering for built-in and custom games.",
@@ -400,21 +452,37 @@
     },
     "PlatformAdsConfig": {
       "title": "PlatformAdsConfig",
-      "description": "Owner-managed site banner or structured Google AdSense configuration.",
+      "description": "Owner-managed multi-slot site banners or structured Google AdSense configurations.",
       "type": "object",
       "properties": {
         "enabled": { "type": "boolean" },
         "mode": { "type": "string", "enum": ["banner", "adsense"] },
-        "placement": { "type": "string", "enum": ["bottom_strip", "top_strip", "game_hub"] },
+        "placement": { "type": "string", "enum": ["landing", "bottom_strip", "top_strip", "game_hub"] },
         "title": { "type": "string", "maxLength": 120 },
         "imageUrl": { "type": "string", "maxLength": 1000 },
         "linkUrl": { "type": "string", "maxLength": 1000 },
         "adClient": { "type": "string", "maxLength": 40 },
         "adSlot": { "type": "string", "maxLength": 40 },
+        "ads": {
+          "type": "array",
+          "description": "Up to 12 configured ad slots across placements"
+        },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["enabled", "mode", "placement", "title", "imageUrl", "linkUrl", "adClient", "adSlot", "updatedBy", "updatedAt"]
+      "required": ["enabled", "mode", "placement", "title", "imageUrl", "linkUrl", "adClient", "adSlot", "ads", "updatedBy", "updatedAt"]
+    },
+    "PlatformStats": {
+      "title": "PlatformStats",
+      "description": "Platform visit and auto-moderation counters stored in platform_config/stats.",
+      "type": "object",
+      "properties": {
+        "visitsCount": { "type": "integer" },
+        "autoDeletedCount": { "type": "integer" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["visitsCount", "autoDeletedCount", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -436,6 +504,12 @@
       },
       "description": "Short player tips & notes attached to a marker."
     },
+    "/exploration_routes/{routeId}": {
+      "schema": {
+        "$ref": "#/entities/ExplorationRoute"
+      },
+      "description": "3-5 marker exploration routes scoped strictly by gameId and mapId."
+    },
     "/custom_games/{gameId}": {
       "schema": {
         "$ref": "#/entities/CustomGame"
@@ -446,7 +520,7 @@
       "schema": {
         "$ref": "#/entities/CustomMap"
       },
-      "description": "Cloud-shared custom maps supporting URLs, XYZ tile layers, or uploaded images."
+      "description": "Cloud-shared custom maps supporting URLs, XYZ tile layers, HTTPS iframe embeds, or uploaded images."
     },
     "/custom_maps/{mapId}/chunks/{chunkId}": {
       "schema": {
@@ -458,7 +532,7 @@
       "schema": {
         "$ref": "#/entities/PlatformCatalogConfig"
       },
-      "description": "Shared platform catalog ordering (`catalog`) and owner ad settings (`ads`)."
+      "description": "Shared platform catalog ordering (`catalog`), owner multi-slot ad settings (`ads`), and counters (`stats`)."
     }
   }
 }

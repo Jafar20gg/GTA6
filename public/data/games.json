@@ -2,7 +2,9 @@
   "schemaVersion": 1,
   "gameOrder": [
     "arma_reforger",
-    "gta6"
+    "gta6",
+    "rdr2",
+    "elden_ring"
   ],
   "games": [
     {
@@ -25,8 +27,8 @@
       "nameAr": "GTA 6",
       "shortName": "GTA 6",
       "badgeText": "Leonida",
-      "description": "Open-world exploration map for Leonida with community secrets, treasures, vehicles, and live voting.",
-      "descriptionAr": "خريطة استكشاف ولاية ليونيدا للأسرار والكنوز والسيارات النادرة بتصويت اللاعبين الفوري.",
+      "description": "Open-world exploration map for all 6 Leonida regions with secrets, treasures, rare vehicles, and community routes.",
+      "descriptionAr": "خريطة استكشاف ولاية ليونيدا بمناطقها الست للأسرار والكنوز والسيارات النادرة ومسارات الاستكشاف.",
       "accentColor": "#fbbf24",
       "sortOrder": 1,
       "isBuiltIn": true,
@@ -47,8 +49,82 @@
           "minZoom": -4,
           "maxNativeZoom": 2,
           "maxZoom": 3,
-          "description": "Interactive community exploration map for Leonida — secrets, treasures, mysteries, rare vehicles, and key locations.",
-          "descriptionAr": "خريطة استكشاف مجتمعية تفاعلية لولاية ليونيدا — الأسرار، الكنوز، الألغاز، السيارات النادرة، والمواقع المهمة."
+          "description": "Interactive exploration map covering Vice City, Leonida Keys, Grassrivers, Port Gellhorn, Ambrosia & Mount Kalaga.",
+          "descriptionAr": "خريطة استكشاف تفاعلية تشمل فايس سيتي، جزر ليونيدا كيز، جراس ريفرز، بورت جيلهورن، أمبروزيا، وجبل كالاغا."
+        }
+      ]
+    },
+    {
+      "id": "rdr2",
+      "name": "Red Dead Redemption 2",
+      "nameAr": "Red Dead Redemption 2",
+      "shortName": "RDR2",
+      "badgeText": "Frontier",
+      "description": "Interactive frontier map for treasures, legendary animals, Easter eggs & stranger encounters.",
+      "descriptionAr": "خريطة الغرب المتوحش التفاعلية للكنوز والحيوانات الأسطورية والأسرار ونقاط المجتمع.",
+      "accentColor": "#ef4444",
+      "sortOrder": 2,
+      "isBuiltIn": true,
+      "mode": "community_explore",
+      "storageNamespace": "game_rdr2",
+      "maps": [
+        {
+          "gameId": "rdr2",
+          "mapId": "world",
+          "name": "World Map",
+          "nameAr": "الخريطة الكاملة",
+          "dataFile": "./data/maps/rdr2_world.json",
+          "sourceType": "iframe_embed",
+          "imageUrl": "https://mapgenie.io/red-dead-redemption-2/maps/world?embed=light",
+          "sourceUrl": "https://mapgenie.io/red-dead-redemption-2/maps/world?embed=light",
+          "coordWidth": 8000,
+          "coordHeight": 6000,
+          "description": "Interactive RDR2 world map with embedded MapGenie layers and community exploration pins.",
+          "descriptionAr": "خريطة RDR2 الكاملة مع تضمين تفاعلي مباشر وقائمة نقاط ومسارات المجتمع."
+        }
+      ]
+    },
+    {
+      "id": "elden_ring",
+      "name": "Elden Ring",
+      "nameAr": "Elden Ring",
+      "shortName": "Elden Ring",
+      "badgeText": "Lands Between",
+      "description": "Explore bosses, illusory walls, Sites of Grace, and Shadow of the Erdtree secrets with community routes.",
+      "descriptionAr": "استكشاف الزعماء والممرات السرية ونقاط النعمة وتوسعة Shadow of the Erdtree مع مسارات اللاعبين.",
+      "accentColor": "#eab308",
+      "sortOrder": 3,
+      "isBuiltIn": true,
+      "mode": "community_explore",
+      "storageNamespace": "game_elden_ring",
+      "maps": [
+        {
+          "gameId": "elden_ring",
+          "mapId": "lands_between",
+          "name": "The Lands Between",
+          "nameAr": "الأراضي الوسطى",
+          "dataFile": "./data/maps/elden_ring_lands_between.json",
+          "sourceType": "iframe_embed",
+          "imageUrl": "https://mapgenie.io/elden-ring/maps/the-lands-between?embed=light",
+          "sourceUrl": "https://mapgenie.io/elden-ring/maps/the-lands-between?embed=light",
+          "coordWidth": 8000,
+          "coordHeight": 8000,
+          "description": "Complete interactive map for The Lands Between — bosses, dungeons, talismans & secrets.",
+          "descriptionAr": "خريطة الأراضي الوسطى التفاعلية الكاملة — الزعماء والسراديب والتعاويذ والأسرار."
+        },
+        {
+          "gameId": "elden_ring",
+          "mapId": "shadow_realm",
+          "name": "Shadow Realm (DLC)",
+          "nameAr": "أرض الظلال (DLC)",
+          "dataFile": "./data/maps/elden_ring_shadow_realm.json",
+          "sourceType": "iframe_embed",
+          "imageUrl": "https://mapgenie.io/elden-ring/maps/the-shadow-realm?embed=light",
+          "sourceUrl": "https://mapgenie.io/elden-ring/maps/the-shadow-realm?embed=light",
+          "coordWidth": 8000,
+          "coordHeight": 8000,
+          "description": "Shadow of the Erdtree Realm of Shadow interactive map with Scadutree Fragments and boss notes.",
+          "descriptionAr": "خريطة توسعة Shadow of the Erdtree لشظايا السكادوتري والزعماء والأسرار."
         }
       ]
     }
@@ -62,6 +138,8 @@
     "linkUrl": "",
     "adClient": "",
     "adSlot": "",
+    "ads": [],
     "updatedAtMs": 0
-  }
+  },
+  "ads": []
 }

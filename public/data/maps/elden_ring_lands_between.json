@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "gameId": "elden_ring",
+  "mapId": "lands_between",
+  "mapConfig": {
+    "gameId": "elden_ring",
+    "mapId": "lands_between",
+    "name": "The Lands Between",
+    "nameAr": "الأراضي الوسطى",
+    "dataFile": "./data/maps/elden_ring_lands_between.json",
+    "sourceType": "iframe_embed",
+    "imageUrl": "https://mapgenie.io/elden-ring/maps/the-lands-between?embed=light",
+    "sourceUrl": "https://mapgenie.io/elden-ring/maps/the-lands-between?embed=light",
+    "coordWidth": 8000,
+    "coordHeight": 8000,
+    "description": "Complete interactive map for The Lands Between — bosses, dungeons, talismans & secrets.",
+    "descriptionAr": "خريطة الأراضي الوسطى التفاعلية الكاملة — الزعماء والسراديب والتعاويذ والأسرار."
+  },
+  "markers": [
+    {
+      "id": "er_fringe_hero_grave",
+      "gameId": "elden_ring",
+      "mapId": "lands_between",
+      "title": "Fringefolk Hero's Grave Secret Seal",
+      "description": "سرداب سري عند نقطة البداية يحوي تعويذة Erdtree's Favor القوية.",
+      "accessGuide": "استخدم 2 Stonesword Keys عند الضباب الأبيض الأول في Stranded Graveyard.",
+      "pinned": true,
+      "tipsCount": 2,
+      "category": "secret",
+      "x": 3600,
+      "z": 2100,
+      "authorUid": "seed_tarnished",
+      "authorName": "Tarnished Guide",
+      "confirmCount": 7,
+      "rejectCount": 0,
+      "createdAtMs": 1764803000000,
+      "updatedAtMs": 1764803000000,
+      "sourceScope": "static"
+    },
+    {
+      "id": "er_meteorite_staff",
+      "gameId": "elden_ring",
+      "mapId": "lands_between",
+      "title": "Street of Sages Ruins Meteorite Staff",
+      "description": "أفضل عصا سحر مبكرة (رتبة S في الذكاء) في مستنقع Caelid.",
+      "accessGuide": "تجاوز مستنقع Aeonia في Caelid إلى برج Ruins الصغير واجمع العصا من الجثة المعلقة.",
+      "pinned": true,
+      "tipsCount": 3,
+      "category": "treasure",
+      "x": 5400,
+      "z": 2700,
+      "authorUid": "seed_tarnished",
+      "authorName": "Tarnished Guide",
+      "confirmCount": 9,
+      "rejectCount": 0,
+      "createdAtMs": 1764803100000,
+      "updatedAtMs": 1764803100000,
+      "sourceScope": "static"
+    },
+    {
+      "id": "er_radagon_soreseal",
+      "gameId": "elden_ring",
+      "mapId": "lands_between",
+      "title": "Fort Faroth Radagon's Soreseal",
+      "description": "تعويذة تزيد +5 لجميع الخصائص الجسدية داخل قلعة Fort Faroth.",
+      "accessGuide": "اصعد السلم في القلعة، اقفز عبر الفتحة الخشبية في السقف للجهة الخلفية.",
+      "pinned": false,
+      "tipsCount": 1,
+      "category": "container_poi",
+      "x": 5920,
+      "z": 3180,
+      "authorUid": "seed_elden_scholar",
+      "authorName": "Lore Seeker",
+      "confirmCount": 6,
+      "rejectCount": 0,
+      "createdAtMs": 1764803200000,
+      "updatedAtMs": 1764803200000,
+      "sourceScope": "static"
+    }
+  ],
+  "routes": [
+    {
+      "id": "rt_er_early_power",
+      "gameId": "elden_ring",
+      "mapId": "lands_between",
+      "title": "مسار القوة المبكرة في الأراضي الوسطى",
+      "description": "جمع أقوى التعاويذ المبكرة وفتح الطريق نحو Caelid بدون قتال زعماء.",
+      "markerIds": [
+        "er_fringe_hero_grave",
+        "er_meteorite_staff",
+        "er_radagon_soreseal"
+      ],
+      "authorUid": "seed_tarnished",
+      "authorName": "Tarnished Guide",
+      "createdAtMs": 1764803300000,
+      "sourceScope": "static"
+    }
+  ]
+}

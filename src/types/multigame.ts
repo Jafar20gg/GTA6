@@ -1,8 +1,8 @@
-export type GameId = 'arma_reforger' | 'gta6' | (string & {});
+export type GameId = 'arma_reforger' | 'gta6' | 'rdr2' | 'elden_ring' | (string & {});
 
 export type GameWorkspaceMode = 'tactical_fcs' | 'community_explore';
 
-export type MapSourceType = 'image_url' | 'xyz_tiles' | 'uploaded_image';
+export type MapSourceType = 'image_url' | 'xyz_tiles' | 'uploaded_image' | 'iframe_embed';
 
 export type CommunityMarkerCategory =
   | 'secret'
@@ -90,8 +90,48 @@ export interface MarkerTipRecord {
   sourceScope?: 'local' | 'cloud';
 }
 
+export interface ExplorationRoute {
+  id: string;
+  gameId: string;
+  mapId: string;
+  title: string;
+  description: string;
+  markerIds: string[];
+  authorUid: string;
+  authorName: string;
+  createdAtMs: number;
+  sourceScope?: 'static' | 'local' | 'cloud';
+}
+
+export interface ExplorerLeaderboardEntry {
+  authorKey: string;
+  authorName: string;
+  points: number;
+  verifiedCount: number;
+  markersCount: number;
+}
+
+export interface PlatformStats {
+  visitsCount: number;
+  autoDeletedCount: number;
+  updatedAtMs?: number;
+}
+
 export type AdBannerMode = 'banner' | 'adsense';
-export type AdBannerPlacement = 'bottom_strip' | 'top_strip' | 'game_hub';
+export type AdBannerPlacement = 'landing' | 'bottom_strip' | 'top_strip' | 'game_hub';
+
+export interface AdSlotItem {
+  id: string;
+  enabled: boolean;
+  mode: AdBannerMode;
+  placement: AdBannerPlacement;
+  title: string;
+  imageUrl: string;
+  linkUrl: string;
+  adClient: string;
+  adSlot: string;
+  updatedAtMs?: number;
+}
 
 export interface AdsConfig {
   enabled: boolean;
@@ -102,6 +142,7 @@ export interface AdsConfig {
   linkUrl: string;
   adClient: string;
   adSlot: string;
+  ads?: AdSlotItem[];
   updatedAtMs?: number;
 }
 
@@ -115,6 +156,7 @@ export interface StaticGamesCatalogFile {
   gameOrder: string[];
   games: GameDefinition[];
   adsConfig?: AdsConfig;
+  ads?: AdSlotItem[];
 }
 
 export interface StaticMapFile {
@@ -123,6 +165,7 @@ export interface StaticMapFile {
   mapId: string;
   mapConfig: ExploreMapConfig;
   markers: CommunityMarkerRecord[];
+  routes?: ExplorationRoute[];
 }
 
 export interface PlatformSearchResult {

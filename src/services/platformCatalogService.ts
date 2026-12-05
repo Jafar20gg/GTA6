@@ -14,11 +14,15 @@ import {
 import { User } from 'firebase/auth';
 import { db } from '../firebase';
 import {
+  AdsConfig,
+  AdSlotItem,
   CommunityMarkerCategory,
   CommunityMarkerRecord,
+  ExplorationRoute,
   ExploreMapConfig,
   GameDefinition,
   MapSourceType,
+  PlatformStats,
   StaticGamesCatalogFile,
   StaticMapFile,
 } from '../types/multigame';
@@ -28,7 +32,13 @@ import {
   PreparedUploadedImage,
   reassembleChunksToObjectUrl,
 } from './mapImageService';
-import { getStaticMapJsonPath, resolveRelativeAssetUrl } from './staticDataService';
+import {
+  adsConfigToSlotList,
+  adSlotsToAdsConfig,
+  getStaticMapJsonPath,
+  normalizeAdSlots,
+  resolveRelativeAssetUrl,
+} from './staticDataService';
 
 const LOCAL_GAME_ORDER_KEY = 'multigame_local_game_order_v1';
 
@@ -311,7 +321,7 @@ export interface CreateExternalMapInput {
   nameAr: string;
   description: string;
   descriptionAr: string;
-  sourceType: 'image_url' | 'xyz_tiles';
+  sourceType: 'image_url' | 'xyz_tiles' | 'iframe_embed';
   sourceUrl: string;
   coordWidth: number;
   coordHeight: number;
@@ -517,8 +527,10 @@ export function buildMarkersExportJson(
 export function buildStaticGamesCatalogJson(
   games: GameDefinition[],
   gameOrder: string[],
-  adsConfig?: import('../types/multigame').AdsConfig,
+  adsConfig?: AdsConfig,
+  adSlots?: AdSlotItem[],
 ): string {
+  const slots = adSlots || (adsConfig ? adsConfigToSlotList(adsConfig) : undefined);
   const payload: StaticGamesCatalogFile = {
     schemaVersion: 1,
     gameOrder: gameOrder.length > 0 ? gameOrder : games.map((g) => g.id),
@@ -559,6 +571,7 @@ export function buildStaticGamesCatalogJson(
         : {}),
     })),
     ...(adsConfig ? { adsConfig } : {}),
+    ...(slots ? { ads: slots } : {}),
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -566,6 +579,7 @@ export function buildStaticGamesCatalogJson(
 export function buildStaticMapFileJson(
   mapConfig: ExploreMapConfig,
   markers: CommunityMarkerRecord[],
+  routes?: ExplorationRoute[],
 ): string {
   const payload: StaticMapFile = {
     schemaVersion: 1,
@@ -610,6 +624,22 @@ export function buildStaticMapFileJson(
       updatedAtMs: m.updatedAtMs,
       sourceScope: 'static',
     })),
+    ...(routes && routes.length > 0
+      ? {
+          routes: routes.map((r) => ({
+            id: r.id,
+            gameId: mapConfig.gameId,
+            mapId: mapConfig.mapId,
+            title: r.title,
+            description: r.description,
+            markerIds: r.markerIds,
+            authorUid: r.authorUid,
+            authorName: r.authorName,
+            createdAtMs: r.createdAtMs,
+            sourceScope: 'static',
+          })),
+        }
+      : {}),
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -707,7 +737,7 @@ export function parseAdSenseSnippet(rawText: string): { adClient: string; adSlot
 }
 
 export function subscribeToAdsConfig(
-  onUpdate: (config: import('../types/multigame').AdsConfig) => void,
+  onUpdate: (config: AdsConfig) => void,
 ): () => void {
   const ref = doc(db, 'platform_config', 'ads');
   return onSnapshot(
@@ -715,20 +745,24 @@ export function subscribeToAdsConfig(
     (snap) => {
       if (!snap.exists()) return;
       const d = snap.data();
-      onUpdate({
+      const placement =
+        d.placement === 'landing' || d.placement === 'top_strip' || d.placement === 'game_hub'
+          ? d.placement
+          : 'bottom_strip';
+      const slots = Array.isArray(d.ads) ? normalizeAdSlots(d.ads) : undefined;
+      const base: AdsConfig = {
         enabled: Boolean(d.enabled),
         mode: d.mode === 'adsense' ? 'adsense' : 'banner',
-        placement:
-          d.placement === 'top_strip' || d.placement === 'game_hub'
-            ? d.placement
-            : 'bottom_strip',
+        placement,
         title: typeof d.title === 'string' ? d.title : '',
         imageUrl: typeof d.imageUrl === 'string' ? d.imageUrl : '',
         linkUrl: typeof d.linkUrl === 'string' ? d.linkUrl : '',
         adClient: typeof d.adClient === 'string' ? d.adClient : '',
         adSlot: typeof d.adSlot === 'string' ? d.adSlot : '',
+        ...(slots ? { ads: slots } : {}),
         updatedAtMs: toMillis(d.updatedAt),
-      });
+      };
+      onUpdate(base);
     },
     () => {
       // Fallback silently to local/static ads config
@@ -737,32 +771,102 @@ export function subscribeToAdsConfig(
 }
 
 export async function saveAdsConfigToCloud(
-  config: import('../types/multigame').AdsConfig,
+  config: AdsConfig,
   user: User | null,
 ): Promise<{ cloudSaved: boolean }> {
   if (!user || !user.email || user.email.toLowerCase() !== 'jafar20gg@gmail.com') {
     return { cloudSaved: false };
   }
   const path = 'platform_config/ads';
+  const slots: AdSlotItem[] = adsConfigToSlotList(config).slice(0, 12).map((s): AdSlotItem => ({
+    id: s.id.slice(0, 40),
+    enabled: Boolean(s.enabled),
+    mode: s.mode === 'adsense' ? 'adsense' : 'banner',
+    placement:
+      s.placement === 'landing' || s.placement === 'top_strip' || s.placement === 'game_hub'
+        ? s.placement
+        : 'bottom_strip',
+    title: (s.title || '').trim().slice(0, 120),
+    imageUrl: (s.imageUrl || '').trim().slice(0, 1000),
+    linkUrl: (s.linkUrl || '').trim().slice(0, 1000),
+    adClient: (s.adClient || '').trim().slice(0, 40),
+    adSlot: (s.adSlot || '').trim().slice(0, 40),
+  }));
+  const primary = adSlotsToAdsConfig(slots);
+
   try {
     await setDoc(doc(db, 'platform_config', 'ads'), {
-      enabled: Boolean(config.enabled),
-      mode: config.mode === 'adsense' ? 'adsense' : 'banner',
-      placement:
-        config.placement === 'top_strip' || config.placement === 'game_hub'
-          ? config.placement
-          : 'bottom_strip',
-      title: (config.title || '').trim().slice(0, 120),
-      imageUrl: (config.imageUrl || '').trim().slice(0, 1000),
-      linkUrl: (config.linkUrl || '').trim().slice(0, 1000),
-      adClient: (config.adClient || '').trim().slice(0, 40),
-      adSlot: (config.adSlot || '').trim().slice(0, 40),
+      enabled: Boolean(primary.enabled),
+      mode: primary.mode === 'adsense' ? 'adsense' : 'banner',
+      placement: primary.placement,
+      title: (primary.title || '').trim().slice(0, 120),
+      imageUrl: (primary.imageUrl || '').trim().slice(0, 1000),
+      linkUrl: (primary.linkUrl || '').trim().slice(0, 1000),
+      adClient: (primary.adClient || '').trim().slice(0, 40),
+      adSlot: (primary.adSlot || '').trim().slice(0, 40),
+      ads: slots,
       updatedBy: user.uid,
       updatedAt: serverTimestamp(),
     });
     return { cloudSaved: true };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveAdSlotsToCloud(
+  slots: AdSlotItem[],
+  user: User | null,
+): Promise<{ cloudSaved: boolean; config: AdsConfig }> {
+  const config = adSlotsToAdsConfig(slots);
+  const res = await saveAdsConfigToCloud(config, user);
+  return { cloudSaved: res.cloudSaved, config };
+}
+
+export function subscribeToPlatformStats(
+  onUpdate: (stats: PlatformStats) => void,
+): () => void {
+  const ref = doc(db, 'platform_config', 'stats');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) return;
+      const d = snap.data();
+      onUpdate({
+        visitsCount: Number(d.visitsCount) || 0,
+        autoDeletedCount: Number(d.autoDeletedCount) || 0,
+        updatedAtMs: toMillis(d.updatedAt),
+      });
+    },
+    () => {
+      // Non-blocking stats fallback
+    },
+  );
+}
+
+export async function incrementCloudVisitCount(user: User | null): Promise<void> {
+  if (!user || !user.emailVerified) return;
+  const ref = doc(db, 'platform_config', 'stats');
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        visitsCount: 1,
+        autoDeletedCount: 0,
+        updatedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const prev = snap.data();
+      await setDoc(ref, {
+        visitsCount: (Number(prev.visitsCount) || 0) + 1,
+        autoDeletedCount: Number(prev.autoDeletedCount) || 0,
+        updatedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Non-blocking telemetry update
   }
 }
 

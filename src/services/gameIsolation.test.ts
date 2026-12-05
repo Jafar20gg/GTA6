@@ -17,6 +17,7 @@ import { GAMES_REGISTRY } from '../data/games';
 import {
   computeNormalizedBounds,
   validateExternalMapUrl,
+  validateIframeEmbedUrl,
   validateMarkerImageUrl,
 } from './mapImageService';
 import {
@@ -28,16 +29,26 @@ import {
 } from './platformCatalogService';
 import {
   addVisitorMarker,
+  addVisitorRoute,
   addVisitorTip,
+  adsConfigToSlotList,
+  computeExplorerLeaderboard,
   generateMathCaptcha,
   getStaticMapJsonPath,
+  loadLocalAdSlots,
   loadVisitorMarkers,
+  loadVisitorRoutes,
   loadVisitorTips,
   loadVisitorVotes,
+  mergeExplorationRoutes,
   mergeMapMarkers,
+  parseImportedMarkersCsv,
   resolveRelativeAssetUrl,
+  saveLocalAdSlots,
   toggleVisitorVote,
 } from './staticDataService';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 
 describe('Multi-Game Strict Isolation', () => {
   beforeEach(() => {
@@ -317,5 +328,185 @@ describe('Multi-Game Strict Isolation', () => {
       adSlot: '1122334455',
     });
     expect(parseAdSenseSnippet('<script>alert(1)</script>')).toBeNull();
+  });
+
+  it('parses RFC-4180 CSV markers with quoted commas, clamps coordinates, and rejects invalid CSV', () => {
+    const csv = [
+      'title,category,x,z,description,accessGuide,imageUrl,pinned',
+      '"Hidden Vault, North",treasure,1450.5,3200.25,"Under the bridge, enter quietly","Swim east",https://cdn.example.com/v.jpg,true',
+      'Out of Bounds Spot,secret,15000,-200,Clamped coords,,./assets/previews/vice_city.jpg,false',
+    ].join('\n');
+
+    const rows = parseImportedMarkersCsv(csv);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toEqual({
+      title: 'Hidden Vault, North',
+      category: 'treasure',
+      x: 1450.5,
+      z: 3200.25,
+      description: 'Under the bridge, enter quietly',
+      accessGuide: 'Swim east',
+      imageUrl: 'https://cdn.example.com/v.jpg',
+      pinned: true,
+    });
+    expect(rows[1].x).toBe(10000);
+    expect(rows[1].z).toBe(0);
+
+    // Headerless fallback
+    const headerless = parseImportedMarkersCsv('Secret Garage,rare_vehicle,2100,4300,Behind warehouse');
+    expect(headerless).toHaveLength(1);
+    expect(headerless[0].category).toBe('rare_vehicle');
+
+    expect(() => parseImportedMarkersCsv('')).toThrow();
+    expect(() => parseImportedMarkersCsv('title,category,x,z\nA,secret,bad,100')).toThrow();
+  });
+
+  it('validates HTTPS iframe embed URLs and blocks loopback or private network addresses', () => {
+    expect(validateIframeEmbedUrl('https://mapgenie.io/red-dead-redemption-2/maps/world?embed=light').valid).toBe(true);
+    expect(validateIframeEmbedUrl('http://mapgenie.io/elden-ring/maps/the-lands-between').valid).toBe(false);
+    expect(validateIframeEmbedUrl('https://localhost:3000/map').valid).toBe(false);
+    expect(validateIframeEmbedUrl('https://127.0.0.1/internal').valid).toBe(false);
+    expect(validateIframeEmbedUrl('https://192.168.1.50/admin').valid).toBe(false);
+    expect(validateIframeEmbedUrl('javascript:alert(1)').valid).toBe(false);
+  });
+
+  it('stores and merges scoped exploration routes per (gameId, mapId) without affecting Arma', () => {
+    grantStorage();
+    StorageService.saveMarkers([
+      {
+        id: 'arma-route-safe',
+        name: 'Everon Battery',
+        x: 3100,
+        z: 4200,
+        color: '#38bdf8',
+        category: 'friendly',
+        createdAt: 1700000000000,
+      },
+    ]);
+
+    const r1 = addVisitorRoute({
+      gameId: 'gta6',
+      mapId: 'leonida',
+      title: 'Leonida Treasure Loop',
+      description: 'Fast 4-spot loop',
+      markerIds: ['m1', 'm2', 'm3', 'm4', 'm2'],
+      authorName: 'ScoutOne',
+    });
+    expect(r1.markerIds).toEqual(['m1', 'm2', 'm3', 'm4']);
+    expect(loadVisitorRoutes('gta6', 'leonida')).toHaveLength(1);
+    expect(loadVisitorRoutes('rdr2', 'world')).toHaveLength(0);
+
+    const merged = mergeExplorationRoutes(
+      [{ ...r1, id: 'rt_static', title: 'Static Loop', sourceScope: 'static' }],
+      [{ ...r1, id: 'rt_cloud', title: 'Cloud Loop', sourceScope: 'cloud' }],
+      loadVisitorRoutes('gta6', 'leonida'),
+    );
+    expect(merged).toHaveLength(3);
+    expect(StorageService.loadMarkers()).toHaveLength(1);
+  });
+
+  it('computes Explorer Points leaderboard (+10 verified, +2 active, +1 per tip)', () => {
+    const board = computeExplorerLeaderboard([
+      {
+        id: 'm1',
+        gameId: 'gta6',
+        mapId: 'leonida',
+        title: 'Spot 1',
+        description: '',
+        category: 'treasure',
+        x: 100,
+        z: 100,
+        authorUid: 'u_alpha',
+        authorName: 'Alpha',
+        confirmCount: 5,
+        rejectCount: 0,
+        tipsCount: 2,
+        createdAtMs: 100,
+        updatedAtMs: 100,
+      },
+      {
+        id: 'm2',
+        gameId: 'gta6',
+        mapId: 'leonida',
+        title: 'Spot 2',
+        description: '',
+        category: 'secret',
+        x: 200,
+        z: 200,
+        authorUid: 'u_beta',
+        authorName: 'Beta',
+        confirmCount: 2,
+        rejectCount: 0,
+        tipsCount: 1,
+        createdAtMs: 100,
+        updatedAtMs: 100,
+      },
+    ]);
+
+    expect(board[0].authorName).toBe('Alpha');
+    expect(board[0].points).toBe(12); // 10 verified + 2 tips
+    expect(board[0].verifiedCount).toBe(1);
+    expect(board[1].authorName).toBe('Beta');
+    expect(board[1].points).toBe(3); // 2 active + 1 tip
+  });
+
+  it('supports multi-slot Ads CRUD persistence across placements', () => {
+    const saved = saveLocalAdSlots([
+      {
+        id: 'slot_landing',
+        enabled: true,
+        mode: 'banner',
+        placement: 'landing',
+        title: 'Landing Sponsor',
+        imageUrl: 'https://cdn.example.com/b1.jpg',
+        linkUrl: 'https://example.com/1',
+        adClient: '',
+        adSlot: '',
+      },
+      {
+        id: 'slot_hub',
+        enabled: true,
+        mode: 'adsense',
+        placement: 'game_hub',
+        title: 'Hub Ad',
+        imageUrl: '',
+        linkUrl: '',
+        adClient: 'ca-pub-1234567890123456',
+        adSlot: '4455667788',
+      },
+    ]);
+
+    expect(saved).toHaveLength(2);
+    const loaded = loadLocalAdSlots();
+    expect(loaded).toHaveLength(2);
+    expect(loaded[0].placement).toBe('landing');
+    expect(loaded[1].placement).toBe('game_hub');
+
+    const roundTrip = adsConfigToSlotList({
+      enabled: true,
+      mode: 'banner',
+      placement: 'bottom_strip',
+      title: 'Legacy',
+      imageUrl: 'https://cdn.example.com/legacy.jpg',
+      linkUrl: '',
+      adClient: '',
+      adSlot: '',
+    });
+    expect(roundTrip).toHaveLength(1);
+    expect(roundTrip[0].placement).toBe('bottom_strip');
+  });
+
+  it('verifies built-in registry order and 6-region GTA 6 Leonida seed data', () => {
+    expect(GAMES_REGISTRY[0].id).toBe('arma_reforger');
+    expect(GAMES_REGISTRY.map((g) => g.id)).toEqual(['arma_reforger', 'gta6', 'rdr2', 'elden_ring']);
+
+    const leonidaJsonPath = path.resolve(process.cwd(), 'public/data/maps/gta6_leonida.json');
+    const raw = JSON.parse(fs.readFileSync(leonidaJsonPath, 'utf-8'));
+    expect(raw.markers.length).toBeGreaterThanOrEqual(6);
+    expect(raw.routes.length).toBeGreaterThanOrEqual(1);
+    const combinedText = raw.markers.map((m: { title: string; description: string }) => `${m.title} ${m.description}`).join(' ');
+    for (const region of ['Vice City', 'Leonida Keys', 'Grassrivers', 'Port Gellhorn', 'Ambrosia', 'Kalaga']) {
+      expect(combinedText).toContain(region);
+    }
   });
 });

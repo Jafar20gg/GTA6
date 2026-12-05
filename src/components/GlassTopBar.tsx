@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useRef, useEffect } from 'react';
-import { LayoutGrid, ChevronDown, Search, X, MapPin } from 'lucide-react';
+import { LayoutGrid, ChevronDown, Search, X, MapPin, Home } from 'lucide-react';
 import { PlatformSearchResult } from '../types/multigame';
 import { CATEGORY_META_BY_ID } from '../data/games';
 
@@ -9,6 +9,7 @@ interface GlassTopBarProps {
   accentColor?: string;
   lang: 'en' | 'ar';
   onOpenGameHub: () => void;
+  onOpenLanding?: () => void;
   searchItems: PlatformSearchResult[];
   onSelectSearchResult: (item: PlatformSearchResult) => void;
 }
@@ -19,6 +20,7 @@ export const GlassTopBar: React.FC<GlassTopBarProps> = ({
   accentColor = '#38bdf8',
   lang,
   onOpenGameHub,
+  onOpenLanding,
   searchItems,
   onSelectSearchResult,
 }) => {
@@ -65,18 +67,31 @@ export const GlassTopBar: React.FC<GlassTopBarProps> = ({
     >
       <div className="pointer-events-auto max-w-5xl mx-auto">
         <div className="h-12 px-2 sm:px-3 rounded-2xl bg-slate-950/70 backdrop-blur-xl border border-white/10 shadow-2xl flex items-center justify-between gap-2 sm:gap-4">
-          {/* 1. Menu / Game Selector Trigger */}
-          <button
-            type="button"
-            onClick={onOpenGameHub}
-            aria-label={isAr ? 'قائمة الألعاب والخرائط' : 'Open Game Hub'}
-            className="min-h-[38px] min-w-[38px] px-2.5 sm:px-3 rounded-xl bg-white/5 hover:bg-white/12 border border-white/10 text-white text-xs font-bold flex items-center gap-2 shrink-0 whitespace-nowrap transition-colors cursor-pointer"
-          >
-            <LayoutGrid className="w-4 h-4 shrink-0" style={{ color: accentColor }} />
-            <span className="hidden xs:inline sm:inline">
-              {isAr ? 'الألعاب' : 'Games'}
-            </span>
-          </button>
+          {/* 1. Home + Game Hub Triggers */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onOpenLanding && (
+              <button
+                type="button"
+                onClick={onOpenLanding}
+                aria-label={isAr ? 'الواجهة الرئيسية' : 'Landing Overview'}
+                title={isAr ? 'الواجهة الرئيسية' : 'Landing Overview'}
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-white/5 hover:bg-white/12 border border-white/10 text-slate-300 hover:text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+              >
+                <Home className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenGameHub}
+              aria-label={isAr ? 'قائمة الألعاب والخرائط' : 'Open Game Hub'}
+              className="min-h-[38px] min-w-[38px] px-2.5 sm:px-3 rounded-xl bg-white/5 hover:bg-white/12 border border-white/10 text-white text-xs font-bold flex items-center gap-2 shrink-0 whitespace-nowrap transition-colors cursor-pointer"
+            >
+              <LayoutGrid className="w-4 h-4 shrink-0" style={{ color: accentColor }} />
+              <span className="hidden xs:inline sm:inline">
+                {isAr ? 'الألعاب' : 'Games'}
+              </span>
+            </button>
+          </div>
 
           {/* 2. Current Game & Active Map Title */}
           <button

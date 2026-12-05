@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   X,
@@ -11,12 +11,29 @@ import {
   Plus,
   Layers,
   Image as ImageIcon,
+  ExternalLink,
 } from 'lucide-react';
 import { TERRAINS } from '../data/maps';
 import { TerrainId } from '../types';
-import { AdsConfig, GameDefinition, GameId } from '../types/multigame';
+import { AdsConfig, AdSlotItem, GameDefinition, GameId } from '../types/multigame';
 import { isOwnerAdminEmail } from '../config/backendConfig';
+import { getMarkerVerificationStatus } from '../services/gameIsolation';
+import {
+  fetchStaticMapFile,
+  loadVisitorMarkers,
+  loadVisitorRoutes,
+  loadVisitorVotes,
+  mergeExplorationRoutes,
+  mergeMapMarkers,
+} from '../services/staticDataService';
 import { AdBannerBar } from './AdBannerBar';
+
+interface GamePreviewSummary {
+  markersTotal: number;
+  verifiedCount: number;
+  secretsTreasuresCount: number;
+  routesCount: number;
+}
 
 interface GameHubModalProps {
   isOpen: boolean;
@@ -32,6 +49,7 @@ interface GameHubModalProps {
     preselectedGameId?: string,
   ) => void;
   adsConfig?: AdsConfig;
+  adSlots?: AdSlotItem[];
   lang: 'en' | 'ar';
   onToggleLang: () => void;
   user: User | null;
@@ -51,6 +69,7 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
   onSelectExploreMap,
   onOpenAdminPanel,
   adsConfig,
+  adSlots,
   lang,
   onToggleLang,
   user,
@@ -58,6 +77,67 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
   onSignIn,
   onSignOut,
 }) => {
+  const [previewsByGame, setPreviewsByGame] = useState<Record<string, GamePreviewSummary>>({});
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+
+    const loadSummaries = async () => {
+      const next: Record<string, GamePreviewSummary> = {};
+      await Promise.all(
+        games
+          .filter((g) => g.mode === 'community_explore')
+          .map(async (g) => {
+            let markersTotal = 0;
+            let verifiedCount = 0;
+            let secretsTreasuresCount = 0;
+            let routesCount = 0;
+
+            await Promise.all(
+              (g.maps || []).map(async (m) => {
+                const file = await fetchStaticMapFile(m.gameId, m.mapId, m.dataFile);
+                const merged = mergeMapMarkers(
+                  file?.markers || [],
+                  [],
+                  loadVisitorMarkers(m.gameId, m.mapId),
+                  loadVisitorVotes(m.gameId, m.mapId),
+                );
+                markersTotal += merged.length;
+                verifiedCount += merged.filter(
+                  (mk) => getMarkerVerificationStatus(mk.confirmCount, mk.rejectCount) === 'verified',
+                ).length;
+                secretsTreasuresCount += merged.filter(
+                  (mk) => mk.category === 'secret' || mk.category === 'treasure',
+                ).length;
+                const mergedRoutes = mergeExplorationRoutes(
+                  file?.routes || [],
+                  [],
+                  loadVisitorRoutes(m.gameId, m.mapId),
+                );
+                routesCount += mergedRoutes.length;
+              }),
+            );
+
+            next[g.id] = {
+              markersTotal,
+              verifiedCount,
+              secretsTreasuresCount,
+              routesCount,
+            };
+          }),
+      );
+      if (!cancelled) {
+        setPreviewsByGame(next);
+      }
+    };
+
+    void loadSummaries();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, games]);
+
   if (!isOpen) return null;
   const isAr = lang === 'ar';
   const isOwner = Boolean(user && isOwnerAdminEmail(user.email));
@@ -133,8 +213,8 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
 
         {/* Game Cards Grid */}
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
-          {adsConfig && (
-            <AdBannerBar config={adsConfig} variant="game_hub" lang={lang} />
+          {(adSlots || adsConfig) && (
+            <AdBannerBar ads={adSlots} config={adsConfig} variant="game_hub" lang={lang} />
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -142,6 +222,7 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
               const isSelectedGame = game.id === activeGameId;
               const accent = game.accentColor || (game.mode === 'tactical_fcs' ? '#38bdf8' : '#fbbf24');
               const isArma = game.mode === 'tactical_fcs';
+              const summary = previewsByGame[game.id];
 
               return (
                 <div
@@ -169,11 +250,15 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
                           <h3 className="text-sm sm:text-base font-bold text-white truncate">
                             {isAr ? game.nameAr : game.name}
                           </h3>
-                          <p className="text-[11px] text-slate-400">
+                          <p className="text-[11px] text-slate-400 tabular-nums truncate">
                             {isArma
                               ? isAr
                                 ? 'حاسبة هاون تكتيكية · 3 خرائط'
                                 : 'Tactical Artillery FCS · 3 Terrains'
+                              : summary
+                              ? isAr
+                                ? `${summary.markersTotal} علامة · ${summary.verifiedCount} مؤكدة · ${summary.secretsTreasuresCount} سر وكنز · ${summary.routesCount} مسار`
+                                : `${summary.markersTotal} markers · ${summary.verifiedCount} verified · ${summary.secretsTreasuresCount} secrets & treasures · ${summary.routesCount} routes`
                               : `${game.maps?.length || 0} ${isAr ? 'خريطة استكشافية' : 'Explore Maps'}`}
                           </p>
                         </div>
@@ -254,6 +339,8 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
                             >
                               {m.sourceType === 'xyz_tiles' ? (
                                 <Layers className="w-3.5 h-3.5 shrink-0" />
+                              ) : m.sourceType === 'iframe_embed' ? (
+                                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                               ) : (
                                 <ImageIcon className="w-3.5 h-3.5 shrink-0" />
                               )}
