@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ExternalLink, X } from 'lucide-react';
-import { AdBannerPlacement, AdsConfig, AdSlotItem } from '../types/multigame';
+import { AdBannerPlacement, AdsConfig, AdSlotItem, PlatformLocale } from '../types/multigame';
+import { getPlatformText, isRtlLocale } from '../i18n/platformI18n';
 import { validateMarkerImageUrl } from '../services/mapImageService';
 import { adsConfigToSlotList, resolveRelativeAssetUrl } from '../services/staticDataService';
 
@@ -14,7 +15,7 @@ interface AdBannerBarProps {
   ads?: AdSlotItem[];
   config?: AdsConfig;
   variant: AdBannerPlacement;
-  lang: 'en' | 'ar';
+  lang: PlatformLocale;
   dismissed?: boolean;
   dismissedIds?: string[];
   onDismiss?: (adId?: string) => void;
@@ -33,10 +34,11 @@ function isSafeTargetHref(raw: string): string | null {
 const SingleAdRow: React.FC<{
   slot: AdSlotItem;
   variant: AdBannerPlacement;
-  lang: 'en' | 'ar';
+  lang: PlatformLocale;
   onDismiss?: (adId: string) => void;
 }> = ({ slot, variant, lang, onDismiss }) => {
-  const isAr = lang === 'ar';
+  const isRtl = isRtlLocale(lang);
+  const t = getPlatformText(lang);
   const [imgFailed, setImgFailed] = useState(false);
 
   const isAdSense =
@@ -86,7 +88,7 @@ const SingleAdRow: React.FC<{
 
   return (
     <div
-      dir={isAr ? 'rtl' : 'ltr'}
+      dir={isRtl ? 'rtl' : 'ltr'}
       className={
         isBoxed
           ? 'rounded-2xl bg-slate-900/80 border border-white/10 p-3 flex items-center justify-between gap-3'
@@ -96,7 +98,7 @@ const SingleAdRow: React.FC<{
     >
       <div className="flex items-center gap-2.5 min-w-0 flex-1">
         <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 shrink-0">
-          {isAr ? 'إعلان' : 'Ad'}
+          {t.adLabel}
         </span>
 
         {isAdSense ? (
@@ -115,7 +117,7 @@ const SingleAdRow: React.FC<{
             {validImageSrc && !imgFailed && (
               <img
                 src={validImageSrc}
-                alt={slot.title || (isAr ? 'بانر إعلاني' : 'Sponsored banner')}
+                alt={slot.title || t.adSponsoredDefault}
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
                 className="h-9 sm:h-11 max-w-[180px] sm:max-w-[260px] object-cover rounded-lg border border-white/10 shrink-0"
@@ -130,13 +132,13 @@ const SingleAdRow: React.FC<{
                   className="text-xs font-semibold text-slate-100 hover:text-amber-300 inline-flex items-center gap-1.5 truncate max-w-full"
                 >
                   <span className="truncate">
-                    {slot.title || (isAr ? 'عرض المحتوى الموصى به' : 'Sponsored Content')}
+                    {slot.title || t.adSponsoredDefault}
                   </span>
                   <ExternalLink className="w-3.5 h-3.5 shrink-0 text-amber-400" />
                 </a>
               ) : (
                 <span className="text-xs font-semibold text-slate-200 truncate block">
-                  {slot.title || (isAr ? 'مساحة إعلانية' : 'Sponsored Space')}
+                  {slot.title || t.adSponsoredDefault}
                 </span>
               )}
             </div>
@@ -148,7 +150,7 @@ const SingleAdRow: React.FC<{
         <button
           type="button"
           onClick={() => onDismiss(slot.id)}
-          aria-label={isAr ? 'إخفاء الإعلان' : 'Dismiss ad'}
+          aria-label={t.adDismissAria}
           className="min-w-[34px] min-h-[34px] rounded-lg bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />

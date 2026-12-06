@@ -9,9 +9,14 @@ import {
   ExplorerLeaderboardEntry,
   ExploreMapConfig,
   GameDefinition,
+  GameNewsItem,
+  GitHubSyncSettings,
+  LocalizedTextMap,
   MarkerTipRecord,
+  NewsCategory,
   StaticGamesCatalogFile,
   StaticMapFile,
+  StaticNewsFile,
   VoteChoice,
 } from '../types/multigame';
 import {
@@ -169,6 +174,57 @@ export async function fetchStaticMapFile(
   } catch {
     return null;
   }
+}
+
+export async function fetchMultiSourceMapFeeds(
+  gameId: string,
+  mapId: string,
+  dataFile?: string,
+  dataFiles?: string[],
+): Promise<{ markers: CommunityMarkerRecord[]; routes: ExplorationRoute[]; loadedFeedsCount: number }> {
+  const primaryPath = getStaticMapJsonPath(gameId, mapId, dataFile);
+  const feedPaths = Array.from(
+    new Set(
+      [primaryPath, ...(Array.isArray(dataFiles) ? dataFiles : [])]
+        .map((p) => (typeof p === 'string' ? p.trim() : ''))
+        .filter((p) => p.length > 0 && !p.includes('..')),
+    ),
+  ).slice(0, 8);
+
+  const results = await Promise.allSettled(
+    feedPaths.map((feedPath) => fetchStaticMapFile(gameId, mapId, feedPath)),
+  );
+
+  const markerById = new Map<string, CommunityMarkerRecord>();
+  const markerCoordKeySet = new Set<string>();
+  const routeById = new Map<string, ExplorationRoute>();
+  let loadedFeedsCount = 0;
+
+  results.forEach((res) => {
+    if (res.status !== 'fulfilled' || !res.value) return;
+    loadedFeedsCount += 1;
+
+    res.value.markers.forEach((m) => {
+      if (!m || typeof m.id !== 'string' || typeof m.title !== 'string') return;
+      if (markerById.has(m.id)) return;
+      const coordKey = `${m.title.trim().toLowerCase()}|${Math.round(Number(m.x) || 0)}|${Math.round(Number(m.z) || 0)}`;
+      if (markerCoordKeySet.has(coordKey)) return;
+
+      markerById.set(m.id, { ...m, gameId, mapId, sourceScope: 'static' });
+      markerCoordKeySet.add(coordKey);
+    });
+
+    (res.value.routes || []).forEach((r) => {
+      if (!r || typeof r.id !== 'string' || routeById.has(r.id)) return;
+      routeById.set(r.id, { ...r, gameId, mapId, sourceScope: 'static' });
+    });
+  });
+
+  return {
+    markers: Array.from(markerById.values()),
+    routes: Array.from(routeById.values()),
+    loadedFeedsCount,
+  };
 }
 
 // --- Session Visit Counter ---
@@ -1074,3 +1130,243 @@ export function deleteLocalCustomMap(mapId: string): ExploreMapConfig[] {
   }
   return next;
 }
+
+// --- Game News & Events Feed (Static JSON + Local + Cloud merge) ---
+
+const LOCAL_NEWS_ITEMS_KEY = 'multigame_news_items_v1';
+const OWNER_GEMINI_KEY_STORAGE = 'owner_secret_gemini_key_v1';
+const OWNER_GITHUB_CONFIG_STORAGE = 'owner_secret_github_sync_v1';
+const OWNER_GITHUB_PAT_STORAGE = 'owner_secret_github_pat_v1';
+
+const VALID_NEWS_CATEGORIES: readonly NewsCategory[] = [
+  'update',
+  'event',
+  'promo',
+  'secret',
+  'guide',
+];
+
+function normalizeLocalizedMap(raw: unknown, fallbackStr = ''): LocalizedTextMap {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const en = typeof obj.en === 'string' && obj.en.trim() ? obj.en.trim().slice(0, 500) : fallbackStr;
+  const ar = typeof obj.ar === 'string' && obj.ar.trim() ? obj.ar.trim().slice(0, 500) : en;
+  const out: LocalizedTextMap = { en, ar };
+  if (typeof obj.fr === 'string' && obj.fr.trim()) out.fr = obj.fr.trim().slice(0, 500);
+  if (typeof obj.es === 'string' && obj.es.trim()) out.es = obj.es.trim().slice(0, 500);
+  if (typeof obj.tr === 'string' && obj.tr.trim()) out.tr = obj.tr.trim().slice(0, 500);
+  return out;
+}
+
+export function normalizeNewsItem(raw: Partial<GameNewsItem>, idx = 0): GameNewsItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const title = normalizeLocalizedMap(raw.title);
+  const summary = normalizeLocalizedMap(raw.summary);
+  if (!title.en && !title.ar) return null;
+
+  const category: NewsCategory = VALID_NEWS_CATEGORIES.includes(raw.category as NewsCategory)
+    ? (raw.category as NewsCategory)
+    : 'update';
+
+  const safeImageUrl =
+    typeof raw.imageUrl === 'string' && /^(https?:\/\/|\.\/)/i.test(raw.imageUrl.trim()) && !raw.imageUrl.includes('..')
+      ? raw.imageUrl.trim().slice(0, 1000)
+      : '';
+  const safeLinkUrl =
+    typeof raw.linkUrl === 'string' && /^https?:\/\//i.test(raw.linkUrl.trim())
+      ? raw.linkUrl.trim().slice(0, 1000)
+      : '';
+
+  return {
+    id:
+      typeof raw.id === 'string' && raw.id.trim()
+        ? raw.id.trim().slice(0, 60)
+        : `news_${Date.now().toString(36)}_${idx}`,
+    gameId: typeof raw.gameId === 'string' && raw.gameId.trim() ? raw.gameId.trim().slice(0, 40) : 'gta6',
+    category,
+    title,
+    summary,
+    ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+    ...(safeLinkUrl ? { linkUrl: safeLinkUrl } : {}),
+    publishedAt:
+      typeof raw.publishedAt === 'string' && raw.publishedAt.trim()
+        ? raw.publishedAt.trim().slice(0, 40)
+        : new Date().toISOString().slice(0, 10),
+    ...(raw.pinned ? { pinned: true } : {}),
+    ...(raw.aiGenerated ? { aiGenerated: true } : {}),
+    ...(raw.sourceScope ? { sourceScope: raw.sourceScope } : {}),
+  };
+}
+
+export async function fetchStaticNewsFeed(): Promise<GameNewsItem[]> {
+  if (typeof fetch !== 'function') return [];
+  try {
+    const res = await fetch(resolveRelativeAssetUrl('./data/news.json'), { cache: 'no-cache' });
+    if (!res.ok) return [];
+    const json = (await res.json()) as Partial<StaticNewsFile>;
+    if (!json || !Array.isArray(json.items)) return [];
+    return json.items
+      .map((item, idx) => normalizeNewsItem({ ...item, sourceScope: 'static' }, idx))
+      .filter((x): x is GameNewsItem => Boolean(x));
+  } catch {
+    return [];
+  }
+}
+
+export function loadLocalNewsItems(): GameNewsItem[] {
+  try {
+    const storage = getStorage();
+    if (!storage) return [];
+    const raw = storage.getItem(LOCAL_NEWS_ITEMS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item, idx) => normalizeNewsItem({ ...item, sourceScope: 'local' }, idx))
+      .filter((x): x is GameNewsItem => Boolean(x));
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalNewsItems(items: GameNewsItem[]): GameNewsItem[] {
+  const normalized = items
+    .slice(0, 40)
+    .map((item, idx) => normalizeNewsItem(item, idx))
+    .filter((x): x is GameNewsItem => Boolean(x));
+  try {
+    const storage = getStorage();
+    if (storage) {
+      storage.setItem(LOCAL_NEWS_ITEMS_KEY, JSON.stringify(normalized));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return normalized;
+}
+
+export function mergeNewsItems(
+  staticItems: GameNewsItem[],
+  cloudItems: GameNewsItem[],
+  localItems: GameNewsItem[],
+): GameNewsItem[] {
+  const byId = new Map<string, GameNewsItem>();
+  staticItems.forEach((n) => byId.set(n.id, { ...n, sourceScope: 'static' }));
+  cloudItems.forEach((n) => byId.set(n.id, { ...n, sourceScope: 'cloud' }));
+  localItems.forEach((n) => byId.set(n.id, { ...n, sourceScope: 'local' }));
+
+  return Array.from(byId.values()).sort((a, b) => {
+    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+    return String(b.publishedAt || '').localeCompare(String(a.publishedAt || ''));
+  });
+}
+
+export function buildStaticNewsJson(items: GameNewsItem[]): string {
+  const payload: StaticNewsFile = {
+    schemaVersion: 1,
+    updatedAt: new Date().toISOString(),
+    items: items.slice(0, 40).map((item) => ({
+      id: item.id,
+      gameId: item.gameId,
+      category: item.category,
+      title: item.title,
+      summary: item.summary,
+      ...(item.imageUrl ? { imageUrl: item.imageUrl } : {}),
+      ...(item.linkUrl ? { linkUrl: item.linkUrl } : {}),
+      publishedAt: item.publishedAt,
+      ...(item.pinned ? { pinned: true } : {}),
+      ...(item.aiGenerated ? { aiGenerated: true } : {}),
+    })),
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+// --- Owner-Only Local Browser Secret Vault (Never included in public exports or resets) ---
+
+export function loadOwnerGeminiKey(): string {
+  try {
+    return getStorage()?.getItem(OWNER_GEMINI_KEY_STORAGE)?.trim() || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveOwnerGeminiKey(apiKey: string): void {
+  try {
+    const storage = getStorage();
+    if (!storage) return;
+    const trimmed = apiKey.trim();
+    if (!trimmed) {
+      storage.removeItem(OWNER_GEMINI_KEY_STORAGE);
+    } else {
+      storage.setItem(OWNER_GEMINI_KEY_STORAGE, trimmed);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export const DEFAULT_GITHUB_SYNC_SETTINGS: GitHubSyncSettings = {
+  owner: 'Jafar20gg',
+  repo: 'GTA6',
+  branch: 'main',
+  autoSyncOnSave: true,
+};
+
+export function loadOwnerGitHubConfig(): GitHubSyncSettings {
+  try {
+    const raw = getStorage()?.getItem(OWNER_GITHUB_CONFIG_STORAGE);
+    if (!raw) return { ...DEFAULT_GITHUB_SYNC_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<GitHubSyncSettings>;
+    return {
+      owner: typeof parsed.owner === 'string' && parsed.owner.trim() ? parsed.owner.trim() : DEFAULT_GITHUB_SYNC_SETTINGS.owner,
+      repo: typeof parsed.repo === 'string' && parsed.repo.trim() ? parsed.repo.trim() : DEFAULT_GITHUB_SYNC_SETTINGS.repo,
+      branch: typeof parsed.branch === 'string' && parsed.branch.trim() ? parsed.branch.trim() : DEFAULT_GITHUB_SYNC_SETTINGS.branch,
+      autoSyncOnSave: parsed.autoSyncOnSave !== false,
+    };
+  } catch {
+    return { ...DEFAULT_GITHUB_SYNC_SETTINGS };
+  }
+}
+
+export function saveOwnerGitHubConfig(cfg: GitHubSyncSettings): void {
+  try {
+    getStorage()?.setItem(OWNER_GITHUB_CONFIG_STORAGE, JSON.stringify(cfg));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadOwnerGitHubToken(): string {
+  try {
+    return getStorage()?.getItem(OWNER_GITHUB_PAT_STORAGE)?.trim() || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveOwnerGitHubToken(token: string): void {
+  try {
+    const storage = getStorage();
+    if (!storage) return;
+    const trimmed = token.trim();
+    if (!trimmed) {
+      storage.removeItem(OWNER_GITHUB_PAT_STORAGE);
+    } else {
+      storage.setItem(OWNER_GITHUB_PAT_STORAGE, trimmed);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function clearOwnerSecrets(): void {
+  try {
+    const storage = getStorage();
+    if (!storage) return;
+    storage.removeItem(OWNER_GEMINI_KEY_STORAGE);
+    storage.removeItem(OWNER_GITHUB_PAT_STORAGE);
+  } catch {
+    // ignore
+  }
+}
+

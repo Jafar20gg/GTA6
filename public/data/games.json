@@ -16,6 +16,7 @@
       "description": "Tactical ballistic fire control, grid coordinates & artillery planner for Everon, Arland, and Kolguyev.",
       "descriptionAr": "منظومة حسابات الهاون التكتيكية وإحداثيات الشبكة لخرائط Everon و Arland و Kolguyev.",
       "accentColor": "#38bdf8",
+      "themePreset": "arma_tactical",
       "sortOrder": 0,
       "isBuiltIn": true,
       "mode": "tactical_fcs",
@@ -30,6 +31,7 @@
       "description": "Open-world exploration map for all 6 Leonida regions with secrets, treasures, rare vehicles, and community routes.",
       "descriptionAr": "خريطة استكشاف ولاية ليونيدا بمناطقها الست للأسرار والكنوز والسيارات النادرة ومسارات الاستكشاف.",
       "accentColor": "#fbbf24",
+      "themePreset": "gta_vice",
       "sortOrder": 1,
       "isBuiltIn": true,
       "mode": "community_explore",
@@ -41,9 +43,17 @@
           "name": "Leonida",
           "nameAr": "ليونيدا",
           "dataFile": "./data/maps/gta6_leonida.json",
+          "dataFiles": ["./data/maps/gta6_leonida.json"],
           "sourceType": "image_url",
           "imageUrl": "./assets/leonida_map_web.jpg",
           "sourceUrl": "./assets/leonida_map_web.jpg",
+          "backupSources": [
+            {
+              "sourceType": "image_url",
+              "sourceUrl": "./assets/previews/hero_maps.jpg",
+              "label": "Atlas Regional Fallback"
+            }
+          ],
           "coordWidth": 5775,
           "coordHeight": 7900,
           "minZoom": -4,
@@ -63,6 +73,7 @@
       "description": "Interactive frontier map for treasures, legendary animals, Easter eggs & stranger encounters.",
       "descriptionAr": "خريطة الغرب المتوحش التفاعلية للكنوز والحيوانات الأسطورية والأسرار ونقاط المجتمع.",
       "accentColor": "#ef4444",
+      "themePreset": "rdr_frontier",
       "sortOrder": 2,
       "isBuiltIn": true,
       "mode": "community_explore",
@@ -74,9 +85,17 @@
           "name": "World Map",
           "nameAr": "الخريطة الكاملة",
           "dataFile": "./data/maps/rdr2_world.json",
+          "dataFiles": ["./data/maps/rdr2_world.json"],
           "sourceType": "iframe_embed",
           "imageUrl": "https://mapgenie.io/red-dead-redemption-2/maps/world?embed=light",
           "sourceUrl": "https://mapgenie.io/red-dead-redemption-2/maps/world?embed=light",
+          "backupSources": [
+            {
+              "sourceType": "iframe_embed",
+              "sourceUrl": "https://rdr2map.com/",
+              "label": "RDR2Map Mirror"
+            }
+          ],
           "coordWidth": 8000,
           "coordHeight": 6000,
           "description": "Interactive RDR2 world map with embedded MapGenie layers and community exploration pins.",
@@ -93,6 +112,7 @@
       "description": "Explore bosses, illusory walls, Sites of Grace, and Shadow of the Erdtree secrets with community routes.",
       "descriptionAr": "استكشاف الزعماء والممرات السرية ونقاط النعمة وتوسعة Shadow of the Erdtree مع مسارات اللاعبين.",
       "accentColor": "#eab308",
+      "themePreset": "elden_gold",
       "sortOrder": 3,
       "isBuiltIn": true,
       "mode": "community_explore",
@@ -104,9 +124,17 @@
           "name": "The Lands Between",
           "nameAr": "الأراضي الوسطى",
           "dataFile": "./data/maps/elden_ring_lands_between.json",
+          "dataFiles": ["./data/maps/elden_ring_lands_between.json"],
           "sourceType": "iframe_embed",
           "imageUrl": "https://mapgenie.io/elden-ring/maps/the-lands-between?embed=light",
           "sourceUrl": "https://mapgenie.io/elden-ring/maps/the-lands-between?embed=light",
+          "backupSources": [
+            {
+              "sourceType": "iframe_embed",
+              "sourceUrl": "https://eldenring.wiki.fextralife.com/Interactive+Map",
+              "label": "Fextralife Mirror"
+            }
+          ],
           "coordWidth": 8000,
           "coordHeight": 8000,
           "description": "Complete interactive map for The Lands Between — bosses, dungeons, talismans & secrets.",
@@ -118,9 +146,17 @@
           "name": "Shadow Realm (DLC)",
           "nameAr": "أرض الظلال (DLC)",
           "dataFile": "./data/maps/elden_ring_shadow_realm.json",
+          "dataFiles": ["./data/maps/elden_ring_shadow_realm.json"],
           "sourceType": "iframe_embed",
           "imageUrl": "https://mapgenie.io/elden-ring/maps/the-shadow-realm?embed=light",
           "sourceUrl": "https://mapgenie.io/elden-ring/maps/the-shadow-realm?embed=light",
+          "backupSources": [
+            {
+              "sourceType": "iframe_embed",
+              "sourceUrl": "https://eldenring.wiki.fextralife.com/Shadow+of+the+Erdtree+Interactive+Map",
+              "label": "Shadow DLC Mirror"
+            }
+          ],
           "coordWidth": 8000,
           "coordHeight": 8000,
           "description": "Shadow of the Erdtree Realm of Shadow interactive map with Scadutree Fragments and boss notes.",

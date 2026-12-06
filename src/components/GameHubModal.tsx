@@ -5,7 +5,6 @@ import {
   Crosshair,
   Compass,
   Lock,
-  Globe,
   LogIn,
   LogOut,
   Plus,
@@ -15,11 +14,20 @@ import {
 } from 'lucide-react';
 import { TERRAINS } from '../data/maps';
 import { TerrainId } from '../types';
-import { AdsConfig, AdSlotItem, GameDefinition, GameId } from '../types/multigame';
-import { isOwnerAdminEmail } from '../config/backendConfig';
-import { getMarkerVerificationStatus } from '../services/gameIsolation';
 import {
-  fetchStaticMapFile,
+  AdsConfig,
+  AdSlotItem,
+  GameDefinition,
+  GameId,
+  GameNewsItem,
+  PlatformLocale,
+} from '../types/multigame';
+import { isOwnerAdminEmail } from '../config/backendConfig';
+import { getPlatformText, isRtlLocale } from '../i18n/platformI18n';
+import { getMarkerVerificationStatus } from '../services/gameIsolation';
+import { getThemeCssVariables, resolveGameTheme } from '../services/gameThemeService';
+import {
+  fetchMultiSourceMapFeeds,
   loadVisitorMarkers,
   loadVisitorRoutes,
   loadVisitorVotes,
@@ -27,6 +35,9 @@ import {
   mergeMapMarkers,
 } from '../services/staticDataService';
 import { AdBannerBar } from './AdBannerBar';
+import { LanguageSelector } from './LanguageSelector';
+import { NewsFeedSection } from './NewsFeedSection';
+import type { AdminModalTab } from './PlatformAdminModal';
 
 interface GamePreviewSummary {
   markersTotal: number;
@@ -39,19 +50,18 @@ interface GameHubModalProps {
   isOpen: boolean;
   onClose: () => void;
   games: GameDefinition[];
+  newsItems: GameNewsItem[];
   activeGameId: GameId;
   activeArmaTerrainId: TerrainId;
   activeExploreMapId: string;
   onSelectArmaTerrain: (terrainId: TerrainId) => void;
   onSelectExploreMap: (gameId: GameId, mapId: string) => void;
-  onOpenAdminPanel: (
-    initialTab?: 'analytics' | 'games' | 'maps' | 'ads' | 'backup',
-    preselectedGameId?: string,
-  ) => void;
+  onQuickJumpGame: (gameId: string) => void;
+  onOpenAdminPanel: (initialTab?: AdminModalTab, preselectedGameId?: string) => void;
   adsConfig?: AdsConfig;
   adSlots?: AdSlotItem[];
-  lang: 'en' | 'ar';
-  onToggleLang: () => void;
+  lang: PlatformLocale;
+  onSelectLang: (next: PlatformLocale) => void;
   user: User | null;
   authBusy: boolean;
   onSignIn: () => void;
@@ -62,16 +72,18 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
   isOpen,
   onClose,
   games,
+  newsItems,
   activeGameId,
   activeArmaTerrainId,
   activeExploreMapId,
   onSelectArmaTerrain,
   onSelectExploreMap,
+  onQuickJumpGame,
   onOpenAdminPanel,
   adsConfig,
   adSlots,
   lang,
-  onToggleLang,
+  onSelectLang,
   user,
   authBusy,
   onSignIn,
@@ -96,9 +108,14 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
 
             await Promise.all(
               (g.maps || []).map(async (m) => {
-                const file = await fetchStaticMapFile(m.gameId, m.mapId, m.dataFile);
+                const feed = await fetchMultiSourceMapFeeds(
+                  m.gameId,
+                  m.mapId,
+                  m.dataFile,
+                  m.dataFiles,
+                );
                 const merged = mergeMapMarkers(
-                  file?.markers || [],
+                  feed.markers,
                   [],
                   loadVisitorMarkers(m.gameId, m.mapId),
                   loadVisitorVotes(m.gameId, m.mapId),
@@ -111,7 +128,7 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
                   (mk) => mk.category === 'secret' || mk.category === 'treasure',
                 ).length;
                 const mergedRoutes = mergeExplorationRoutes(
-                  file?.routes || [],
+                  feed.routes,
                   [],
                   loadVisitorRoutes(m.gameId, m.mapId),
                 );
@@ -139,7 +156,8 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
   }, [isOpen, games]);
 
   if (!isOpen) return null;
-  const isAr = lang === 'ar';
+  const isRtl = isRtlLocale(lang);
+  const t = getPlatformText(lang);
   const isOwner = Boolean(user && isOwnerAdminEmail(user.email));
   const armaTerrains = Object.values(TERRAINS);
 
@@ -147,7 +165,7 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
     <div
       className="fixed inset-0 z-[1080] bg-slate-950/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
       onClick={onClose}
-      dir={isAr ? 'rtl' : 'ltr'}
+      dir={isRtl ? 'rtl' : 'ltr'}
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -156,27 +174,21 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
         {/* Header */}
         <div className="px-4 sm:px-6 py-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div>
-            <h2 className="text-base sm:text-lg font-bold text-white">
-              {isAr ? 'مركز الألعاب والخرائط' : 'Game & Map Hub'}
-            </h2>
-            <p className="text-xs text-slate-400">
-              {isAr
-                ? 'اختر اللعبة والخريطة الفرعية للتنقل واستكشاف المواقع'
-                : 'Select a game and map to explore or run tactical planning'}
-            </p>
+            <h2 className="text-base sm:text-lg font-bold text-white">{t.hubTitle}</h2>
+            <p className="text-xs text-slate-400">{t.hubSubtitle}</p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {user ? (
               <button
                 type="button"
                 onClick={onSignOut}
                 disabled={authBusy}
-                className="min-h-[40px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[40px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-200 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
-                <LogOut className="w-3.5 h-3.5 text-slate-400" />
+                <LogOut className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                 <span className="max-w-[110px] truncate">
-                  {user.displayName || (isAr ? 'خروج' : 'Sign Out')}
+                  {user.displayName || t.hubSignOut}
                 </span>
               </button>
             ) : (
@@ -184,35 +196,28 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
                 type="button"
                 onClick={onSignIn}
                 disabled={authBusy}
-                className="min-h-[40px] px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-xs font-bold text-amber-300 flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[40px] px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-xs font-bold text-amber-300 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
-                <LogIn className="w-3.5 h-3.5" />
-                <span>{isAr ? 'دخول Google' : 'Sign In'}</span>
+                <LogIn className="w-3.5 h-3.5 shrink-0" />
+                <span>{t.hubSignIn}</span>
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={onToggleLang}
-              className="min-h-[40px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-mono font-bold text-slate-200 flex items-center gap-1.5 cursor-pointer"
-            >
-              <Globe className="w-3.5 h-3.5 text-sky-400" />
-              <span>{isAr ? 'EN' : 'AR'}</span>
-            </button>
+            <LanguageSelector locale={lang} onChange={onSelectLang} compact />
 
             <button
               type="button"
               onClick={onClose}
-              aria-label={isAr ? 'إغلاق' : 'Close'}
-              className="min-w-[40px] min-h-[40px] rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+              aria-label={t.hubClose}
+              className="min-w-[40px] min-h-[40px] rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Game Cards Grid */}
-        <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
+        {/* Game Cards Grid + Latest News */}
+        <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5">
           {(adSlots || adsConfig) && (
             <AdBannerBar ads={adSlots} config={adsConfig} variant="game_hub" lang={lang} />
           )}
@@ -220,25 +225,31 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {games.map((game) => {
               const isSelectedGame = game.id === activeGameId;
-              const accent = game.accentColor || (game.mode === 'tactical_fcs' ? '#38bdf8' : '#fbbf24');
+              const gTheme = resolveGameTheme(game);
+              const gVars = getThemeCssVariables(gTheme);
+              const accent = gTheme.accent;
               const isArma = game.mode === 'tactical_fcs';
               const summary = previewsByGame[game.id];
 
               return (
                 <div
                   key={game.id}
-                  className={`rounded-2xl p-4 border transition-colors flex flex-col justify-between gap-4 ${
-                    isSelectedGame
-                      ? 'bg-slate-900/95 border-white/25'
-                      : 'bg-slate-900/55 border-white/10 hover:border-white/20'
-                  }`}
+                  data-double-frame={gTheme.isDoubleFrame ? 'true' : 'false'}
+                  data-tactical-grid={gTheme.isTacticalGrid ? 'true' : 'false'}
+                  style={{
+                    ...gVars,
+                    borderRadius: gTheme.radiusCard,
+                    borderColor: isSelectedGame ? accent : gTheme.border,
+                    backgroundColor: isSelectedGame ? gTheme.surfaceElevated : gTheme.surface,
+                  }}
+                  className="game-theme-card p-4 transition-colors flex flex-col justify-between gap-4"
                 >
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div
-                          className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border border-white/10 bg-slate-950/70"
-                          style={{ color: accent }}
+                          className="w-9 h-9 flex items-center justify-center shrink-0 border border-white/10 bg-slate-950/70"
+                          style={{ color: accent, borderRadius: gTheme.radiusControl }}
                         >
                           {isArma ? (
                             <Crosshair className="w-4 h-4" />
@@ -248,18 +259,14 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
                         </div>
                         <div className="min-w-0">
                           <h3 className="text-sm sm:text-base font-bold text-white truncate">
-                            {isAr ? game.nameAr : game.name}
+                            {isRtl ? game.nameAr : game.name}
                           </h3>
                           <p className="text-[11px] text-slate-400 tabular-nums truncate">
                             {isArma
-                              ? isAr
-                                ? 'حاسبة هاون تكتيكية · 3 خرائط'
-                                : 'Tactical Artillery FCS · 3 Terrains'
+                              ? t.hubArmaMeta
                               : summary
-                              ? isAr
-                                ? `${summary.markersTotal} علامة · ${summary.verifiedCount} مؤكدة · ${summary.secretsTreasuresCount} سر وكنز · ${summary.routesCount} مسار`
-                                : `${summary.markersTotal} markers · ${summary.verifiedCount} verified · ${summary.secretsTreasuresCount} secrets & treasures · ${summary.routesCount} routes`
-                              : `${game.maps?.length || 0} ${isAr ? 'خريطة استكشافية' : 'Explore Maps'}`}
+                              ? `${summary.markersTotal} ${t.hubMarkersUnit} · ${summary.verifiedCount} ${t.hubVerifiedUnit} · ${summary.secretsTreasuresCount} ${t.hubSecretsUnit} · ${summary.routesCount} ${t.hubRoutesUnit}`
+                              : `${game.maps?.length || 0} ${t.hubExploreMapsUnit}`}
                           </p>
                         </div>
                       </div>
@@ -269,14 +276,14 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
                           className="text-[11px] font-bold shrink-0"
                           style={{ color: accent }}
                         >
-                          {isAr ? 'نشطة الآن' : 'Active'}
+                          {t.hubActiveLabel}
                         </span>
                       )}
                     </div>
 
-                    {(isAr ? game.descriptionAr || game.description : game.description) && (
+                    {(isRtl ? game.descriptionAr || game.description : game.description) && (
                       <p className="text-xs text-slate-400 leading-relaxed pt-1">
-                        {isAr ? game.descriptionAr || game.description : game.description}
+                        {isRtl ? game.descriptionAr || game.description : game.description}
                       </p>
                     )}
                   </div>
@@ -284,7 +291,7 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
                   {/* Sub-Maps Selection */}
                   <div className="space-y-2">
                     <div className="text-[11px] font-semibold text-slate-400">
-                      {isAr ? 'اختر الخريطة الفرعية:' : 'Select Map:'}
+                      {t.hubSelectMap}
                     </div>
 
                     {isArma ? (
@@ -300,9 +307,15 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
                                 onSelectArmaTerrain(terrain.id);
                                 onClose();
                               }}
-                              className={`min-h-[44px] px-2.5 py-2 rounded-xl border text-xs font-bold transition-colors flex flex-col items-start justify-center cursor-pointer ${
+                              style={{
+                                borderRadius: gTheme.radiusControl,
+                                ...(isCurrentMap
+                                  ? { backgroundColor: accent, color: '#090d14', borderColor: accent }
+                                  : {}),
+                              }}
+                              className={`min-h-[44px] px-2.5 py-2 border text-xs font-bold transition-colors flex flex-col items-start justify-center cursor-pointer ${
                                 isCurrentMap
-                                  ? 'bg-sky-500 text-slate-950 border-sky-400'
+                                  ? ''
                                   : 'bg-slate-950/75 hover:bg-slate-800 text-slate-200 border-white/10'
                               }`}
                             >
@@ -331,9 +344,15 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
                                 onSelectExploreMap(game.id, m.mapId);
                                 onClose();
                               }}
-                              className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs font-bold transition-colors flex items-center gap-2 cursor-pointer ${
+                              style={{
+                                borderRadius: gTheme.radiusControl,
+                                ...(isCurrentMap
+                                  ? { backgroundColor: accent, color: '#090d14', borderColor: accent }
+                                  : {}),
+                              }}
+                              className={`min-h-[44px] px-3 py-2 border text-xs font-bold transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer ${
                                 isCurrentMap
-                                  ? 'bg-amber-400 text-slate-950 border-amber-300'
+                                  ? ''
                                   : 'bg-slate-950/75 hover:bg-slate-800 text-slate-200 border-white/10'
                               }`}
                             >
@@ -344,7 +363,7 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
                               ) : (
                                 <ImageIcon className="w-3.5 h-3.5 shrink-0" />
                               )}
-                              <span>{isAr ? m.nameAr : m.name}</span>
+                              <span>{isRtl ? m.nameAr : m.name}</span>
                             </button>
                           );
                         })}
@@ -355,40 +374,47 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
                               onClose();
                               onOpenAdminPanel('maps', game.id);
                             }}
-                            className="min-h-[44px] px-3 py-2 rounded-xl border border-dashed border-white/20 hover:border-white/40 text-xs font-semibold text-slate-300 hover:text-white flex items-center gap-1.5 cursor-pointer"
+                            style={{ borderRadius: gTheme.radiusControl }}
+                            className="min-h-[44px] px-3 py-2 border border-dashed border-white/20 hover:border-white/40 text-xs font-semibold text-slate-300 hover:text-white flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                           >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>{isAr ? 'خريطة جديدة' : 'Add Map'}</span>
+                            <Plus className="w-3.5 h-3.5 shrink-0" />
+                            <span>{t.hubAddMap}</span>
                           </button>
                         )}
                       </div>
                     ) : (
-                      <div className="text-xs text-slate-500">
-                        {isAr ? 'لا توجد خرائط متاحة لهذه اللعبة حالياً.' : 'No maps available yet.'}
-                      </div>
+                      <div className="text-xs text-slate-500">{t.hubNoMaps}</div>
                     )}
                   </div>
                 </div>
               );
             })}
           </div>
+
+          {/* Latest Game News & Events inside Game Hub */}
+          <NewsFeedSection
+            items={newsItems}
+            games={games}
+            locale={lang}
+            variant="hub"
+            onOpenGame={(gid) => {
+              onQuickJumpGame(gid);
+              onClose();
+            }}
+          />
         </div>
 
         {/* Footer with Discreet Owner-Only Lock Entry */}
         <div className="px-4 sm:px-6 py-3 border-t border-white/10 bg-slate-950/60 flex items-center justify-between gap-3 shrink-0">
-          <p className="text-xs text-slate-400">
-            {isAr
-              ? 'كل لعبة تحتفظ بعلاماتها وإعداداتها بشكل معزول تماماً.'
-              : 'Each game keeps its markers and settings strictly isolated.'}
-          </p>
+          <p className="text-xs text-slate-400">{t.footerIsolationNote}</p>
           <button
             type="button"
             onClick={() => {
               onClose();
               onOpenAdminPanel('analytics');
             }}
-            aria-label={isAr ? 'لوحة تحكم المالك' : 'Owner Control Panel'}
-            title={isAr ? 'لوحة تحكم المالك' : 'Owner Control Panel'}
+            aria-label={t.ownerPanelLabel}
+            title={t.ownerPanelLabel}
             className="min-w-[36px] min-h-[36px] rounded-lg text-slate-600 hover:text-slate-200 hover:bg-white/5 flex items-center justify-center transition-colors cursor-pointer"
           >
             <Lock className="w-3.5 h-3.5" />

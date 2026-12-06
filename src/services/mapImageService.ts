@@ -1,3 +1,10 @@
+import type {
+  ExploreMapConfig,
+  MapBackupSource,
+  MapBackupSourceType,
+  MapSourceType,
+} from '../types/multigame';
+
 export const MAX_CHUNK_CHARS = 350000;
 export const MAX_CHUNKS_PER_MAP = 20;
 
@@ -344,4 +351,196 @@ export async function prepareMarkerThumbnailImage(file: File): Promise<string> {
     URL.revokeObjectURL(objectUrl);
   }
 }
+
+export function sanitizeBackupSources(rawList: unknown): MapBackupSource[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: MapBackupSource[] = [];
+  const seen = new Set<string>();
+
+  for (const item of rawList.slice(0, 8)) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as Partial<MapBackupSource>;
+    const kind: MapBackupSourceType =
+      candidate.sourceType === 'xyz_tiles' || candidate.sourceType === 'iframe_embed'
+        ? candidate.sourceType
+        : 'image_url';
+    const rawUrl = typeof candidate.sourceUrl === 'string' ? candidate.sourceUrl.trim() : '';
+    if (!rawUrl) continue;
+
+    const check =
+      kind === 'iframe_embed'
+        ? validateIframeEmbedUrl(rawUrl)
+        : validateExternalMapUrl(rawUrl, kind === 'xyz_tiles');
+
+    if (!check.valid || !check.normalized) continue;
+    const dedupKey = `${kind}:${check.normalized}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+
+    out.push({
+      sourceType: kind,
+      sourceUrl: check.normalized,
+      ...(typeof candidate.label === 'string' && candidate.label.trim()
+        ? { label: candidate.label.trim().slice(0, 60) }
+        : {}),
+    });
+  }
+  return out;
+}
+
+export function probeImageSource(url: string, timeoutMs = 4500): Promise<boolean> {
+  if (!url) return Promise.resolve(false);
+  if (typeof Image === 'undefined') {
+    return Promise.resolve(validateExternalMapUrl(url, false).valid || url.startsWith('data:') || url.startsWith('blob:'));
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(false);
+      }
+    }, timeoutMs);
+
+    const img = new Image();
+    img.referrerPolicy = 'no-referrer';
+    img.onload = () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(img.naturalWidth > 0);
+      }
+    };
+    img.onerror = () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(false);
+      }
+    };
+    img.src = url;
+  });
+}
+
+export function normalizeXyzProbeUrl(templateUrl: string): string {
+  return templateUrl
+    .replace(/\{s\}/g, 'a')
+    .replace(/\{z\}/g, '0')
+    .replace(/\{x\}/g, '0')
+    .replace(/\{y\}/g, '0');
+}
+
+export function probeXyzTileSource(templateUrl: string, timeoutMs = 4500): Promise<boolean> {
+  const check = validateExternalMapUrl(templateUrl, true);
+  if (!check.valid) return Promise.resolve(false);
+  return probeImageSource(normalizeXyzProbeUrl(check.normalized), timeoutMs);
+}
+
+export async function probeIframeSource(url: string, timeoutMs = 4000): Promise<boolean> {
+  const check = validateIframeEmbedUrl(url);
+  if (!check.valid) return false;
+  if (typeof fetch !== 'function') return true;
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+  try {
+    // Opaque no-cors request succeeds if DNS/TLS/host responds; rejects on dead domain or blocked network
+    await fetch(check.normalized, {
+      method: 'HEAD',
+      mode: 'no-cors',
+      cache: 'no-cache',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export interface ResolvedFallbackSource {
+  sourceType: MapSourceType;
+  sourceUrl: string;
+  usedBackupIndex: number; // -1 = primary, 0+ = backup index
+}
+
+export async function resolveBestMapSourceWithFallback(
+  mapConfig: ExploreMapConfig,
+  resolveUrl: (raw: string) => string,
+  primaryResolvedUrl?: string,
+): Promise<ResolvedFallbackSource | null> {
+  const candidates: Array<{ sourceType: MapSourceType; rawUrl: string; resolvedUrl: string; backupIdx: number }> = [];
+
+  const primaryRaw = primaryResolvedUrl || mapConfig.sourceUrl || mapConfig.imageUrl || '';
+  const primaryType: MapSourceType = mapConfig.sourceType || 'image_url';
+  if (primaryRaw) {
+    candidates.push({
+      sourceType: primaryType,
+      rawUrl: primaryRaw,
+      resolvedUrl: primaryType === 'uploaded_image' ? primaryRaw : resolveUrl(primaryRaw),
+      backupIdx: -1,
+    });
+  }
+
+  const backups = sanitizeBackupSources(mapConfig.backupSources || []);
+  backups.forEach((b, idx) => {
+    candidates.push({
+      sourceType: b.sourceType,
+      rawUrl: b.sourceUrl,
+      resolvedUrl: resolveUrl(b.sourceUrl),
+      backupIdx: idx,
+    });
+  });
+
+  for (const cand of candidates) {
+    if (cand.sourceType === 'uploaded_image') {
+      if (cand.resolvedUrl.startsWith('blob:') || cand.resolvedUrl.startsWith('data:')) {
+        return {
+          sourceType: 'uploaded_image',
+          sourceUrl: cand.resolvedUrl,
+          usedBackupIndex: cand.backupIdx,
+        };
+      }
+      continue;
+    }
+
+    if (cand.sourceType === 'xyz_tiles') {
+      const ok = await probeXyzTileSource(cand.resolvedUrl);
+      if (ok) {
+        return {
+          sourceType: 'xyz_tiles',
+          sourceUrl: cand.resolvedUrl,
+          usedBackupIndex: cand.backupIdx,
+        };
+      }
+      continue;
+    }
+
+    if (cand.sourceType === 'iframe_embed') {
+      const ok = await probeIframeSource(cand.resolvedUrl);
+      if (ok) {
+        return {
+          sourceType: 'iframe_embed',
+          sourceUrl: cand.resolvedUrl,
+          usedBackupIndex: cand.backupIdx,
+        };
+      }
+      continue;
+    }
+
+    const ok = await probeImageSource(cand.resolvedUrl);
+    if (ok) {
+      return {
+        sourceType: 'image_url',
+        sourceUrl: cand.resolvedUrl,
+        usedBackupIndex: cand.backupIdx,
+      };
+    }
+  }
+
+  return null;
+}
+
 

@@ -6,6 +6,14 @@ import { CATEGORY_META_BY_ID, GAMES_REGISTRY } from './data/games';
 import { TERRAINS } from './data/maps';
 import { isOwnerAdminEmail, resolveActiveBackendProvider } from './config/backendConfig';
 import {
+  getCategoryLabel,
+  getPlatformText,
+  isRtlLocale,
+  loadPlatformLocale,
+  pickLocalizedText,
+  savePlatformLocale,
+} from './i18n/platformI18n';
+import {
   ACTIVE_GAME_STORAGE_KEY,
   DEFAULT_GAME_ID,
   loadActiveGameId,
@@ -13,6 +21,14 @@ import {
   saveActiveGameId,
   saveScopedJson,
 } from './services/gameIsolation';
+import {
+  DEFAULT_EXPLORE_QUICK_UI,
+  getThemeCssVariables,
+  loadExploreQuickUi,
+  resetExploreQuickUi,
+  resolveGameTheme,
+  saveExploreQuickUi,
+} from './services/gameThemeService';
 import { StorageService } from './services/storageService';
 import {
   incrementCloudVisitCount,
@@ -21,16 +37,20 @@ import {
   subscribeToCatalogOrder,
   subscribeToCustomGames,
   subscribeToCustomMaps,
+  subscribeToNewsFeed,
   subscribeToPlatformStats,
 } from './services/platformCatalogService';
 import {
   adsConfigToSlotList,
   DEFAULT_ADS_CONFIG,
   fetchStaticGamesCatalog,
+  fetchStaticNewsFeed,
   loadLocalAdSlots,
   loadLocalAdsConfig,
   loadLocalCustomGames,
   loadLocalCustomMaps,
+  loadLocalNewsItems,
+  mergeNewsItems,
   recordLocalVisitIfNewSession,
   resetPlatformMultiGameData,
   saveLocalAdSlots,
@@ -42,8 +62,11 @@ import {
   AdSlotItem,
   CommunityMarkerRecord,
   ExploreMapConfig,
+  ExploreQuickUiSettings,
   GameDefinition,
   GameId,
+  GameNewsItem,
+  PlatformLocale,
   PlatformSearchResult,
 } from './types/multigame';
 import { GlassTopBar } from './components/GlassTopBar';
@@ -71,7 +94,10 @@ export default function App() {
   );
   const [activeArmaTerrainId, setActiveArmaTerrainId] = useState<TerrainId>('everon');
   const [selectedMapByGame, setSelectedMapByGame] = useState<Record<string, string>>({});
-  const [uiLang, setUiLang] = useState<'en' | 'ar'>(() => StorageService.loadSettings().language);
+  const [uiLang, setUiLang] = useState<PlatformLocale>(() =>
+    loadPlatformLocale(StorageService.loadSettings().language),
+  );
+  const t = useMemo(() => getPlatformText(uiLang), [uiLang]);
 
   const [user, setUser] = useState<User | null>(null);
   const [authBusy, setAuthBusy] = useState<boolean>(false);
@@ -92,6 +118,9 @@ export default function App() {
   );
   const [cloudGames, setCloudGames] = useState<GameDefinition[]>([]);
   const [cloudMaps, setCloudMaps] = useState<ExploreMapConfig[]>([]);
+  const [staticNews, setStaticNews] = useState<GameNewsItem[]>([]);
+  const [cloudNews, setCloudNews] = useState<GameNewsItem[]>([]);
+  const [localNews, setLocalNews] = useState<GameNewsItem[]>(() => loadLocalNewsItems());
   const [catalogOrder, setCatalogOrder] = useState<string[]>(() => loadLocalGameOrder());
   const [adsConfig, setAdsConfig] = useState<AdsConfig>(() => loadLocalAdsConfig());
   const [adSlots, setAdSlots] = useState<AdSlotItem[]>(() => loadLocalAdSlots());
@@ -114,6 +143,7 @@ export default function App() {
     seq: number;
   } | null>(null);
   const [exploreFocusRequest, setExploreFocusRequest] = useState<ExploreFocusRequest | null>(null);
+  const [exploreUiByGame, setExploreUiByGame] = useState<Record<string, ExploreQuickUiSettings>>({});
 
   const hasManuallySwitchedRef = useRef<boolean>(false);
 
@@ -154,6 +184,10 @@ export default function App() {
       }
     });
 
+    void fetchStaticNewsFeed().then((items) => {
+      if (!cancelled) setStaticNews(items);
+    });
+
     const unsubAuth = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       if (nextUser && nextUser.emailVerified && !cloudVisitRecordedRef.current) {
@@ -168,6 +202,7 @@ export default function App() {
     let unsubOrder = () => {};
     let unsubAds = () => {};
     let unsubStats = () => {};
+    let unsubNews = () => {};
 
     if (provider === 'firebase') {
       unsubGames = subscribeToCustomGames(setCloudGames, () => {});
@@ -185,6 +220,9 @@ export default function App() {
       unsubStats = subscribeToPlatformStats((stats) => {
         if (!cancelled) setCloudVisitsCount(stats.visitsCount);
       });
+      unsubNews = subscribeToNewsFeed((items) => {
+        if (!cancelled) setCloudNews(items);
+      });
     }
 
     return () => {
@@ -195,12 +233,14 @@ export default function App() {
       unsubOrder();
       unsubAds();
       unsubStats();
+      unsubNews();
     };
   }, []);
 
   const refreshLocalCatalog = useCallback(() => {
     setLocalCustomGames(loadLocalCustomGames());
     setLocalCustomMaps(loadLocalCustomMaps());
+    setLocalNews(loadLocalNewsItems());
     setExploreRefreshNonce((n) => n + 1);
   }, []);
 
@@ -226,6 +266,7 @@ export default function App() {
     setAdminModal({ open: false, tab: 'analytics' });
     setAdsConfig(loadLocalAdsConfig());
     setAdSlots(loadLocalAdSlots());
+    setLocalNews(loadLocalNewsItems());
     setDismissedAdIds([]);
     refreshLocalCatalog();
     try {
@@ -303,8 +344,13 @@ export default function App() {
   // Keep document language and RTL/LTR direction in sync across all games
   useEffect(() => {
     document.documentElement.lang = uiLang;
-    document.documentElement.dir = uiLang === 'ar' ? 'rtl' : 'ltr';
+    document.documentElement.dir = isRtlLocale(uiLang) ? 'rtl' : 'ltr';
   }, [uiLang]);
+
+  const newsItems = useMemo(
+    () => mergeNewsItems(staticNews, cloudNews, localNews),
+    [staticNews, cloudNews, localNews],
+  );
 
   const activeGame = useMemo(
     () =>
@@ -368,8 +414,9 @@ export default function App() {
     [mergedGames, selectedMapByGame],
   );
 
-  const handleToggleLang = useCallback(() => {
-    setUiLang((prev) => (prev === 'en' ? 'ar' : 'en'));
+  const handleSelectLang = useCallback((next: PlatformLocale) => {
+    setUiLang(next);
+    savePlatformLocale(next);
   }, []);
 
   const handleSignIn = useCallback(async (): Promise<User | null> => {
@@ -381,15 +428,13 @@ export default function App() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign-in failed';
       if (!msg.includes('popup-closed-by-user')) {
-        setAuthError(
-          uiLang === 'ar' ? 'تعذر تسجيل الدخول عبر Google.' : 'Could not sign in with Google.',
-        );
+        setAuthError(t.signInError);
       }
       return null;
     } finally {
       setAuthBusy(false);
     }
-  }, [uiLang]);
+  }, [t.signInError]);
 
   const handleSignOut = useCallback(async () => {
     setAuthBusy(true);
@@ -406,8 +451,7 @@ export default function App() {
       return armaSearchItems;
     }
     return activeExploreMarkers.map((m) => {
-      const meta = CATEGORY_META_BY_ID[m.category];
-      const catLabel = meta ? (uiLang === 'ar' ? meta.labelAr : meta.labelEn) : m.category;
+      const catLabel = getCategoryLabel(m.category, uiLang);
       return {
         id: m.id,
         title: m.title,
@@ -437,35 +481,90 @@ export default function App() {
     [activeGame.mode],
   );
 
-  const activeGameName = uiLang === 'ar' ? activeGame.nameAr : activeGame.name;
+  const activeGameName = pickLocalizedText(
+    { en: activeGame.name, ar: activeGame.nameAr },
+    uiLang,
+    activeGame.name,
+  );
   const activeMapName =
     activeGame.mode === 'tactical_fcs'
       ? TERRAINS[activeArmaTerrainId]?.name || 'Everon'
       : activeExploreMap
-      ? uiLang === 'ar'
-        ? activeExploreMap.nameAr
-        : activeExploreMap.name
-      : uiLang === 'ar'
-      ? 'بدون خريطة'
-      : 'No Map';
+      ? pickLocalizedText(
+          { en: activeExploreMap.name, ar: activeExploreMap.nameAr },
+          uiLang,
+          activeExploreMap.name,
+        )
+      : t.noMapTitle;
 
   const activeAccent =
     activeGame.accentColor || (activeGame.mode === 'tactical_fcs' ? '#38bdf8' : '#fbbf24');
+  const activeTheme = useMemo(() => resolveGameTheme(activeGame), [activeGame]);
+  const activeThemeVars = useMemo(() => getThemeCssVariables(activeTheme), [activeTheme]);
+
+  const activeExploreUi = useMemo<ExploreQuickUiSettings>(() => {
+    if (activeGame.mode === 'tactical_fcs') return DEFAULT_EXPLORE_QUICK_UI;
+    return exploreUiByGame[activeGame.id] || loadExploreQuickUi(activeGame.id);
+  }, [activeGame.id, activeGame.mode, exploreUiByGame]);
+
+  const handleUpdateExploreUi = useCallback(
+    (patch: Partial<ExploreQuickUiSettings>) => {
+      if (activeGame.mode === 'tactical_fcs') return;
+      setExploreUiByGame((prev) => {
+        const current = prev[activeGame.id] || loadExploreQuickUi(activeGame.id);
+        const next = { ...current, ...patch };
+        saveExploreQuickUi(activeGame.id, next);
+        return { ...prev, [activeGame.id]: next };
+      });
+    },
+    [activeGame.id, activeGame.mode],
+  );
+
+  const handleExploreQuickShowAll = useCallback(() => {
+    handleUpdateExploreUi({
+      showTopBar: true,
+      showFilterBar: true,
+      showRoutesBar: true,
+      showZoomControls: true,
+      showBottomControls: true,
+    });
+  }, [handleUpdateExploreUi]);
+
+  const handleExploreQuickMapOnly = useCallback(() => {
+    handleUpdateExploreUi({
+      showTopBar: false,
+      showFilterBar: false,
+      showRoutesBar: false,
+      showZoomControls: false,
+      showBottomControls: false,
+    });
+  }, [handleUpdateExploreUi]);
+
+  const handleExploreQuickRestoreDefault = useCallback(() => {
+    if (activeGame.mode === 'tactical_fcs') return;
+    const restored = resetExploreQuickUi(activeGame.id);
+    setExploreUiByGame((prev) => ({ ...prev, [activeGame.id]: restored }));
+  }, [activeGame.id, activeGame.mode]);
 
   const isOwner = Boolean(user && isOwnerAdminEmail(user.email));
   const totalVisitsCount = Math.max(localVisitsCount, cloudVisitsCount);
 
+  const showTopBarForWorkspace =
+    activeGame.mode === 'tactical_fcs' || activeExploreUi.showTopBar;
+
   return (
     <div
+      style={activeThemeVars}
       className="relative flex flex-col h-dvh w-screen overflow-hidden bg-[#070b11] font-sans"
-      dir={uiLang === 'ar' ? 'rtl' : 'ltr'}
+      dir={isRtlLocale(uiLang) ? 'rtl' : 'ltr'}
     >
       <FirebaseErrorBoundary lang={uiLang} onFullReset={handleSafePlatformReset}>
         {showLanding ? (
           <LandingPage
             lang={uiLang}
-            onToggleLang={handleToggleLang}
+            onSelectLang={handleSelectLang}
             games={mergedGames}
+            newsItems={newsItems}
             lastGameName={activeGameName}
             lastMapName={activeMapName}
             lastAccentColor={activeAccent}
@@ -487,16 +586,20 @@ export default function App() {
         ) : (
           <>
             {/* Persistent Minimal Glassmorphism Top Bar */}
-            <GlassTopBar
-              gameName={activeGameName}
-              mapName={activeMapName}
-              accentColor={activeAccent}
-              lang={uiLang}
-              onOpenGameHub={() => setIsHubOpen(true)}
-              onOpenLanding={() => setShowLanding(true)}
-              searchItems={searchItems}
-              onSelectSearchResult={handleSelectSearchResult}
-            />
+            {showTopBarForWorkspace && (
+              <GlassTopBar
+                gameName={activeGameName}
+                mapName={activeMapName}
+                accentColor={activeTheme.accent}
+                themeTokens={activeTheme}
+                lang={uiLang}
+                onSelectLang={handleSelectLang}
+                onOpenGameHub={() => setIsHubOpen(true)}
+                onOpenLanding={() => setShowLanding(true)}
+                searchItems={searchItems}
+                onSelectSearchResult={handleSelectSearchResult}
+              />
+            )}
 
             {/* Optional Slim Top Ad Strip (Never covers map canvas) */}
             <AdBannerBar
@@ -516,7 +619,7 @@ export default function App() {
                   onClick={() => setAuthError(null)}
                   className="underline text-rose-300 shrink-0 cursor-pointer"
                 >
-                  {uiLang === 'ar' ? 'إغلاق' : 'Dismiss'}
+                  {t.dismissLabel}
                 </button>
               </div>
             )}
@@ -525,8 +628,11 @@ export default function App() {
             <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
               {activeGame.mode === 'tactical_fcs' ? (
                 <ArmaReforgerWorkspace
-                  langOverride={uiLang}
-                  onLanguageChange={setUiLang}
+                  langOverride={uiLang === 'ar' ? 'ar' : 'en'}
+                  onLanguageChange={(next) => handleSelectLang(next)}
+                  platformLang={uiLang}
+                  onSelectPlatformLang={handleSelectLang}
+                  themeTokens={activeTheme}
                   externalTerrainId={activeArmaTerrainId}
                   onTerrainChange={setActiveArmaTerrainId}
                   focusRequest={armaFocusRequest}
@@ -542,6 +648,14 @@ export default function App() {
                     onRequestSignIn={handleSignIn}
                     focusRequest={exploreFocusRequest}
                     onMarkersChange={setActiveExploreMarkers}
+                    activeGame={activeGame}
+                    themeTokens={activeTheme}
+                    exploreUi={activeExploreUi}
+                    onUpdateExploreUi={handleUpdateExploreUi}
+                    onQuickShowAll={handleExploreQuickShowAll}
+                    onQuickMapOnly={handleExploreQuickMapOnly}
+                    onQuickRestoreDefault={handleExploreQuickRestoreDefault}
+                    onSelectPlatformLang={handleSelectLang}
                   />
                 ) : (
                   <CommunityExploreMap
@@ -552,16 +666,26 @@ export default function App() {
                     onRequestSignIn={handleSignIn}
                     focusRequest={exploreFocusRequest}
                     onMarkersChange={setActiveExploreMarkers}
+                    activeGame={activeGame}
+                    themeTokens={activeTheme}
+                    exploreUi={activeExploreUi}
+                    onUpdateExploreUi={handleUpdateExploreUi}
+                    onQuickShowAll={handleExploreQuickShowAll}
+                    onQuickMapOnly={handleExploreQuickMapOnly}
+                    onQuickRestoreDefault={handleExploreQuickRestoreDefault}
+                    onSelectPlatformLang={handleSelectLang}
                   />
                 )
               ) : (
                 <div className="flex-1 flex items-center justify-center p-6 bg-[#070b11]">
-                  <div className="max-w-md w-full rounded-3xl bg-slate-900/70 border border-white/10 p-6 text-center space-y-4 shadow-2xl">
+                  <div
+                    data-double-frame={activeTheme.isDoubleFrame ? 'true' : 'false'}
+                    data-tactical-grid={activeTheme.isTacticalGrid ? 'true' : 'false'}
+                    className="game-theme-card max-w-md w-full p-6 text-center space-y-4 shadow-2xl"
+                  >
                     <h2 className="text-lg font-bold text-white">{activeGameName}</h2>
                     <p className="text-xs sm:text-sm text-slate-400">
-                      {uiLang === 'ar'
-                        ? 'لا توجد خريطة مضافة لهذه اللعبة بعد.'
-                        : 'This game does not have an exploration map yet.'}
+                      {t.noMapDesc}
                     </p>
                     {isOwner && (
                       <button
@@ -569,10 +693,15 @@ export default function App() {
                         onClick={() =>
                           setAdminModal({ open: true, tab: 'maps', gameId: activeGame.id })
                         }
-                        className="w-full min-h-[44px] rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                        style={{
+                          backgroundColor: activeTheme.accent,
+                          color: '#090d14',
+                          borderRadius: activeTheme.radiusControl,
+                        }}
+                        className="w-full min-h-[44px] hover:opacity-90 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
                       >
                         <Plus className="w-4 h-4" />
-                        <span>{uiLang === 'ar' ? 'إضافة خريطة الآن' : 'Add First Map'}</span>
+                        <span>{t.addFirstMap}</span>
                       </button>
                     )}
                   </div>
@@ -597,25 +726,27 @@ export default function App() {
           isOpen={isHubOpen}
           onClose={() => setIsHubOpen(false)}
           games={mergedGames}
+          newsItems={newsItems}
           activeGameId={activeGame.id}
           activeArmaTerrainId={activeArmaTerrainId}
           activeExploreMapId={activeExploreMap?.mapId || ''}
           onSelectArmaTerrain={handleSelectArmaTerrain}
           onSelectExploreMap={handleSelectExploreMap}
+          onQuickJumpGame={handleQuickJumpFromLanding}
           onOpenAdminPanel={(tab = 'analytics', gameId) =>
             setAdminModal({ open: true, tab, gameId })
           }
           adsConfig={adsConfig}
           adSlots={adSlots}
           lang={uiLang}
-          onToggleLang={handleToggleLang}
+          onSelectLang={handleSelectLang}
           user={user}
           authBusy={authBusy}
           onSignIn={() => void handleSignIn()}
           onSignOut={() => void handleSignOut()}
         />
 
-        {/* Owner-Only Control Panel + Analytics + Ad Manager + GitHub Export */}
+        {/* Owner-Only Control Panel + Analytics + Ad Manager + AI/News + GitHub Auto-Sync */}
         <PlatformAdminModal
           isOpen={adminModal.open}
           onClose={handleCloseAdminModal}
@@ -634,6 +765,8 @@ export default function App() {
           activeMapMarkers={
             activeGame.mode === 'tactical_fcs' ? [] : activeExploreMarkers
           }
+          newsItems={newsItems}
+          onNewsItemsChange={(nextLocal) => setLocalNews(nextLocal)}
           adsConfig={adsConfig}
           adSlots={adSlots}
           visitsCount={totalVisitsCount}

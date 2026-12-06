@@ -28,17 +28,35 @@ import {
   Award,
   ChevronLeft,
   ChevronRight,
+  Ruler,
+  Minus,
 } from 'lucide-react';
 import {
   CommunityMarkerCategory,
   CommunityMarkerRecord,
   ExplorationRoute,
   ExploreMapConfig,
+  ExploreQuickUiSettings,
+  GameDefinition,
+  GameThemeTokens,
   MarkerTipRecord,
   MarkerVerificationStatus,
+  PlatformLocale,
   VoteChoice,
 } from '../types/multigame';
+import {
+  DEFAULT_EXPLORE_QUICK_UI,
+  getThemeCssVariables,
+  resolveGameTheme,
+} from '../services/gameThemeService';
+import { ThreeDotMenu } from './ThreeDotMenu';
 import { CATEGORY_META_BY_ID, COMMUNITY_CATEGORIES } from '../data/games';
+import {
+  getCategoryLabel,
+  getPlatformText,
+  isRtlLocale,
+  pickLocalizedText,
+} from '../i18n/platformI18n';
 import {
   getMarkerVerificationStatus,
   loadScopedJson,
@@ -58,7 +76,11 @@ import {
   subscribeToMarkerTips,
 } from '../services/communityMarkersService';
 import { resolveMapRenderUrl } from '../services/platformCatalogService';
-import { prepareMarkerThumbnailImage, validateMarkerImageUrl } from '../services/mapImageService';
+import {
+  prepareMarkerThumbnailImage,
+  resolveBestMapSourceWithFallback,
+  validateMarkerImageUrl,
+} from '../services/mapImageService';
 import { resolveActiveBackendProvider } from '../config/backendConfig';
 import {
   addVisitorMarker,
@@ -67,7 +89,7 @@ import {
   computeExplorerLeaderboard,
   deleteVisitorMarker,
   deleteVisitorRoute,
-  fetchStaticMapFile,
+  fetchMultiSourceMapFeeds,
   generateMathCaptcha,
   getMarkerCooldownRemainingMs,
   getOrCreateVisitorUid,
@@ -102,11 +124,19 @@ export interface ExploreFocusRequest {
 
 interface CommunityExploreMapProps {
   mapConfig: ExploreMapConfig;
-  lang: 'en' | 'ar';
+  lang: PlatformLocale;
   user: User | null;
   onRequestSignIn: () => Promise<User | null>;
   focusRequest?: ExploreFocusRequest | null;
   onMarkersChange?: (markers: CommunityMarkerRecord[]) => void;
+  activeGame?: GameDefinition;
+  themeTokens?: GameThemeTokens;
+  exploreUi?: ExploreQuickUiSettings;
+  onUpdateExploreUi?: (patch: Partial<ExploreQuickUiSettings>) => void;
+  onQuickShowAll?: () => void;
+  onQuickMapOnly?: () => void;
+  onQuickRestoreDefault?: () => void;
+  onSelectPlatformLang?: (next: PlatformLocale) => void;
 }
 
 interface ExploreFilters {
@@ -135,13 +165,47 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
   onRequestSignIn,
   focusRequest,
   onMarkersChange,
+  activeGame,
+  themeTokens: externalThemeTokens,
+  exploreUi,
+  onUpdateExploreUi,
+  onQuickShowAll,
+  onQuickMapOnly,
+  onQuickRestoreDefault,
+  onSelectPlatformLang,
 }) => {
-  const isAr = lang === 'ar';
+  const isAr = isRtlLocale(lang);
+  const t = getPlatformText(lang);
+  const ui = exploreUi || DEFAULT_EXPLORE_QUICK_UI;
+  const effectiveTheme = useMemo(
+    () =>
+      externalThemeTokens ||
+      resolveGameTheme(
+        activeGame || {
+          id: mapConfig.gameId,
+          mode: 'community_explore',
+        },
+      ),
+    [externalThemeTokens, activeGame, mapConfig.gameId],
+  );
+  const themeVars = useMemo(() => getThemeCssVariables(effectiveTheme), [effectiveTheme]);
+  const gameDisplayName = activeGame
+    ? pickLocalizedText({ en: activeGame.name, ar: activeGame.nameAr }, lang, activeGame.name)
+    : mapConfig.gameId;
+  const dateLocale =
+    lang === 'ar' ? 'ar-EG' : lang === 'fr' ? 'fr-FR' : lang === 'es' ? 'es-ES' : lang === 'tr' ? 'tr-TR' : 'en-US';
+  const mapTitle = pickLocalizedText({ en: mapConfig.name, ar: mapConfig.nameAr }, lang, mapConfig.name);
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
   const routesLayerRef = useRef<L.LayerGroup | null>(null);
+  const rulerLayerRef = useRef<L.LayerGroup | null>(null);
   const boundsRef = useRef<L.LatLngBounds | null>(null);
+
+  const [isQuickMenuOpen, setIsQuickMenuOpen] = useState<boolean>(false);
+  const [isMyMarkersOnly, setIsMyMarkersOnly] = useState<boolean>(false);
+  const [isRulerActive, setIsRulerActive] = useState<boolean>(false);
+  const [rulerPoints, setRulerPoints] = useState<Array<{ x: number; z: number }>>([]);
 
   // Scoped per-game, per-map UI filter preferences + collapsible state
   const [filters, setFilters] = useState<ExploreFilters>(() =>
@@ -199,6 +263,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
   const [imageReady, setImageReady] = useState<boolean>(false);
   const [imageFailed, setImageFailed] = useState<boolean>(false);
   const [sourceErrorMsg, setSourceErrorMsg] = useState<string | null>(null);
+  const [fallbackIframeUrl, setFallbackIframeUrl] = useState<string | null>(null);
 
   // Interaction & rich form states
   const [isAddMode, setIsAddMode] = useState<boolean>(false);
@@ -328,12 +393,17 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     setHiddenStaticIds(loadHiddenStaticMarkerIds(mapConfig.gameId, mapConfig.mapId));
     setPinnedOverrides(loadPinnedStaticMarkerOverrides(mapConfig.gameId, mapConfig.mapId));
 
-    void fetchStaticMapFile(mapConfig.gameId, mapConfig.mapId, mapConfig.dataFile).then((file) => {
-      if (!cancelled && file) {
-        setStaticMarkers(file.markers);
-        setStaticRoutes(file.routes || []);
+    void fetchMultiSourceMapFeeds(
+      mapConfig.gameId,
+      mapConfig.mapId,
+      mapConfig.dataFile,
+      mapConfig.dataFiles,
+    ).then((feed) => {
+      if (!cancelled) {
+        setStaticMarkers(feed.markers);
+        setStaticRoutes(feed.routes || []);
+        setLoadingMarkers(false);
       }
-      if (!cancelled) setLoadingMarkers(false);
     });
 
     const provider = resolveActiveBackendProvider();
@@ -380,7 +450,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       if (unsubscribeCloud) unsubscribeCloud();
       if (unsubscribeRoutes) unsubscribeRoutes();
     };
-  }, [mapConfig.gameId, mapConfig.mapId, mapConfig.dataFile]);
+  }, [mapConfig.gameId, mapConfig.mapId, mapConfig.dataFile, mapConfig.dataFiles]);
 
   // Reset user vote cache when user signs out / changes account
   useEffect(() => {
@@ -428,9 +498,10 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     };
   }, [selectedMarker, user?.uid, mapConfig.gameId, mapConfig.mapId]);
 
-  // Filtered markers
+  // Filtered markers (including optional My Saved Pins filter)
   const filteredMarkers = useMemo(() => {
     return markers.filter((m) => {
+      if (isMyMarkersOnly && m.authorUid !== myExplorerUid) return false;
       if (filters.category !== 'all' && m.category !== filters.category) return false;
       if (filters.status !== 'all') {
         const status = getMarkerVerificationStatus(m.confirmCount, m.rejectCount);
@@ -438,9 +509,20 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       }
       return true;
     });
-  }, [markers, filters]);
+  }, [markers, filters, isMyMarkersOnly, myExplorerUid]);
 
-  // 2. Initialize multi-source Leaflet map (CRS.Simple high-res image / cloud chunks / XYZ tile layer)
+  const rulerTotalDistance = useMemo(() => {
+    if (rulerPoints.length < 2) return 0;
+    let total = 0;
+    for (let i = 1; i < rulerPoints.length; i += 1) {
+      const dx = rulerPoints[i].x - rulerPoints[i - 1].x;
+      const dz = rulerPoints[i].z - rulerPoints[i - 1].z;
+      total += Math.hypot(dx, dz);
+    }
+    return Math.round(total);
+  }, [rulerPoints]);
+
+  // 2. Initialize multi-source Leaflet map with silent auto-fallback across primary, backups, and local assets
   useEffect(() => {
     const container = mapContainerRef.current;
     if (!container) return;
@@ -453,6 +535,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     setImageReady(false);
     setImageFailed(false);
     setSourceErrorMsg(null);
+    setFallbackIframeUrl(null);
 
     const bounds = L.latLngBounds(
       [0, 0],
@@ -473,10 +556,35 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
 
     const mountMap = async () => {
       try {
-        const resolvedUrl = await resolveMapRenderUrl(mapConfig);
+        let primaryResolved = '';
+        try {
+          primaryResolved = await resolveMapRenderUrl(mapConfig);
+        } catch {
+          primaryResolved = '';
+        }
         if (cancelled) return;
 
-        const isXyz = mapConfig.sourceType === 'xyz_tiles';
+        const bestSource = await resolveBestMapSourceWithFallback(
+          mapConfig,
+          resolveRelativeAssetUrl,
+          primaryResolved,
+        );
+        if (cancelled) return;
+
+        if (!bestSource) {
+          setImageFailed(true);
+          setSourceErrorMsg(mapConfig.sourceUrl || mapConfig.imageUrl);
+          return;
+        }
+
+        if (bestSource.sourceType === 'iframe_embed') {
+          setFallbackIframeUrl(bestSource.sourceUrl);
+          setImageReady(true);
+          return;
+        }
+
+        const isXyz = bestSource.sourceType === 'xyz_tiles';
+        const resolvedUrl = bestSource.sourceUrl;
         const tileSize = mapConfig.tileSize || 256;
         const worldSpan = Math.max(mapConfig.coordWidth, mapConfig.coordHeight);
 
@@ -543,7 +651,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           }).addTo(map);
 
           const imgEl = overlay.getElement();
-          if (imgEl && mapConfig.sourceType === 'image_url') {
+          if (imgEl && bestSource.sourceType === 'image_url') {
             imgEl.setAttribute('referrerpolicy', 'no-referrer');
           }
 
@@ -553,7 +661,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           overlay.on('error', () => {
             if (!cancelled) {
               setImageFailed(true);
-              setSourceErrorMsg(mapConfig.sourceUrl || mapConfig.imageUrl);
+              setSourceErrorMsg(resolvedUrl);
             }
           });
         }
@@ -563,6 +671,9 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
 
         const markersGroup = L.layerGroup().addTo(map);
         markersLayerRef.current = markersGroup;
+
+        const rulerGroup = L.layerGroup().addTo(map);
+        rulerLayerRef.current = rulerGroup;
 
         map.fitBounds(bounds, { padding: [0, 0] });
         invalidateRafId = requestAnimationFrame(() => {
@@ -597,18 +708,25 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       mapInstanceRef.current = null;
       markersLayerRef.current = null;
       routesLayerRef.current = null;
+      rulerLayerRef.current = null;
     };
   }, [mapConfig]);
 
-  // 3. Handle map click for Add Marker mode
+  // 3. Handle map click for Ruler & Add Marker mode
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
 
     const onMapClick = (e: L.LeafletMouseEvent) => {
-      if (!isAddMode) return;
       const x = Math.max(0, Math.min(mapConfig.coordWidth, e.latlng.lng));
       const z = Math.max(0, Math.min(mapConfig.coordHeight, e.latlng.lat));
+
+      if (isRulerActive) {
+        setRulerPoints((prev) => [...prev, { x: Math.round(x), z: Math.round(z) }]);
+        return;
+      }
+
+      if (!isAddMode) return;
       setDraftCoords({ x: Math.round(x), z: Math.round(z) });
       setCaptchaChallenge(generateMathCaptcha());
       setCaptchaInput('');
@@ -621,14 +739,14 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     return () => {
       map.off('click', onMapClick);
     };
-  }, [isAddMode, mapConfig.coordWidth, mapConfig.coordHeight, imageReady]);
+  }, [isAddMode, isRulerActive, mapConfig.coordWidth, mapConfig.coordHeight, imageReady]);
 
-  // Cursor feedback for Add Mode
+  // Cursor feedback for Add Mode & Ruler Mode
   useEffect(() => {
     const container = mapContainerRef.current;
     if (!container) return;
-    container.style.cursor = isAddMode ? 'crosshair' : '';
-  }, [isAddMode]);
+    container.style.cursor = isAddMode || isRulerActive ? 'crosshair' : '';
+  }, [isAddMode, isRulerActive]);
 
   // 4. Focus map on Quick Search selection
   useEffect(() => {
@@ -769,6 +887,43 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     });
   }, [activeRouteStops, routeDraftMode, routeDraftIds, markers, imageReady]);
 
+  // 5c. Render Explore Distance Ruler waypoints & polyline
+  useEffect(() => {
+    const rulerGroup = rulerLayerRef.current;
+    if (!rulerGroup) return;
+    rulerGroup.clearLayers();
+    if (!isRulerActive || rulerPoints.length === 0) return;
+
+    const polyCoords = rulerPoints.map((pt) => [pt.z, pt.x] as [number, number]);
+    rulerPoints.forEach((pt, idx) => {
+      const dotIcon = L.divIcon({
+        className: 'poi-label pointer-events-none',
+        html: `<div style="width:16px;height:16px;background:${effectiveTheme.accent};color:#090d14;border:1.5px solid #fff;border-radius:9999px;font-size:9px;font-weight:800;display:flex;align-items:center;justify-content:center;">${idx + 1}</div>`,
+        iconSize: [16, 16],
+        iconAnchor: [8, 8],
+      });
+      L.marker([pt.z, pt.x], { icon: dotIcon, interactive: false }).addTo(rulerGroup);
+    });
+
+    if (rulerPoints.length >= 2) {
+      L.polyline(polyCoords, {
+        color: effectiveTheme.accent,
+        weight: 2.5,
+        dashArray: '6 5',
+      }).addTo(rulerGroup);
+
+      const p1 = rulerPoints[0];
+      const p2 = rulerPoints[rulerPoints.length - 1];
+      const labelIcon = L.divIcon({
+        className: 'ruler-badge pointer-events-none',
+        html: `<div style="background:rgba(7,11,17,0.92);border:1px solid ${effectiveTheme.accent};color:#fff;padding:2px 8px;border-radius:6px;font:700 11px monospace;white-space:nowrap;">${rulerTotalDistance} u</div>`,
+        iconSize: [70, 22],
+        iconAnchor: [35, 11],
+      });
+      L.marker([(p1.z + p2.z) / 2, (p1.x + p2.x) / 2], { icon: labelIcon, interactive: false }).addTo(rulerGroup);
+    }
+  }, [isRulerActive, rulerPoints, rulerTotalDistance, effectiveTheme.accent, imageReady]);
+
   const focusStopMarker = useCallback(
     (stop: CommunityMarkerRecord) => {
       const map = mapInstanceRef.current;
@@ -844,6 +999,23 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     if (map && bounds && map.getPane('mapPane')) {
       map.fitBounds(bounds, { padding: [0, 0], animate: true });
     }
+  }, []);
+
+  const handleZoomIn = useCallback(() => {
+    mapInstanceRef.current?.zoomIn();
+  }, []);
+
+  const handleZoomOut = useCallback(() => {
+    mapInstanceRef.current?.zoomOut();
+  }, []);
+
+  const handleToggleRuler = useCallback(() => {
+    setIsRulerActive((prev) => {
+      const next = !prev;
+      if (!next) setRulerPoints([]);
+      else setIsAddMode(false);
+      return next;
+    });
   }, []);
 
   const handleDraftImageFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1167,17 +1339,73 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
 
   return (
     <div
+      style={themeVars}
       className="relative flex-1 min-h-0 h-full w-full bg-[#070b11] overflow-hidden select-none"
       dir={isAr ? 'rtl' : 'ltr'}
     >
-      {/* Full-Screen Leaflet Canvas */}
-      <div ref={mapContainerRef} className="w-full h-full z-0" />
+      {/* Unified Quick Control Menu across all games */}
+      <ThreeDotMenu
+        isOpen={isQuickMenuOpen}
+        onToggle={() => setIsQuickMenuOpen((v) => !v)}
+        onClose={() => setIsQuickMenuOpen(false)}
+        mode="community_explore"
+        gameName={gameDisplayName}
+        themeTokens={effectiveTheme}
+        platformLang={lang}
+        onSelectPlatformLang={onSelectPlatformLang}
+        lang={lang === 'ar' ? 'ar' : 'en'}
+        onQuickShowAll={() => {
+          onQuickShowAll?.();
+          setIsMyMarkersOnly(false);
+        }}
+        onQuickMapOnly={() => {
+          onQuickMapOnly?.();
+          setRoutesOpen(false);
+          setExplorersOpen(false);
+        }}
+        onQuickRestoreDefault={() => {
+          onQuickRestoreDefault?.();
+          setIsMyMarkersOnly(false);
+          updateFilters(DEFAULT_FILTERS);
+        }}
+        onToggleRuler={handleToggleRuler}
+        isRulerActive={isRulerActive}
+        onFitMission={handleFitMap}
+        exploreUi={ui}
+        onUpdateExploreUi={onUpdateExploreUi}
+        isExploreFiltersOpen={filtersOpen}
+        onToggleExploreFilters={toggleFiltersOpen}
+        isMyMarkersOnly={isMyMarkersOnly}
+        onToggleMyMarkers={() => setIsMyMarkersOnly((v) => !v)}
+        isExploreRoutesOpen={routesOpen}
+        onToggleExploreRoutes={() => {
+          setRoutesOpen((v) => !v);
+          setExplorersOpen(false);
+        }}
+        isExploreScoresOpen={explorersOpen}
+        onToggleExploreScores={() => {
+          setExplorersOpen((v) => !v);
+          setRoutesOpen(false);
+        }}
+      />
+
+      {/* Full-Screen Leaflet Canvas (or Automatic Fallback Iframe if all image sources fell back to iframe) */}
+      <div ref={mapContainerRef} className={`w-full h-full z-0 ${fallbackIframeUrl ? 'hidden' : ''}`} />
+      {fallbackIframeUrl && (
+        <iframe
+          src={fallbackIframeUrl}
+          title={mapTitle}
+          sandbox="allow-scripts allow-same-origin allow-popups"
+          referrerPolicy="no-referrer-when-downgrade"
+          className="w-full h-full border-0 bg-[#070b11] z-0"
+        />
+      )}
 
       {/* Initial Map Loading Overlay */}
       {!imageReady && !imageFailed && (
         <div className="absolute inset-0 z-[500] flex items-center justify-center bg-[#070b11]/80 pointer-events-none">
           <div className="px-4 py-2.5 rounded-2xl bg-slate-950/85 backdrop-blur-xl border border-white/10 text-xs font-semibold text-slate-200 shadow-2xl">
-            {isAr ? `جارٍ تحميل خريطة ${mapConfig.nameAr}...` : `Loading ${mapConfig.name} map...`}
+            {t.exploreStatusLoadingMap}
           </div>
         </div>
       )}
@@ -1187,7 +1415,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           <div className="max-w-sm rounded-2xl bg-slate-900 border border-rose-500/40 p-5 text-center space-y-2">
             <AlertCircle className="w-7 h-7 text-rose-400 mx-auto" />
             <p className="text-sm font-bold text-white">
-              {isAr ? 'تعذر تحميل مصدر الخريطة' : 'Could not load map source'}
+              {t.exploreMapFallbackNotice}
             </p>
             <p className="text-xs text-slate-400 break-all">
               {sourceErrorMsg || mapConfig.sourceUrl || mapConfig.imageUrl}
@@ -1196,82 +1424,148 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         </div>
       )}
 
-      {/* Collapsible Floating Filter, Routes & Explorer Leaderboard below GlassTopBar */}
-      <div className="absolute top-[68px] inset-x-2.5 sm:top-[72px] sm:inset-x-4 z-[800] flex flex-col items-start gap-2 pointer-events-none max-w-5xl mx-auto">
-        <div className="pointer-events-auto flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={toggleFiltersOpen}
-            aria-expanded={filtersOpen}
-            className="min-h-[38px] px-3.5 rounded-xl bg-slate-950/75 hover:bg-slate-900/90 backdrop-blur-xl border border-white/10 text-xs font-bold text-slate-100 shadow-lg flex items-center gap-2 transition-colors cursor-pointer"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            <span>{isAr ? 'الفلاتر' : 'Filters'}</span>
-            {activeFilterCount > 0 && (
-              <span className="font-mono text-[11px] text-amber-300 tabular-nums">
-                ({activeFilterCount})
+      {/* Explore Ruler Banner */}
+      {isRulerActive && (
+        <div className="absolute top-[68px] start-1/2 -translate-x-1/2 z-[900] bg-slate-950/92 border border-white/15 text-slate-100 text-xs font-mono px-3.5 py-2 rounded-xl shadow-2xl backdrop-blur-md flex items-center gap-2.5 max-w-[92vw]">
+          <Ruler className="w-4 h-4 shrink-0" style={{ color: effectiveTheme.accent }} />
+          <span className="tabular-nums">
+            {rulerPoints.length === 0 && t.qcRulerPromptFirst}
+            {rulerPoints.length === 1 && t.qcRulerPromptSecond}
+            {rulerPoints.length >= 2 && (
+              <span>
+                {t.qcRulerResultLabel}: <b>{rulerTotalDistance} u</b> ({rulerPoints.length})
               </span>
             )}
-            <span className="text-slate-400 font-mono text-[11px] tabular-nums">
-              · {filteredMarkers.length}/{markers.length}
-            </span>
-            {filtersOpen ? (
-              <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setRoutesOpen((v) => !v);
-              setExplorersOpen(false);
-            }}
-            className={`min-h-[38px] px-3 rounded-xl backdrop-blur-xl border text-xs font-bold shadow-lg flex items-center gap-1.5 transition-colors cursor-pointer ${
-              routesOpen || activeRouteId
-                ? 'bg-amber-400 text-slate-950 border-amber-300'
-                : 'bg-slate-950/75 hover:bg-slate-900/90 text-slate-100 border-white/10'
-            }`}
-          >
-            <RouteIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>{isAr ? 'المسارات' : 'Routes'}</span>
-            <span className="font-mono text-[11px] tabular-nums opacity-80">
-              ({routes.length})
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setExplorersOpen((v) => !v);
-              setRoutesOpen(false);
-            }}
-            className={`min-h-[38px] px-3 rounded-xl backdrop-blur-xl border text-xs font-bold shadow-lg flex items-center gap-1.5 transition-colors cursor-pointer ${
-              explorersOpen
-                ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                : 'bg-slate-950/75 hover:bg-slate-900/90 text-slate-100 border-white/10'
-            }`}
-          >
-            <Award className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
-            <span className="hidden xs:inline">{isAr ? 'نقاط المكتشف' : 'Explorers'}</span>
-            {myExplorerEntry && (
-              <span className="font-mono text-[11px] tabular-nums">
-                · {myExplorerEntry.points}
-              </span>
-            )}
-          </button>
-
-          {activeFilterCount > 0 && !filtersOpen && (
+          </span>
+          {rulerPoints.length > 0 && (
             <button
               type="button"
-              onClick={() => updateFilters(DEFAULT_FILTERS)}
-              className="min-h-[38px] px-3 rounded-xl bg-slate-950/75 hover:bg-slate-900/90 backdrop-blur-xl border border-white/10 text-xs font-semibold text-amber-300 shadow-lg cursor-pointer"
+              onClick={() => setRulerPoints([])}
+              className="underline text-slate-300 hover:text-white cursor-pointer"
             >
-              {isAr ? 'إعادة ضبط' : 'Reset'}
+              {t.qcRulerClear}
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => {
+              setIsRulerActive(false);
+              setRulerPoints([]);
+            }}
+            className="text-slate-400 hover:text-white cursor-pointer"
+            aria-label={t.dismissLabel}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
+      )}
+
+      {/* Collapsible Floating Filter, Routes & Explorer Leaderboard below GlassTopBar */}
+      <div
+        className={`absolute ${
+          ui.showTopBar ? 'top-[68px] sm:top-[72px]' : 'top-3 sm:top-4'
+        } inset-x-2.5 sm:inset-x-4 z-[800] flex flex-col items-start gap-2 pointer-events-none max-w-5xl mx-auto`}
+      >
+        {(ui.showFilterBar || isMyMarkersOnly) && (
+          <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+            {ui.showFilterBar && (
+              <button
+                type="button"
+                onClick={toggleFiltersOpen}
+                aria-expanded={filtersOpen}
+                className="min-h-[38px] px-3.5 rounded-xl bg-slate-950/75 hover:bg-slate-900/90 backdrop-blur-xl border border-white/10 text-xs font-bold text-slate-100 shadow-lg flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" style={{ color: effectiveTheme.accent }} />
+                <span>{t.exploreFiltersLabel}</span>
+                {activeFilterCount > 0 && (
+                  <span className="font-mono text-[11px] tabular-nums" style={{ color: effectiveTheme.accent }}>
+                    ({activeFilterCount})
+                  </span>
+                )}
+                <span className="text-slate-400 font-mono text-[11px] tabular-nums">
+                  · {filteredMarkers.length}/{markers.length}
+                </span>
+                {filtersOpen ? (
+                  <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                )}
+              </button>
+            )}
+
+            {ui.showFilterBar && ui.showRoutesBar && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRoutesOpen((v) => !v);
+                  setExplorersOpen(false);
+                }}
+                style={
+                  routesOpen || activeRouteId
+                    ? { backgroundColor: effectiveTheme.accent, color: '#090d14', borderColor: effectiveTheme.accent }
+                    : undefined
+                }
+                className={`min-h-[38px] px-3 rounded-xl backdrop-blur-xl border text-xs font-bold shadow-lg flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  routesOpen || activeRouteId
+                    ? ''
+                    : 'bg-slate-950/75 hover:bg-slate-900/90 text-slate-100 border-white/10'
+                }`}
+              >
+                <RouteIcon className="w-3.5 h-3.5 shrink-0" />
+                <span>{t.exploreRoutesBtn}</span>
+                <span className="font-mono text-[11px] tabular-nums opacity-80">
+                  ({routes.length})
+                </span>
+              </button>
+            )}
+
+            {ui.showFilterBar && (
+              <button
+                type="button"
+                onClick={() => {
+                  setExplorersOpen((v) => !v);
+                  setRoutesOpen(false);
+                }}
+                className={`min-h-[38px] px-3 rounded-xl backdrop-blur-xl border text-xs font-bold shadow-lg flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  explorersOpen
+                    ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                    : 'bg-slate-950/75 hover:bg-slate-900/90 text-slate-100 border-white/10'
+                }`}
+              >
+                <Award className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                <span className="hidden xs:inline">{t.exploreScoresBtn}</span>
+                {myExplorerEntry && (
+                  <span className="font-mono text-[11px] tabular-nums">
+                    · {myExplorerEntry.points}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {isMyMarkersOnly && (
+              <button
+                type="button"
+                onClick={() => setIsMyMarkersOnly(false)}
+                style={{ borderColor: effectiveTheme.accent, color: effectiveTheme.accent }}
+                className="min-h-[38px] px-3 rounded-xl bg-slate-950/85 backdrop-blur-xl border text-xs font-semibold shadow-lg flex items-center gap-1.5 cursor-pointer"
+              >
+                <span>{t.qcMyMarkersBtn}</span>
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            {ui.showFilterBar && activeFilterCount > 0 && !filtersOpen && (
+              <button
+                type="button"
+                onClick={() => updateFilters(DEFAULT_FILTERS)}
+                style={{ color: effectiveTheme.accent }}
+                className="min-h-[38px] px-3 rounded-xl bg-slate-950/75 hover:bg-slate-900/90 backdrop-blur-xl border border-white/10 text-xs font-semibold shadow-lg cursor-pointer"
+              >
+                {t.exploreResetFilters}
+              </button>
+            )}
+          </div>
+        )}
 
         {filtersOpen && (
           <div className="pointer-events-auto w-full rounded-2xl bg-slate-950/80 backdrop-blur-xl border border-white/10 p-2 shadow-2xl flex items-center gap-1.5 overflow-x-auto no-scrollbar">
@@ -1284,7 +1578,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                   : 'bg-white/5 text-slate-200 border-white/10 hover:bg-white/10'
               }`}
             >
-              {isAr ? `الكل (${markers.length})` : `All (${markers.length})`}
+              {t.exploreAllCategories} ({markers.length})
             </button>
 
             {COMMUNITY_CATEGORIES.map((cat) => {
@@ -1305,7 +1599,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                     className="w-2.5 h-2.5 rounded-full shrink-0"
                     style={{ backgroundColor: cat.color }}
                   />
-                  <span>{isAr ? cat.labelAr : cat.labelEn}</span>
+                  <span>{getCategoryLabel(cat.id, lang)}</span>
                   <span className={`font-mono tabular-nums text-[11px] ${active ? 'text-slate-700' : 'text-slate-400'}`}>
                     {count}
                   </span>
@@ -1314,15 +1608,15 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
             })}
 
             <select
-              aria-label={isAr ? 'تصفية حسب حالة التأكيد' : 'Filter by verification status'}
+              aria-label={t.exploreFilterStatus}
               value={filters.status}
               onChange={(e) => updateFilters({ status: e.target.value as MarkerVerificationStatus | 'all' })}
               className="min-h-[38px] px-2.5 rounded-xl bg-slate-900/90 border border-white/10 text-xs font-semibold text-slate-200 shrink-0 focus:outline-none focus:border-amber-400"
             >
-              <option value="all">{isAr ? 'كل الحالات' : 'All Statuses'}</option>
-              <option value="verified">{isAr ? 'مؤكد من اللاعبين' : 'Verified'}</option>
-              <option value="pending">{isAr ? 'قيد التحقق' : 'Pending'}</option>
-              <option value="disputed">{isAr ? 'متنازع عليه' : 'Disputed'}</option>
+              <option value="all">{t.exploreAllStatuses}</option>
+              <option value="verified">{t.exploreStatusVerified}</option>
+              <option value="pending">{t.exploreStatusPending}</option>
+              <option value="disputed">{t.exploreStatusDisputed}</option>
             </select>
           </div>
         )}
@@ -1331,7 +1625,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           <div className="pointer-events-auto w-full sm:w-[370px] rounded-2xl bg-slate-950/90 backdrop-blur-xl border border-white/10 p-3.5 shadow-2xl space-y-3 max-h-[62vh] overflow-y-auto">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-bold text-white">
-                {isAr ? 'مسارات الاستكشاف' : 'Exploration Routes'}
+                {t.exploreRoutesBtn}
               </h3>
               <button
                 type="button"
@@ -1345,22 +1639,14 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                     : 'bg-amber-400 text-slate-950'
                 }`}
               >
-                {routeDraftMode
-                  ? isAr
-                    ? 'إلغاء المسار'
-                    : 'Cancel'
-                  : isAr
-                  ? '+ مسار جديد (3–5)'
-                  : '+ New Route'}
+                {routeDraftMode ? t.exploreCancelBtn : t.exploreRouteCreateBtn}
               </button>
             </div>
 
             {routeDraftMode ? (
               <form onSubmit={(e) => void handleSaveDraftRoute(e)} className="space-y-2 border-t border-white/10 pt-2.5">
                 <p className="text-[11px] text-amber-300 font-semibold">
-                  {isAr
-                    ? `اضغط على العلامات بالخريطة لاختيار 3 إلى 5 محطات (${routeDraftIds.length}/5)`
-                    : `Click markers on the map to chain 3–5 stops (${routeDraftIds.length}/5)`}
+                  {t.exploreRoutePickMarkers} ({routeDraftIds.length}/5)
                 </p>
                 <input
                   type="text"
@@ -1368,7 +1654,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                   maxLength={90}
                   value={routeDraftTitle}
                   onChange={(e) => setRouteDraftTitle(e.target.value)}
-                  placeholder={isAr ? 'مثال: مسار تجميع الكنوز السريع' : 'Route name...'}
+                  placeholder={t.exploreRouteTitlePlaceholder}
                   className="w-full min-h-[38px] px-2.5 rounded-lg bg-slate-900 border border-white/10 text-xs text-white"
                 />
                 <input
@@ -1376,7 +1662,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                   maxLength={280}
                   value={routeDraftDesc}
                   onChange={(e) => setRouteDraftDesc(e.target.value)}
-                  placeholder={isAr ? 'وصف قصير للمسار...' : 'Brief guide...'}
+                  placeholder={t.exploreRouteDescPlaceholder}
                   className="w-full min-h-[38px] px-2.5 rounded-lg bg-slate-900 border border-white/10 text-xs text-white"
                 />
                 <button
@@ -1384,12 +1670,12 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                   disabled={routeSaving || routeDraftIds.length < 3 || routeDraftTitle.trim().length < 2}
                   className="w-full min-h-[38px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-40"
                 >
-                  {isAr ? 'حفظ المسار وتشغيله' : 'Save & Activate Route'}
+                  {t.exploreRouteSaveBtn}
                 </button>
               </form>
             ) : routes.length === 0 ? (
               <p className="text-xs text-slate-400 py-2">
-                {isAr ? 'لا توجد مسارات على هذه الخريطة بعد.' : 'No exploration routes yet.'}
+                {t.exploreRouteEmpty}
               </p>
             ) : (
               <div className="space-y-2">
@@ -1422,14 +1708,14 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                         >
                           <div className="text-xs font-bold text-white truncate">{rt.title}</div>
                           <div className="text-[11px] text-slate-400 truncate">
-                            {rt.markerIds.length} {isAr ? 'محطات' : 'stops'} · {rt.authorName}
+                            {rt.markerIds.length} · {rt.authorName}
                           </div>
                         </button>
                         {(rt.sourceScope === 'local' || (user && user.uid === rt.authorUid)) && (
                           <button
                             type="button"
                             onClick={() => void handleDeleteRoute(rt)}
-                            aria-label={isAr ? 'حذف المسار' : 'Delete route'}
+                            aria-label={t.exploreDeleteBtn}
                             className="text-rose-400 hover:text-rose-300 p-1 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1448,10 +1734,10 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           <div className="pointer-events-auto w-full sm:w-[340px] rounded-2xl bg-slate-950/90 backdrop-blur-xl border border-white/10 p-3.5 shadow-2xl space-y-2.5 max-h-[55vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-bold text-white">
-                {isAr ? 'لوحة شرف المكتشفين' : 'Explorer Points Leaderboard'}
+                {t.explorePointsTitle}
               </h3>
               <span className="text-[10px] font-mono text-slate-400">
-                {isAr ? '10 نقاط للمؤكدة' : '10 pts / verified'}
+                {t.explorePointsUnit}
               </span>
             </div>
             {leaderboard.slice(0, 8).map((entry, idx) => (
@@ -1466,14 +1752,12 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                   <div className="min-w-0">
                     <div className="text-xs font-bold text-white truncate">{entry.authorName}</div>
                     <div className="text-[10px] text-slate-400 tabular-nums">
-                      {isAr
-                        ? `${entry.verifiedCount} مؤكدة · ${entry.markersCount} علامة`
-                        : `${entry.verifiedCount} verified · ${entry.markersCount} pins`}
+                      {entry.verifiedCount} {t.hubVerifiedUnit} · {entry.markersCount} {t.explorePinsLabel}
                     </div>
                   </div>
                 </div>
                 <span className="text-xs font-mono font-bold text-emerald-400 tabular-nums shrink-0">
-                  {entry.points} {isAr ? 'نقطة' : 'pts'}
+                  {entry.points} {t.explorePointsUnit}
                 </span>
               </div>
             ))}
@@ -1484,17 +1768,13 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         {isAddMode && (
           <div className="pointer-events-auto bg-amber-400 text-slate-950 px-3.5 py-2 rounded-xl shadow-lg flex items-center gap-3 text-xs font-bold">
             <MapPin className="w-4 h-4 shrink-0" />
-            <span>
-              {isAr
-                ? 'اضغط على أي مكان في الخريطة لوضع العلامة'
-                : 'Tap anywhere on the map to place your marker'}
-            </span>
+            <span>{t.exploreClickMapPrompt}</span>
             <button
               type="button"
               onClick={() => setIsAddMode(false)}
               className="px-2 py-1 rounded-md bg-slate-950/15 hover:bg-slate-950/25 text-slate-950 font-bold cursor-pointer"
             >
-              {isAr ? 'إلغاء' : 'Cancel'}
+              {t.exploreCancelBtn}
             </button>
           </div>
         )}
@@ -1513,7 +1793,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       </div>
 
       {/* Active Route Step-Through Floating Bar */}
-      {activeRoute && activeRouteStops.length > 0 && !selectedMarker && !draftCoords && (
+      {ui.showRoutesBar && activeRoute && activeRouteStops.length > 0 && !selectedMarker && !draftCoords && (
         <div className="absolute bottom-20 inset-x-3 sm:inset-x-auto sm:start-1/2 sm:-translate-x-1/2 z-[820] pointer-events-none flex justify-center">
           <div className="pointer-events-auto rounded-2xl bg-slate-950/92 backdrop-blur-xl border border-amber-400/40 px-3.5 py-2 shadow-2xl flex items-center gap-3 max-w-md w-full sm:w-auto">
             <button
@@ -1563,56 +1843,76 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         </div>
       )}
 
-      {/* Bottom Floating Controls (Fit Map & Add Marker CTA) */}
-      <div className="absolute bottom-4 inset-x-3 sm:bottom-5 sm:inset-x-4 z-[800] flex items-center justify-between pointer-events-none">
-        <button
-          type="button"
-          onClick={handleFitMap}
-          aria-label={isAr ? 'إعادة توسيط الخريطة' : 'Center Map'}
-          title={isAr ? 'إعادة توسيط الخريطة' : 'Center Map'}
-          className="pointer-events-auto min-w-[44px] min-h-[44px] px-3.5 rounded-xl bg-slate-950/80 hover:bg-slate-900 backdrop-blur-xl border border-white/10 text-slate-200 shadow-xl flex items-center justify-center gap-1.5 text-xs font-semibold cursor-pointer"
-        >
-          <RotateCcw className="w-4 h-4 text-amber-400" />
-          <span className="hidden sm:inline">{isAr ? 'توسيط' : 'Fit Map'}</span>
-        </button>
-
-        <div className="pointer-events-auto flex items-center gap-2">
-          {!loadingMarkers && (
-            <div className="hidden sm:flex items-center gap-2 px-3 min-h-[44px] rounded-xl bg-slate-950/80 backdrop-blur-xl border border-white/10 text-xs text-slate-300 tabular-nums">
-              <span>{isAr ? mapConfig.nameAr : mapConfig.name}</span>
-              <span className="text-slate-600">·</span>
-              <span>
-                {filteredMarkers.length} {isAr ? 'علامة' : 'markers'}
-              </span>
-            </div>
-          )}
-
+      {/* Map Zoom +/- Controls (toggled from Quick Control Panel) */}
+      {ui.showZoomControls && !fallbackIframeUrl && (
+        <div className="absolute bottom-20 end-3 sm:end-4 z-[800] flex flex-col bg-slate-950/85 backdrop-blur-xl border border-white/10 rounded-xl p-1 shadow-xl">
           <button
             type="button"
-            onClick={() => {
-              setSelectedMarkerId(null);
-              setDraftCoords(null);
-              setIsAddMode((v) => !v);
-            }}
-            className={`min-h-[44px] px-4 rounded-xl font-bold text-xs sm:text-sm shadow-xl flex items-center gap-2 transition-colors cursor-pointer ${
-              isAddMode
-                ? 'bg-slate-900 text-amber-300 border border-amber-400'
-                : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
-            }`}
+            onClick={handleZoomIn}
+            aria-label="Zoom in"
+            className="w-9 h-9 rounded-lg text-slate-200 hover:text-white hover:bg-white/10 flex items-center justify-center cursor-pointer"
           >
-            {isAddMode ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-            <span>
-              {isAddMode
-                ? isAr
-                  ? 'إلغاء الإضافة'
-                  : 'Cancel'
-                : isAr
-                ? 'إضافة علامة'
-                : 'Add Marker'}
-            </span>
+            <Plus className="w-4 h-4" />
+          </button>
+          <div className="h-px bg-white/10 mx-1" />
+          <button
+            type="button"
+            onClick={handleZoomOut}
+            aria-label="Zoom out"
+            className="w-9 h-9 rounded-lg text-slate-200 hover:text-white hover:bg-white/10 flex items-center justify-center cursor-pointer"
+          >
+            <Minus className="w-4 h-4" />
           </button>
         </div>
-      </div>
+      )}
+
+      {/* Bottom Floating Controls (Fit Map & Add Marker CTA) */}
+      {ui.showBottomControls && (
+        <div className="absolute bottom-4 inset-x-3 sm:bottom-5 sm:inset-x-4 z-[800] flex items-center justify-between pointer-events-none">
+          <button
+            type="button"
+            onClick={handleFitMap}
+            aria-label="Center Map"
+            className="pointer-events-auto min-w-[44px] min-h-[44px] px-3.5 rounded-xl bg-slate-950/80 hover:bg-slate-900 backdrop-blur-xl border border-white/10 text-slate-200 shadow-xl flex items-center justify-center gap-1.5 text-xs font-semibold cursor-pointer"
+          >
+            <RotateCcw className="w-4 h-4" style={{ color: effectiveTheme.accent }} />
+            <span className="hidden sm:inline">{t.exploreResetFilters}</span>
+          </button>
+
+          <div className="pointer-events-auto flex items-center gap-2">
+            {!loadingMarkers && (
+              <div className="hidden sm:flex items-center gap-2 px-3 min-h-[44px] rounded-xl bg-slate-950/80 backdrop-blur-xl border border-white/10 text-xs text-slate-300 tabular-nums">
+                <span>{mapTitle}</span>
+                <span className="text-slate-600">·</span>
+                <span>
+                  {filteredMarkers.length} {t.explorePinsLabel}
+                </span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedMarkerId(null);
+                setDraftCoords(null);
+                setIsRulerActive(false);
+                setIsAddMode((v) => !v);
+              }}
+              style={
+                isAddMode
+                  ? { borderColor: effectiveTheme.accent, color: effectiveTheme.accent }
+                  : { backgroundColor: effectiveTheme.accent, color: '#090d14' }
+              }
+              className={`min-h-[44px] px-4 rounded-xl font-bold text-xs sm:text-sm shadow-xl flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                isAddMode ? 'bg-slate-900 border' : 'hover:opacity-90'
+              }`}
+            >
+              {isAddMode ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+              <span>{isAddMode ? t.exploreCancelBtn : t.exploreAddBtn}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Selected Marker Detail, Tips & Community Voting Sheet */}
       {selectedMarker && !draftCoords && (
@@ -1629,16 +1929,14 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                     }}
                   />
                   <span className="font-semibold text-slate-200">
-                    {isAr
-                      ? CATEGORY_META_BY_ID[selectedMarker.category]?.labelAr
-                      : CATEGORY_META_BY_ID[selectedMarker.category]?.labelEn}
+                    {getCategoryLabel(selectedMarker.category, lang)}
                   </span>
                   {selectedMarker.pinned && (
                     <>
                       <span>·</span>
                       <span className="inline-flex items-center gap-1 text-sky-400 font-bold">
                         <Pin className="w-3 h-3" />
-                        <span>{isAr ? 'مثبت' : 'Pinned'}</span>
+                        <span>{t.explorePinnedLabel}</span>
                       </span>
                     </>
                   )}
@@ -1657,7 +1955,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedMarkerId(null)}
-                aria-label={isAr ? 'إغلاق' : 'Close'}
+                aria-label={t.dismissLabel}
                 className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1694,7 +1992,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
               <div className="rounded-xl bg-slate-900/90 border border-white/10 p-3 space-y-1">
                 <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-300">
                   <Navigation className="w-3.5 h-3.5 shrink-0" />
-                  <span>{isAr ? 'طريقة الوصول والمسار' : 'How to Reach'}</span>
+                  <span>{t.exploreHowToReach}</span>
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed break-words">
                   {selectedMarker.accessGuide}
@@ -1707,7 +2005,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
               {renderVerificationSummary(selectedMarker.confirmCount, selectedMarker.rejectCount)}
               <span className="text-slate-400 font-mono tabular-nums">
                 {new Date(selectedMarker.createdAtMs).toLocaleDateString(
-                  isAr ? 'ar-EG' : 'en-US',
+                  dateLocale,
                   { month: 'short', day: 'numeric' },
                 )}
               </span>
@@ -1839,15 +2137,13 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                         maxLength={240}
                         value={tipInput}
                         onChange={(e) => setTipInput(e.target.value)}
-                        placeholder={
-                          isAr ? 'أضف نصيحة قصيرة للاعبين...' : 'Add a short tip for players...'
-                        }
+                        placeholder={t.exploreTipsPlaceholder}
                         className="flex-1 min-h-[38px] px-3 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-amber-400"
                       />
                       <button
                         type="submit"
                         disabled={tipBusy || !tipInput.trim()}
-                        aria-label={isAr ? 'إرسال النصيحة' : 'Post tip'}
+                        aria-label={t.exploreTipsSend}
                         className="min-w-[38px] min-h-[38px] rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
                       >
                         <Send className="w-3.5 h-3.5" />
@@ -1864,23 +2160,20 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
               <div className="pt-2 border-t border-white/10 flex items-center justify-end">
                 {confirmDeleteId === selectedMarker.id ? (
                   <div className="flex items-center gap-2">
-                    <span className="text-xs text-slate-400">
-                      {isAr ? 'حذف علامتك؟' : 'Delete your marker?'}
-                    </span>
                     <button
                       type="button"
                       disabled={deletingBusy}
                       onClick={() => void handleDeleteOwnMarker(selectedMarker)}
                       className="min-h-[36px] px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
                     >
-                      {isAr ? 'تأكيد الحذف' : 'Confirm'}
+                      {t.exploreDeleteConfirm}
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteId(null)}
                       className="min-h-[36px] px-2.5 rounded-lg bg-slate-800 text-slate-300 text-xs font-semibold cursor-pointer"
                     >
-                      {isAr ? 'تراجع' : 'Cancel'}
+                      {t.exploreCancelBtn}
                     </button>
                   </div>
                 ) : (
@@ -1890,7 +2183,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                     className="min-h-[36px] px-2.5 rounded-lg text-slate-400 hover:text-rose-400 text-xs font-semibold flex items-center gap-1 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>{isAr ? 'حذف علامتي' : 'Delete my marker'}</span>
+                    <span>{t.exploreDeleteBtn}</span>
                   </button>
                 )}
               </div>
@@ -1913,7 +2206,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-white">
-                  {isAr ? `إضافة علامة في ${mapConfig.nameAr}` : `Add Marker on ${mapConfig.name}`}
+                  {t.exploreAddBtn} · {mapTitle}
                 </h3>
                 <p className="text-xs text-slate-400 font-mono tabular-nums">
                   X: {draftCoords.x} · Z: {draftCoords.z}
@@ -1922,7 +2215,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
               <button
                 type="button"
                 onClick={() => setDraftCoords(null)}
-                aria-label={isAr ? 'إغلاق' : 'Close'}
+                aria-label={t.dismissLabel}
                 className="min-w-[44px] min-h-[44px] rounded-xl bg-slate-900 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1933,9 +2226,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
               <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-200 flex items-center gap-2 tabular-nums">
                 <Clock className="w-4 h-4 text-amber-400 shrink-0" />
                 <span>
-                  {isAr
-                    ? `تهدئة منع التكرار: يمكنك الإرسال خلال ${cooldownSeconds} ثانية.`
-                    : `Anti-spam cooldown: ready in ${cooldownSeconds}s.`}
+                  {t.exploreWaitPrefix} {cooldownSeconds}{t.exploreWaitSuffix}
                 </span>
               </div>
             )}
@@ -1943,7 +2234,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
             {/* Category Selector */}
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-slate-300 block">
-                {isAr ? 'التصنيف' : 'Category'}
+                {t.exploreFilterCategory}
               </label>
               <div className="grid grid-cols-2 gap-2">
                 {COMMUNITY_CATEGORIES.map((cat) => {
@@ -1963,7 +2254,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                         className="w-2.5 h-2.5 rounded-full shrink-0"
                         style={{ backgroundColor: cat.color }}
                       />
-                      <span className="truncate">{isAr ? cat.labelAr : cat.labelEn}</span>
+                      <span className="truncate">{getCategoryLabel(cat.id, lang)}</span>
                     </button>
                   );
                 })}
@@ -1973,7 +2264,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
             {/* Title Input */}
             <div className="space-y-1">
               <label htmlFor="community-marker-title" className="text-xs font-semibold text-slate-300 block">
-                {isAr ? 'اسم الموقع أو المعلومة' : 'Marker Title'}
+                {t.exploreFormTitleLabel}
               </label>
               <input
                 id="community-marker-title"
@@ -1982,7 +2273,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                 maxLength={100}
                 value={draftTitle}
                 onChange={(e) => setDraftTitle(e.target.value)}
-                placeholder={isAr ? 'مثال: سيارة نادرة مخبأة قرب الميناء' : 'e.g., Hidden rare vehicle near docks'}
+                placeholder={t.exploreFormTitleLabel}
                 className="w-full min-h-[42px] px-3 rounded-xl bg-slate-900 border border-slate-800 text-white text-base sm:text-sm focus:outline-none focus:border-amber-400"
               />
             </div>
@@ -1990,7 +2281,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
             {/* Description Input */}
             <div className="space-y-1">
               <label htmlFor="community-marker-desc" className="text-xs font-semibold text-slate-300 block">
-                {isAr ? 'الوصف التفصيلي (اختياري)' : 'Detailed Description (optional)'}
+                {t.exploreFormDescLabel}
               </label>
               <textarea
                 id="community-marker-desc"
@@ -1998,7 +2289,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                 maxLength={600}
                 value={draftDescription}
                 onChange={(e) => setDraftDescription(e.target.value)}
-                placeholder={isAr ? 'اشرح ما يميز الموقع أو المكافأة...' : 'Describe the secret, item, or clue...'}
+                placeholder={t.exploreFormDescLabel}
                 className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-white text-base sm:text-sm focus:outline-none focus:border-amber-400 resize-none"
               />
             </div>
@@ -2006,7 +2297,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
             {/* Access Guide Input */}
             <div className="space-y-1">
               <label htmlFor="community-marker-guide" className="text-xs font-semibold text-slate-300 block">
-                {isAr ? 'طريقة الوصول / المسار (اختياري)' : 'How to Reach / Access Guide (optional)'}
+                {t.exploreFormGuideLabel}
               </label>
               <textarea
                 id="community-marker-guide"
@@ -2014,11 +2305,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                 maxLength={500}
                 value={draftAccessGuide}
                 onChange={(e) => setDraftAccessGuide(e.target.value)}
-                placeholder={
-                  isAr
-                    ? 'مثال: ادخل من البوابة الشمالية ثم انزل للسرداب...'
-                    : 'e.g., Enter from the north alley, climb onto the roof...'
-                }
+                placeholder={t.exploreFormGuideLabel}
                 className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-white text-base sm:text-sm focus:outline-none focus:border-amber-400 resize-none"
               />
             </div>
@@ -2026,7 +2313,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
             {/* Image URL or Upload Thumbnail */}
             <div className="space-y-1.5">
               <label htmlFor="community-marker-img" className="text-xs font-semibold text-slate-300 block">
-                {isAr ? 'صورة توضيحية (رابط أو رفع من الجهاز)' : 'Preview Image (URL or upload)'}
+                {t.exploreFormImageLabel}
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -2040,7 +2327,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                 />
                 <label className="min-h-[40px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-xs font-bold text-slate-100 flex items-center gap-1.5 shrink-0 cursor-pointer">
                   <Upload className="w-3.5 h-3.5 text-amber-400" />
-                  <span>{draftImageBusy ? '...' : isAr ? 'رفع' : 'Upload'}</span>
+                  <span>{draftImageBusy ? '...' : t.exploreUploadThumb}</span>
                   <input
                     type="file"
                     accept="image/png,image/jpeg,image/webp"
@@ -2063,7 +2350,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                     className="absolute top-1.5 end-1.5 px-2 py-1 rounded-lg bg-slate-950/85 text-xs text-rose-300 font-bold flex items-center gap-1 cursor-pointer"
                   >
                     <ImageIcon className="w-3 h-3" />
-                    <span>{isAr ? 'إزالة' : 'Remove'}</span>
+                    <span>{t.exploreDeleteBtn}</span>
                   </button>
                 </div>
               )}
@@ -2074,11 +2361,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-200">
                   <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
-                  <span>
-                    {isAr
-                      ? `تحقق بشري: ${captchaChallenge.prompt}`
-                      : `Human Check: ${captchaChallenge.prompt}`}
-                  </span>
+                  <span dir="ltr">{captchaChallenge.prompt}</span>
                 </span>
                 <input
                   type="number"
@@ -2096,11 +2379,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
             {!user && (
               <div className="rounded-xl bg-slate-900 border border-white/10 p-2.5 flex items-center gap-2 text-xs text-slate-300">
                 <HelpCircle className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>
-                  {isAr
-                    ? 'تُحفظ العلامة محلياً فوراً أو سحابياً عند الدخول بحساب Google.'
-                    : 'Saved locally right away, or synced to cloud when signed in with Google.'}
-                </span>
+                <span>{t.exploreSignInAction}</span>
               </div>
             )}
 
@@ -2116,7 +2395,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                 onClick={() => setDraftCoords(null)}
                 className="min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 text-sm font-semibold cursor-pointer"
               >
-                {isAr ? 'إلغاء' : 'Cancel'}
+                {t.exploreCancelBtn}
               </button>
               <button
                 type="submit"
@@ -2124,16 +2403,10 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                 className="flex-1 min-h-[44px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm transition-colors cursor-pointer disabled:opacity-60"
               >
                 {submitting
-                  ? isAr
-                    ? 'جارٍ الحفظ...'
-                    : 'Saving...'
-                  : user
-                  ? isAr
-                    ? 'حفظ العلامة ونشرها'
-                    : 'Save & Publish Marker'
-                  : isAr
-                  ? 'حفظ العلامة الآن'
-                  : 'Save Marker'}
+                  ? '...'
+                  : cooldownSeconds > 0
+                  ? `${t.exploreWaitPrefix} ${cooldownSeconds}${t.exploreWaitSuffix}`
+                  : t.exploreSaveBtn}
               </button>
             </div>
           </form>

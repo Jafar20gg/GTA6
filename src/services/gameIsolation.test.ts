@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   ACTIVE_GAME_STORAGE_KEY,
   ARMA_STORAGE_PREFIX,
@@ -16,6 +16,8 @@ import { grantStorage } from './storageConsent';
 import { GAMES_REGISTRY } from '../data/games';
 import {
   computeNormalizedBounds,
+  resolveBestMapSourceWithFallback,
+  sanitizeBackupSources,
   validateExternalMapUrl,
   validateIframeEmbedUrl,
   validateMarkerImageUrl,
@@ -32,21 +34,52 @@ import {
   addVisitorRoute,
   addVisitorTip,
   adsConfigToSlotList,
+  buildStaticNewsJson,
   computeExplorerLeaderboard,
+  fetchMultiSourceMapFeeds,
   generateMathCaptcha,
   getStaticMapJsonPath,
   loadLocalAdSlots,
+  loadOwnerGeminiKey,
+  loadOwnerGitHubToken,
   loadVisitorMarkers,
   loadVisitorRoutes,
   loadVisitorTips,
   loadVisitorVotes,
   mergeExplorationRoutes,
   mergeMapMarkers,
+  mergeNewsItems,
+  normalizeNewsItem,
   parseImportedMarkersCsv,
+  resetPlatformMultiGameData,
   resolveRelativeAssetUrl,
   saveLocalAdSlots,
+  saveOwnerGeminiKey,
+  saveOwnerGitHubToken,
   toggleVisitorVote,
 } from './staticDataService';
+import {
+  getCategoryLabel,
+  getNewsCategoryLabel,
+  getPlatformText,
+  isRtlLocale,
+  loadPlatformLocale,
+  pickLocalizedText,
+  PLATFORM_LOCALES,
+  savePlatformLocale,
+} from '../i18n/platformI18n';
+import {
+  buildPlatformPublishFiles,
+  publishRepoFilesAtomically,
+} from './githubSyncService';
+import {
+  DEFAULT_EXPLORE_QUICK_UI,
+  getThemeCssVariables,
+  loadExploreQuickUi,
+  resetExploreQuickUi,
+  resolveGameTheme,
+  saveExploreQuickUi,
+} from './gameThemeService';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -508,5 +541,281 @@ describe('Multi-Game Strict Isolation', () => {
     for (const region of ['Vice City', 'Leonida Keys', 'Grassrivers', 'Port Gellhorn', 'Ambrosia', 'Kalaga']) {
       expect(combinedText).toContain(region);
     }
+  });
+
+  it('supports full 5-language i18n (ar, en, fr, es, tr), RTL detection, and localized news lookup', () => {
+    expect(PLATFORM_LOCALES.map((l) => l.code)).toEqual(['ar', 'en', 'fr', 'es', 'tr']);
+    expect(isRtlLocale('ar')).toBe(true);
+    expect(isRtlLocale('fr')).toBe(false);
+    expect(isRtlLocale('tr')).toBe(false);
+
+    for (const loc of ['ar', 'en', 'fr', 'es', 'tr'] as const) {
+      savePlatformLocale(loc);
+      expect(loadPlatformLocale()).toBe(loc);
+      const strings = getPlatformText(loc);
+      expect(strings.newsSectionTitle.length).toBeGreaterThan(4);
+      expect(getCategoryLabel('treasure', loc).length).toBeGreaterThan(2);
+      expect(getNewsCategoryLabel('event', loc).length).toBeGreaterThan(2);
+    }
+
+    expect(
+      pickLocalizedText({ en: 'English Title', ar: 'عنوان عربي', tr: 'Türkçe Başlık' }, 'tr'),
+    ).toBe('Türkçe Başlık');
+    expect(
+      pickLocalizedText({ en: 'English Title', ar: 'عنوان عربي' }, 'es'),
+    ).toBe('English Title');
+  });
+
+  it('sanitizes multi-source backups, silently fails over to valid backup, and dedupes multi-JSON feeds', async () => {
+    const backups = sanitizeBackupSources([
+      { sourceType: 'image_url', sourceUrl: 'javascript:alert(1)' },
+      { sourceType: 'iframe_embed', sourceUrl: 'http://insecure.example.com' },
+      { sourceType: 'image_url', sourceUrl: 'https://cdn.example.com/primary_mirror.jpg' },
+      { sourceType: 'image_url', sourceUrl: 'https://cdn.example.com/primary_mirror.jpg' },
+      { sourceType: 'xyz_tiles', sourceUrl: './maps/gta6/leonida/{z}/{x}/{y}.png' },
+    ]);
+    expect(backups).toHaveLength(2);
+    expect(backups[0].sourceType).toBe('image_url');
+    expect(backups[1].sourceType).toBe('xyz_tiles');
+
+    // Silent fallback when primary fails image load and backup succeeds
+    const origImage = globalThis.Image;
+    class MockProbeImage {
+      referrerPolicy = '';
+      naturalWidth = 0;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(val: string) {
+        setTimeout(() => {
+          if (val.includes('broken')) {
+            this.naturalWidth = 0;
+            this.onerror?.();
+          } else {
+            this.naturalWidth = 2048;
+            this.onload?.();
+          }
+        }, 0);
+      }
+    }
+    globalThis.Image = MockProbeImage as unknown as typeof Image;
+
+    try {
+      const resolved = await resolveBestMapSourceWithFallback(
+        {
+          gameId: 'gta6',
+          mapId: 'leonida',
+          name: 'Leonida',
+          nameAr: 'ليونيدا',
+          sourceType: 'image_url',
+          imageUrl: 'https://broken.example.com/map.jpg',
+          sourceUrl: 'https://broken.example.com/map.jpg',
+          backupSources: [
+            { sourceType: 'image_url', sourceUrl: './assets/leonida_map_web.jpg' },
+          ],
+          coordWidth: 5775,
+          coordHeight: 7900,
+          description: '',
+          descriptionAr: '',
+        },
+        resolveRelativeAssetUrl,
+      );
+      expect(resolved).not.toBeNull();
+      expect(resolved?.usedBackupIndex).toBe(0);
+      expect(resolved?.sourceUrl).toMatch(/leonida_map_web\.jpg$/);
+    } finally {
+      globalThis.Image = origImage;
+    }
+
+    // Multi-JSON feed fetch & duplicate ID/coord removal
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('feed2')) {
+        return new Response(
+          JSON.stringify({
+            schemaVersion: 1,
+            gameId: 'gta6',
+            mapId: 'leonida',
+            markers: [
+              { id: 'm_dup', title: 'Secret Vault', category: 'treasure', x: 500, z: 600, description: '', authorUid: 'a', authorName: 'A', confirmCount: 1, rejectCount: 0, createdAtMs: 1, updatedAtMs: 1 },
+              { id: 'm_new', title: 'Coral Cave', category: 'secret', x: 900, z: 1200, description: 'Underwater', authorUid: 'b', authorName: 'B', confirmCount: 2, rejectCount: 0, createdAtMs: 2, updatedAtMs: 2 },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          gameId: 'gta6',
+          mapId: 'leonida',
+          markers: [
+            { id: 'm_dup', title: 'Secret Vault', category: 'treasure', x: 500, z: 600, description: '', authorUid: 'a', authorName: 'A', confirmCount: 1, rejectCount: 0, createdAtMs: 1, updatedAtMs: 1 },
+          ],
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    try {
+      const multi = await fetchMultiSourceMapFeeds(
+        'gta6',
+        'leonida',
+        './data/maps/gta6_leonida.json',
+        ['https://cdn.example.com/feed2.json'],
+      );
+      expect(multi.loadedFeedsCount).toBe(2);
+      expect(multi.markers.map((m) => m.id)).toEqual(['m_dup', 'm_new']);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('keeps owner Gemini key and GitHub PAT strictly in owner vault outside public exports and resets', async () => {
+    saveOwnerGeminiKey('AIzaSyTestOwnerSecret123');
+    saveOwnerGitHubToken('ghp_TestOwnerPatSecret456');
+
+    const newsItem = normalizeNewsItem({
+      id: 'n1',
+      gameId: 'gta6',
+      category: 'event',
+      title: { en: 'Leonida Weekend', ar: 'فعالية ليونيدا' },
+      summary: { en: 'Double secrets hunt', ar: 'بحث مضاعف عن الأسرار' },
+      publishedAt: '2026-12-05',
+      pinned: true,
+    });
+    expect(newsItem).not.toBeNull();
+    const mergedNews = mergeNewsItems(newsItem ? [newsItem] : [], [], []);
+    expect(mergedNews).toHaveLength(1);
+
+    const staticNewsJson = buildStaticNewsJson(mergedNews);
+    const staticCatalogJson = buildStaticGamesCatalogJson(GAMES_REGISTRY, ['arma_reforger', 'gta6']);
+    expect(staticNewsJson).not.toContain('AIzaSyTestOwnerSecret123');
+    expect(staticCatalogJson).not.toContain('ghp_TestOwnerPatSecret456');
+
+    // Public reset clears visitor/game keys without erasing owner secrets vault
+    resetPlatformMultiGameData();
+    expect(loadOwnerGeminiKey()).toBe('AIzaSyTestOwnerSecret123');
+    expect(loadOwnerGitHubToken()).toBe('ghp_TestOwnerPatSecret456');
+
+    // Verify shipped static news.json contains all 5 languages
+    const shippedNewsPath = path.resolve(process.cwd(), 'public/data/news.json');
+    const shippedNews = JSON.parse(fs.readFileSync(shippedNewsPath, 'utf-8'));
+    expect(shippedNews.items.length).toBeGreaterThanOrEqual(4);
+    expect(shippedNews.items[0].title.fr).toBeTruthy();
+    expect(shippedNews.items[0].title.es).toBeTruthy();
+    expect(shippedNews.items[0].title.tr).toBeTruthy();
+
+    // Verify atomic GitHub publish payload construction and mocked Git Data API sequence
+    const files = buildPlatformPublishFiles({
+      games: GAMES_REGISTRY,
+      catalogOrder: ['arma_reforger', 'gta6', 'rdr2', 'elden_ring'],
+      newsItems: mergedNews,
+    });
+    expect(files.map((f) => f.path)).toEqual(['public/data/games.json', 'public/data/news.json']);
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const s = String(url);
+      if (s.includes('/git/ref/heads/')) return new Response(JSON.stringify({ object: { sha: 'commit_base' } }), { status: 200 });
+      if (s.includes('/git/commits/commit_base')) return new Response(JSON.stringify({ tree: { sha: 'tree_base' } }), { status: 200 });
+      if (s.includes('/git/blobs')) return new Response(JSON.stringify({ sha: 'blob_sha' }), { status: 200 });
+      if (s.includes('/git/trees')) return new Response(JSON.stringify({ sha: 'tree_new' }), { status: 200 });
+      if (s.includes('/git/commits') && init?.method === 'POST') return new Response(JSON.stringify({ sha: 'commit_new_sha', html_url: 'https://github.com/Jafar20gg/GTA6/commit/commit_new_sha' }), { status: 200 });
+      return new Response(JSON.stringify({ ref: 'refs/heads/main' }), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const pubRes = await publishRepoFilesAtomically(
+        { owner: 'Jafar20gg', repo: 'GTA6', branch: 'main', autoSyncOnSave: true },
+        'ghp_mock_token',
+        files,
+        'Test atomic publish',
+      );
+      expect(pubRes.ok).toBe(true);
+      expect(pubRes.commitSha).toBe('commit_new_sha');
+      expect(pubRes.filesCount).toBe(2);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('resolves distinct per-game visual theme tokens and isolates Explore quick UI state from Arma FCS keys', () => {
+    const arma = GAMES_REGISTRY.find((g) => g.id === 'arma_reforger')!;
+    const gta6 = GAMES_REGISTRY.find((g) => g.id === 'gta6')!;
+    const rdr2 = GAMES_REGISTRY.find((g) => g.id === 'rdr2')!;
+    const elden = GAMES_REGISTRY.find((g) => g.id === 'elden_ring')!;
+
+    const armaTheme = resolveGameTheme(arma);
+    expect(armaTheme.preset).toBe('arma_tactical');
+    expect(armaTheme.accent.toLowerCase()).toBe('#38bdf8');
+    expect(armaTheme.radiusCard).toBe('4px');
+    expect(armaTheme.isTacticalGrid).toBe(true);
+
+    const gtaTheme = resolveGameTheme(gta6);
+    expect(gtaTheme.preset).toBe('gta_vice');
+    expect(gtaTheme.accent.toLowerCase()).toBe('#fbbf24');
+    expect(gtaTheme.radiusCard).toBe('10px');
+
+    const rdrTheme = resolveGameTheme(rdr2);
+    expect(rdrTheme.preset).toBe('rdr_frontier');
+    expect(rdrTheme.accent.toLowerCase()).toBe('#ef4444');
+    expect(rdrTheme.isDoubleFrame).toBe(true);
+
+    const eldenTheme = resolveGameTheme(elden);
+    expect(eldenTheme.preset).toBe('elden_gold');
+    expect(eldenTheme.accent.toLowerCase()).toBe('#eab308');
+    expect(eldenTheme.radiusCard).toBe('6px');
+
+    const autoCustom = resolveGameTheme({
+      id: 'cyberpunk',
+      mode: 'community_explore',
+      accentColor: '#22d3ee',
+      themePreset: 'auto',
+    });
+    expect(autoCustom.preset).toBe('auto');
+    expect(autoCustom.accent).toBe('#22d3ee');
+    const cssVars = getThemeCssVariables(autoCustom) as Record<string, string>;
+    expect(cssVars['--game-accent']).toBe('#22d3ee');
+
+    // Quick UI settings must remain strictly isolated per non-Arma game and never touch Arma FCS keys
+    grantStorage();
+    StorageService.saveMarkers([
+      {
+        id: 'arma-quick-safe',
+        name: 'Everon OP',
+        x: 1111,
+        z: 2222,
+        color: '#38bdf8',
+        category: 'observation',
+        createdAt: 1700000000000,
+      },
+    ]);
+
+    saveExploreQuickUi('gta6', {
+      ...DEFAULT_EXPLORE_QUICK_UI,
+      showTopBar: false,
+      menuButtonPosition: 'bottom-left',
+      menuButtonSize: 'lg',
+    });
+
+    const loadedGta = loadExploreQuickUi('gta6');
+    expect(loadedGta.showTopBar).toBe(false);
+    expect(loadedGta.menuButtonPosition).toBe('bottom-left');
+    expect(loadedGta.menuButtonSize).toBe('lg');
+
+    // Different game uses default settings
+    const loadedRdr = loadExploreQuickUi('rdr2');
+    expect(loadedRdr).toEqual(DEFAULT_EXPLORE_QUICK_UI);
+
+    // Confirm scoped storage key does not collide with arma_reforger_fcs_*
+    const storedKey = getScopedStorageKey('gta6', 'shell', 'quick_ui');
+    expect(storedKey.startsWith(ARMA_STORAGE_PREFIX)).toBe(false);
+    expect(localStorage.getItem(storedKey)).toBeTruthy();
+
+    resetExploreQuickUi('gta6');
+    expect(loadExploreQuickUi('gta6')).toEqual(DEFAULT_EXPLORE_QUICK_UI);
+    expect(StorageService.loadMarkers()).toHaveLength(1);
+    expect(StorageService.loadMarkers()[0].id).toBe('arma-quick-safe');
   });
 });

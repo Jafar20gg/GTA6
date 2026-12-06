@@ -12,6 +12,7 @@ import {
   Pin,
   Plus,
   Route as RouteIcon,
+  Ruler,
   ShieldAlert,
   ShieldCheck,
   X,
@@ -22,9 +23,25 @@ import {
   CommunityMarkerRecord,
   ExplorationRoute,
   ExploreMapConfig,
+  ExploreQuickUiSettings,
+  GameDefinition,
+  GameThemeTokens,
+  PlatformLocale,
   VoteChoice,
 } from '../types/multigame';
+import {
+  DEFAULT_EXPLORE_QUICK_UI,
+  getThemeCssVariables,
+  resolveGameTheme,
+} from '../services/gameThemeService';
+import { ThreeDotMenu } from './ThreeDotMenu';
 import { CATEGORY_META_BY_ID, COMMUNITY_CATEGORIES } from '../data/games';
+import {
+  getCategoryLabel,
+  getPlatformText,
+  isRtlLocale,
+  pickLocalizedText,
+} from '../i18n/platformI18n';
 import {
   getMarkerVerificationStatus,
   shouldAutoDeleteMarker,
@@ -38,7 +55,12 @@ import {
   subscribeToExplorationRoutes,
   subscribeToMapMarkers,
 } from '../services/communityMarkersService';
-import { validateIframeEmbedUrl, validateMarkerImageUrl } from '../services/mapImageService';
+import {
+  probeIframeSource,
+  sanitizeBackupSources,
+  validateIframeEmbedUrl,
+  validateMarkerImageUrl,
+} from '../services/mapImageService';
 import { resolveActiveBackendProvider } from '../config/backendConfig';
 import {
   addVisitorMarker,
@@ -47,7 +69,7 @@ import {
   computeExplorerLeaderboard,
   deleteVisitorMarker,
   deleteVisitorRoute,
-  fetchStaticMapFile,
+  fetchMultiSourceMapFeeds,
   generateMathCaptcha,
   getMarkerCooldownRemainingMs,
   getOrCreateVisitorUid,
@@ -69,11 +91,19 @@ import { ExploreFocusRequest } from './CommunityExploreMap';
 
 interface IframeMapWorkspaceProps {
   mapConfig: ExploreMapConfig;
-  lang: 'en' | 'ar';
+  lang: PlatformLocale;
   user: User | null;
   onRequestSignIn: () => Promise<User | null>;
   focusRequest?: ExploreFocusRequest | null;
   onMarkersChange?: (markers: CommunityMarkerRecord[]) => void;
+  activeGame?: GameDefinition;
+  themeTokens?: GameThemeTokens;
+  exploreUi?: ExploreQuickUiSettings;
+  onUpdateExploreUi?: (patch: Partial<ExploreQuickUiSettings>) => void;
+  onQuickShowAll?: () => void;
+  onQuickMapOnly?: () => void;
+  onQuickRestoreDefault?: () => void;
+  onSelectPlatformLang?: (next: PlatformLocale) => void;
 }
 
 type CompanionTab = 'markers' | 'routes' | 'explorers';
@@ -84,16 +114,88 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
   user,
   focusRequest,
   onMarkersChange,
+  activeGame,
+  themeTokens: externalThemeTokens,
+  exploreUi,
+  onUpdateExploreUi,
+  onQuickShowAll,
+  onQuickMapOnly,
+  onQuickRestoreDefault,
+  onSelectPlatformLang,
 }) => {
-  const isAr = lang === 'ar';
-
-  const validatedEmbed = useMemo(
-    () => validateIframeEmbedUrl(mapConfig.sourceUrl || mapConfig.imageUrl),
-    [mapConfig.sourceUrl, mapConfig.imageUrl],
+  const isAr = isRtlLocale(lang);
+  const t = getPlatformText(lang);
+  const ui = exploreUi || DEFAULT_EXPLORE_QUICK_UI;
+  const effectiveTheme = useMemo(
+    () =>
+      externalThemeTokens ||
+      resolveGameTheme(
+        activeGame || {
+          id: mapConfig.gameId,
+          mode: 'community_explore',
+        },
+      ),
+    [externalThemeTokens, activeGame, mapConfig.gameId],
   );
+  const themeVars = useMemo(() => getThemeCssVariables(effectiveTheme), [effectiveTheme]);
+  const gameDisplayName = activeGame
+    ? pickLocalizedText({ en: activeGame.name, ar: activeGame.nameAr }, lang, activeGame.name)
+    : mapConfig.gameId;
+  const mapTitle = pickLocalizedText({ en: mapConfig.name, ar: mapConfig.nameAr }, lang, mapConfig.name);
+
+  const iframeCandidates = useMemo(() => {
+    const primaryCheck = validateIframeEmbedUrl(mapConfig.sourceUrl || mapConfig.imageUrl);
+    const list: Array<{ url: string; error?: string }> = [];
+    if (primaryCheck.valid && primaryCheck.normalized) {
+      list.push({ url: primaryCheck.normalized });
+    }
+    const backups = sanitizeBackupSources(mapConfig.backupSources || []).filter(
+      (b) => b.sourceType === 'iframe_embed',
+    );
+    backups.forEach((b) => {
+      const c = validateIframeEmbedUrl(b.sourceUrl);
+      if (c.valid && c.normalized && !list.some((x) => x.url === c.normalized)) {
+        list.push({ url: c.normalized });
+      }
+    });
+    return {
+      urls: list.map((x) => x.url),
+      primaryError: primaryCheck.error,
+    };
+  }, [mapConfig.sourceUrl, mapConfig.imageUrl, mapConfig.backupSources]);
+
+  const [activeIframeIdx, setActiveIframeIdx] = useState<number>(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setActiveIframeIdx(0);
+    if (iframeCandidates.urls.length <= 1) return;
+
+    void (async () => {
+      for (let i = 0; i < iframeCandidates.urls.length; i += 1) {
+        const ok = await probeIframeSource(iframeCandidates.urls[i]);
+        if (cancelled) return;
+        if (ok) {
+          setActiveIframeIdx(i);
+          return;
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mapConfig.gameId, mapConfig.mapId, iframeCandidates]);
+
+  const activeEmbedUrl = iframeCandidates.urls[activeIframeIdx] || '';
 
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [companionTab, setCompanionTab] = useState<CompanionTab>('markers');
+  const [isQuickMenuOpen, setIsQuickMenuOpen] = useState<boolean>(false);
+  const [isMyMarkersOnly, setIsMyMarkersOnly] = useState<boolean>(false);
+  const [isRulerActive, setIsRulerActive] = useState<boolean>(false);
+  const [rulerPinIds, setRulerPinIds] = useState<string[]>([]);
+  const [iframeReloadNonce, setIframeReloadNonce] = useState<number>(0);
 
   const [staticMarkers, setStaticMarkers] = useState<CommunityMarkerRecord[]>([]);
   const [cloudMarkers, setCloudMarkers] = useState<CommunityMarkerRecord[]>([]);
@@ -159,6 +261,21 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
     [staticRoutes, cloudRoutes, visitorRoutes],
   );
 
+  const myUid = user?.uid || getOrCreateVisitorUid();
+
+  const displayedMarkers = useMemo(
+    () => (isMyMarkersOnly ? markers.filter((m) => m.authorUid === myUid) : markers),
+    [markers, isMyMarkersOnly, myUid],
+  );
+
+  const rulerPinPair = useMemo(() => {
+    const a = markers.find((m) => m.id === rulerPinIds[0]) || null;
+    const b = markers.find((m) => m.id === rulerPinIds[1]) || null;
+    const distance =
+      a && b ? Math.round(Math.hypot(b.x - a.x, b.z - a.z)) : null;
+    return { a, b, distance };
+  }, [markers, rulerPinIds]);
+
   const leaderboard = useMemo(() => computeExplorerLeaderboard(markers), [markers]);
 
   const selectedMarker = useMemo(
@@ -199,10 +316,15 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
     setVisitorRoutes(loadVisitorRoutes(mapConfig.gameId, mapConfig.mapId));
     setSelectedMarkerId(null);
 
-    void fetchStaticMapFile(mapConfig.gameId, mapConfig.mapId, mapConfig.dataFile).then((file) => {
-      if (!cancelled && file) {
-        setStaticMarkers(file.markers);
-        setStaticRoutes(file.routes || []);
+    void fetchMultiSourceMapFeeds(
+      mapConfig.gameId,
+      mapConfig.mapId,
+      mapConfig.dataFile,
+      mapConfig.dataFiles,
+    ).then((feed) => {
+      if (!cancelled) {
+        setStaticMarkers(feed.markers);
+        setStaticRoutes(feed.routes || []);
       }
     });
 
@@ -224,7 +346,7 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
       unsubMarkers();
       unsubRoutes();
     };
-  }, [mapConfig.gameId, mapConfig.mapId, mapConfig.dataFile]);
+  }, [mapConfig.gameId, mapConfig.mapId, mapConfig.dataFile, mapConfig.dataFiles]);
 
   const handleSubmitCompanionMarker = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -389,65 +511,163 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
     : [];
 
   return (
-    <div className="relative flex-1 min-h-0 h-full w-full bg-[#070b11] flex flex-col overflow-hidden" dir={isAr ? 'rtl' : 'ltr'}>
+    <div
+      style={themeVars}
+      className="relative flex-1 min-h-0 h-full w-full bg-[#070b11] flex flex-col overflow-hidden"
+      dir={isAr ? 'rtl' : 'ltr'}
+    >
+      {/* Unified Quick Control Menu across all games */}
+      <ThreeDotMenu
+        isOpen={isQuickMenuOpen}
+        onToggle={() => setIsQuickMenuOpen((v) => !v)}
+        onClose={() => setIsQuickMenuOpen(false)}
+        mode="community_explore"
+        gameName={gameDisplayName}
+        themeTokens={effectiveTheme}
+        platformLang={lang}
+        onSelectPlatformLang={onSelectPlatformLang}
+        lang={lang === 'ar' ? 'ar' : 'en'}
+        isIframeWorkspace
+        onQuickShowAll={() => {
+          onQuickShowAll?.();
+          setIsMyMarkersOnly(false);
+        }}
+        onQuickMapOnly={() => {
+          onQuickMapOnly?.();
+          setDrawerOpen(false);
+          setIsRulerActive(false);
+        }}
+        onQuickRestoreDefault={() => {
+          onQuickRestoreDefault?.();
+          setIsMyMarkersOnly(false);
+          setIsRulerActive(false);
+          setRulerPinIds([]);
+        }}
+        onToggleRuler={() => {
+          setIsRulerActive((prev) => {
+            const next = !prev;
+            if (next) {
+              setCompanionTab('markers');
+              setDrawerOpen(true);
+            } else {
+              setRulerPinIds([]);
+            }
+            return next;
+          });
+        }}
+        isRulerActive={isRulerActive}
+        onFitMission={() => {
+          setSelectedMarkerId(null);
+          setIframeReloadNonce((n) => n + 1);
+        }}
+        exploreUi={ui}
+        onUpdateExploreUi={onUpdateExploreUi}
+        isExploreFiltersOpen={drawerOpen && companionTab === 'markers'}
+        onToggleExploreFilters={() => {
+          if (drawerOpen && companionTab === 'markers') {
+            setDrawerOpen(false);
+          } else {
+            setCompanionTab('markers');
+            setDrawerOpen(true);
+          }
+        }}
+        isMyMarkersOnly={isMyMarkersOnly}
+        onToggleMyMarkers={() => {
+          setIsMyMarkersOnly((v) => !v);
+          setCompanionTab('markers');
+          setDrawerOpen(true);
+        }}
+        isExploreRoutesOpen={drawerOpen && companionTab === 'routes'}
+        onToggleExploreRoutes={() => {
+          if (drawerOpen && companionTab === 'routes') {
+            setDrawerOpen(false);
+          } else {
+            setCompanionTab('routes');
+            setDrawerOpen(true);
+          }
+        }}
+        isExploreScoresOpen={drawerOpen && companionTab === 'explorers'}
+        onToggleExploreScores={() => {
+          if (drawerOpen && companionTab === 'explorers') {
+            setDrawerOpen(false);
+          } else {
+            setCompanionTab('explorers');
+            setDrawerOpen(true);
+          }
+        }}
+      />
+
       {/* Floating Control Ribbon Below GlassTopBar */}
-      <div className="pt-[66px] px-3 sm:px-4 pb-2 bg-slate-950/95 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 shrink-0 z-20">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-xs font-semibold text-amber-300 truncate">
-            {isAr ? mapConfig.nameAr : mapConfig.name}
-          </span>
-          <span className="text-slate-600">·</span>
-          <span className="text-[11px] text-slate-400 truncate">
-            {isAr
-              ? 'خريطة تفاعلية خارجية مدمجة بأمان مع نقاط المجتمع'
-              : 'Safe external map embed with companion community pins'}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setDrawerOpen((v) => !v)}
-            className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
-              drawerOpen
-                ? 'bg-amber-400 text-slate-950 border-amber-300'
-                : 'bg-white/5 hover:bg-white/10 text-slate-100 border-white/10'
-            }`}
-          >
-            <List className="w-3.5 h-3.5 shrink-0" />
-            <span>
-              {isAr
-                ? `نقاط ومسارات المجتمع (${markers.length})`
-                : `Community Pins & Routes (${markers.length})`}
+      {ui.showFilterBar && (
+        <div
+          className={`${
+            ui.showTopBar ? 'pt-[66px]' : 'pt-3'
+          } px-3 sm:px-4 pb-2 bg-slate-950/95 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 shrink-0 z-20`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs font-semibold truncate" style={{ color: effectiveTheme.accent }}>
+              {mapTitle}
             </span>
-          </button>
+            <span className="text-slate-600">·</span>
+            <span className="text-[11px] text-slate-400 truncate">
+              {t.exploreIframeSubtitle}
+            </span>
+          </div>
 
-          {validatedEmbed.valid && (
-            <a
-              href={validatedEmbed.normalized}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="min-h-[38px] px-3 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-xs font-bold text-sky-300 flex items-center gap-1.5"
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen((v) => !v)}
+              style={
+                drawerOpen
+                  ? { backgroundColor: effectiveTheme.accent, color: '#090d14', borderColor: effectiveTheme.accent }
+                  : undefined
+              }
+              className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                drawerOpen
+                  ? ''
+                  : 'bg-white/5 hover:bg-white/10 text-slate-100 border-white/10'
+              }`}
             >
-              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">
-                {isAr ? 'فتح في تبويب مستقل' : 'Open in New Tab'}
+              <List className="w-3.5 h-3.5 shrink-0" />
+              <span className="tabular-nums">
+                {t.exploreCommunityPinsBtn} ({displayedMarkers.length})
               </span>
-            </a>
-          )}
+            </button>
+
+            {activeEmbedUrl && (
+              <a
+                href={activeEmbedUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[38px] px-3 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-xs font-bold text-sky-300 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">
+                  {t.exploreOpenNewTab}
+                </span>
+              </a>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Main Split Area: Sandboxed Iframe + Optional Companion Drawer */}
       <div className="relative flex-1 min-h-0 flex overflow-hidden">
         <div className="flex-1 min-w-0 h-full relative bg-[#0b1018]">
-          {validatedEmbed.valid ? (
+          {activeEmbedUrl ? (
             <iframe
-              src={validatedEmbed.normalized}
-              title={isAr ? mapConfig.nameAr : mapConfig.name}
+              key={`${activeEmbedUrl}:${iframeReloadNonce}`}
+              src={activeEmbedUrl}
+              title={mapTitle}
               sandbox="allow-scripts allow-same-origin allow-popups"
               referrerPolicy="no-referrer-when-downgrade"
               loading="lazy"
+              onError={() => {
+                if (activeIframeIdx + 1 < iframeCandidates.urls.length) {
+                  setActiveIframeIdx((prev) => prev + 1);
+                }
+              }}
               className="w-full h-full border-0 bg-[#0b1018]"
             />
           ) : (
@@ -455,9 +675,9 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
               <div className="max-w-md rounded-2xl bg-slate-900 border border-rose-500/40 p-5 text-center space-y-2">
                 <AlertCircle className="w-7 h-7 text-rose-400 mx-auto" />
                 <p className="text-sm font-bold text-white">
-                  {isAr ? 'رابط التضمين غير صالح أو غير آمن' : 'Embed URL blocked for security'}
+                  {t.exploreBlockedEmbedTitle}
                 </p>
-                <p className="text-xs text-slate-400">{validatedEmbed.error}</p>
+                <p className="text-xs text-slate-400">{iframeCandidates.primaryError || t.exploreMapFallbackNotice}</p>
               </div>
             </div>
           )}
@@ -470,12 +690,12 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
             <div className="p-3 border-b border-white/10 space-y-2.5 shrink-0">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-white">
-                  {isAr ? 'لوحة المجتمع والاستكشاف' : 'Companion Community Hub'}
+                  {t.exploreCompanionTitle}
                 </h3>
                 <button
                   type="button"
                   onClick={() => setDrawerOpen(false)}
-                  aria-label={isAr ? 'إغلاق' : 'Close'}
+                  aria-label={t.dismissLabel}
                   className="min-w-[36px] min-h-[36px] rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 flex items-center justify-center cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -491,7 +711,7 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                   }`}
                 >
                   <MapPin className="w-3.5 h-3.5" />
-                  <span>{isAr ? `النقاط (${markers.length})` : `Pins (${markers.length})`}</span>
+                  <span>{t.exploreTabPins} ({markers.length})</span>
                 </button>
                 <button
                   type="button"
@@ -501,7 +721,7 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                   }`}
                 >
                   <RouteIcon className="w-3.5 h-3.5" />
-                  <span>{isAr ? `المسارات (${routes.length})` : `Routes (${routes.length})`}</span>
+                  <span>{t.exploreTabRoutes} ({routes.length})</span>
                 </button>
                 <button
                   type="button"
@@ -511,7 +731,7 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                   }`}
                 >
                   <Award className="w-3.5 h-3.5" />
-                  <span>{isAr ? 'المكتشفون' : 'Scores'}</span>
+                  <span>{t.exploreTabScores}</span>
                 </button>
               </div>
             </div>
@@ -530,7 +750,7 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                     className="w-full min-h-[42px] rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Plus className="w-4 h-4" />
-                    <span>{showAddForm ? (isAr ? 'إلغاء' : 'Cancel') : isAr ? 'إضافة نقطة أو سر جديد' : 'Add Companion Discovery'}</span>
+                    <span>{showAddForm ? t.exploreCancelBtn : t.exploreAddBtn}</span>
                   </button>
 
                   {showAddForm && (
@@ -542,7 +762,7 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                       >
                         {COMMUNITY_CATEGORIES.map((c) => (
                           <option key={c.id} value={c.id}>
-                            {isAr ? c.labelAr : c.labelEn}
+                            {getCategoryLabel(c.id, lang)}
                           </option>
                         ))}
                       </select>
@@ -552,7 +772,7 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                         maxLength={100}
                         value={draftTitle}
                         onChange={(e) => setDraftTitle(e.target.value)}
-                        placeholder={isAr ? 'عنوان السر أو الكنز...' : 'Discovery title...'}
+                        placeholder={t.exploreFormTitleLabel}
                         className="w-full min-h-[38px] px-2.5 rounded-lg bg-slate-950 border border-white/10 text-xs text-white"
                       />
                       <textarea
@@ -560,7 +780,7 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                         maxLength={600}
                         value={draftDescription}
                         onChange={(e) => setDraftDescription(e.target.value)}
-                        placeholder={isAr ? 'الوصف...' : 'Description...'}
+                        placeholder={t.exploreFormDescLabel}
                         className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-white/10 text-xs text-white resize-none"
                       />
                       <input
@@ -568,7 +788,7 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                         maxLength={500}
                         value={draftAccessGuide}
                         onChange={(e) => setDraftAccessGuide(e.target.value)}
-                        placeholder={isAr ? 'طريقة الوصول (اختياري)...' : 'How to reach (optional)...'}
+                        placeholder={t.exploreFormGuideLabel}
                         className="w-full min-h-[38px] px-2.5 rounded-lg bg-slate-950 border border-white/10 text-xs text-white"
                       />
                       <input
@@ -576,13 +796,13 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                         dir="ltr"
                         value={draftImageUrl}
                         onChange={(e) => setDraftImageUrl(e.target.value)}
-                        placeholder="Image https://... (optional)"
+                        placeholder={t.exploreFormImageLabel}
                         className="w-full min-h-[38px] px-2.5 rounded-lg bg-slate-950 border border-white/10 text-xs font-mono text-white"
                       />
                       <div className="flex items-center justify-between gap-2 bg-slate-950 rounded-lg px-2.5 py-1.5 border border-white/10">
                         <span className="text-[11px] font-bold text-slate-200 inline-flex items-center gap-1">
                           <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
-                          <span>{captchaChallenge.prompt}</span>
+                          <span dir="ltr">{captchaChallenge.prompt}</span>
                         </span>
                         <input
                           type="number"
@@ -599,12 +819,8 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                         className="w-full min-h-[40px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50"
                       >
                         {cooldownSeconds > 0
-                          ? isAr
-                            ? `انتظر ${cooldownSeconds}ث`
-                            : `Wait ${cooldownSeconds}s`
-                          : isAr
-                          ? 'حفظ النقطة'
-                          : 'Save Discovery'}
+                          ? `${t.exploreWaitPrefix} ${cooldownSeconds}${t.exploreWaitSuffix}`
+                          : t.exploreSaveBtn}
                       </button>
                     </form>
                   )}
@@ -614,14 +830,10 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
-                            <span>
-                              {isAr
-                                ? CATEGORY_META_BY_ID[selectedMarker.category]?.labelAr
-                                : CATEGORY_META_BY_ID[selectedMarker.category]?.labelEn}
-                            </span>
+                            <span>{getCategoryLabel(selectedMarker.category, lang)}</span>
                             {selectedMarker.pinned && (
                               <span className="text-sky-400 inline-flex items-center gap-0.5 font-bold">
-                                · <Pin className="w-3 h-3" /> {isAr ? 'مثبت' : 'Pinned'}
+                                · <Pin className="w-3 h-3" /> {t.explorePinnedLabel}
                               </span>
                             )}
                           </div>
@@ -643,7 +855,7 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                         <div className="rounded-xl bg-slate-950/75 border border-white/10 p-2.5 text-xs text-slate-300 space-y-1">
                           <div className="flex items-center gap-1 text-[11px] font-bold text-amber-300">
                             <Navigation className="w-3 h-3" />
-                            <span>{isAr ? 'طريقة الوصول' : 'How to Reach'}</span>
+                            <span>{t.exploreHowToReach}</span>
                           </div>
                           <p>{selectedMarker.accessGuide}</p>
                         </div>
@@ -695,22 +907,22 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                           type="text"
                           value={tipInput}
                           onChange={(e) => setTipInput(e.target.value)}
-                          placeholder={isAr ? 'أضف نصيحة...' : 'Add a quick tip...'}
+                          placeholder={t.exploreTipsPlaceholder}
                           className="flex-1 min-h-[34px] px-2.5 rounded-lg bg-slate-950 border border-white/10 text-xs text-white"
                         />
                         <button
                           type="submit"
                           className="px-3 rounded-lg bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
                         >
-                          {isAr ? 'إرسال' : 'Post'}
+                          {t.exploreTipsSend}
                         </button>
                       </form>
                       {localTips.length > 0 && (
                         <div className="space-y-1 max-h-24 overflow-y-auto">
-                          {localTips.map((t) => (
-                            <div key={t.id} className="text-[11px] bg-slate-950/60 rounded-lg px-2 py-1 text-slate-300">
-                              <span className="font-bold text-slate-200">{t.authorName}: </span>
-                              {t.text}
+                          {localTips.map((tItem) => (
+                            <div key={tItem.id} className="text-[11px] bg-slate-950/60 rounded-lg px-2 py-1 text-slate-300">
+                              <span className="font-bold text-slate-200">{tItem.authorName}: </span>
+                              {tItem.text}
                             </div>
                           ))}
                         </div>
@@ -718,24 +930,85 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                     </div>
                   )}
 
+                  {isRulerActive && (
+                    <div className="rounded-xl bg-slate-900/90 border border-white/15 p-2.5 space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 font-bold text-white">
+                          <Ruler className="w-3.5 h-3.5" style={{ color: effectiveTheme.accent }} />
+                          <span>{t.qcDistanceRulerBtn}</span>
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {rulerPinIds.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setRulerPinIds([])}
+                              className="text-[11px] text-slate-300 underline cursor-pointer"
+                            >
+                              {t.qcRulerClear}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsRulerActive(false);
+                              setRulerPinIds([]);
+                            }}
+                            className="text-slate-400 hover:text-white cursor-pointer"
+                            aria-label={t.dismissLabel}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-slate-300 font-mono tabular-nums">
+                        {!rulerPinPair.a && t.qcRulerPromptFirst}
+                        {rulerPinPair.a && !rulerPinPair.b && `${rulerPinPair.a.title} -> ${t.qcRulerPromptSecond}`}
+                        {rulerPinPair.a && rulerPinPair.b && (
+                          <span>
+                            {rulerPinPair.a.title} ↔ {rulerPinPair.b.title}:{' '}
+                            <b style={{ color: effectiveTheme.accent }}>{rulerPinPair.distance} u</b>
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                  )}
+
                   {/* Markers List */}
                   <div className="space-y-2">
-                    {markers.map((m) => {
+                    {displayedMarkers.map((m) => {
                       const status = getMarkerVerificationStatus(m.confirmCount, m.rejectCount);
-                      const cat = CATEGORY_META_BY_ID[m.category];
+                      const rulerIdx = rulerPinIds.indexOf(m.id);
                       return (
                         <button
                           key={m.id}
                           type="button"
-                          onClick={() => setSelectedMarkerId(m.id)}
+                          onClick={() => {
+                            if (isRulerActive) {
+                              setRulerPinIds((prev) => {
+                                if (prev.includes(m.id)) return prev.filter((id) => id !== m.id);
+                                if (prev.length >= 2) return [prev[1], m.id];
+                                return [...prev, m.id];
+                              });
+                              return;
+                            }
+                            setSelectedMarkerId(m.id);
+                          }}
+                          style={
+                            rulerIdx >= 0
+                              ? { borderColor: effectiveTheme.accent }
+                              : undefined
+                          }
                           className={`w-full text-start rounded-xl p-3 border transition-colors cursor-pointer space-y-1 ${
-                            selectedMarkerId === m.id
+                            selectedMarkerId === m.id || rulerIdx >= 0
                               ? 'bg-slate-900 border-amber-400/50'
                               : 'bg-slate-900/55 border-white/10 hover:border-white/25'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-white truncate">{m.title}</span>
+                            <span className="text-xs font-bold text-white truncate">
+                              {rulerIdx >= 0 ? `[P${rulerIdx + 1}] ` : ''}
+                              {m.title}
+                            </span>
                             {status === 'verified' ? (
                               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                             ) : (
@@ -743,7 +1016,7 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                             )}
                           </div>
                           <div className="text-[11px] text-slate-400 tabular-nums">
-                            {isAr ? cat?.labelAr : cat?.labelEn} · ✅ {m.confirmCount} · {m.authorName}
+                            {getCategoryLabel(m.category, lang)} · ✅ {m.confirmCount} · {m.authorName}
                           </div>
                         </button>
                       );
@@ -761,7 +1034,7 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                     className="w-full min-h-[42px] rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
                   >
                     <RouteIcon className="w-4 h-4" />
-                    <span>{isAr ? 'إنشاء مسار استكشاف (3–5 نقاط)' : 'Create Route (3–5 stops)'}</span>
+                    <span>{t.exploreRouteCreateBtn}</span>
                   </button>
 
                   {showRouteForm && (
@@ -772,7 +1045,7 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                         maxLength={90}
                         value={routeTitle}
                         onChange={(e) => setRouteTitle(e.target.value)}
-                        placeholder={isAr ? 'اسم المسار (مثال: مسار الكنوز)' : 'Route title...'}
+                        placeholder={t.exploreRouteTitlePlaceholder}
                         className="w-full min-h-[38px] px-2.5 rounded-lg bg-slate-950 border border-white/10 text-xs text-white"
                       />
                       <input
@@ -780,11 +1053,11 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                         maxLength={280}
                         value={routeDesc}
                         onChange={(e) => setRouteDesc(e.target.value)}
-                        placeholder={isAr ? 'وصف المسار...' : 'Short description...'}
+                        placeholder={t.exploreRouteDescPlaceholder}
                         className="w-full min-h-[38px] px-2.5 rounded-lg bg-slate-950 border border-white/10 text-xs text-white"
                       />
                       <div className="text-[11px] text-slate-400">
-                        {isAr ? `اختر 3 إلى 5 نقاط (${routeMarkerIds.length}/5):` : `Pick 3–5 markers (${routeMarkerIds.length}/5):`}
+                        {t.exploreRoutePickMarkers} ({routeMarkerIds.length}/5)
                       </div>
                       <div className="max-h-36 overflow-y-auto space-y-1">
                         {markers.map((m) => {
@@ -820,14 +1093,14 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                         disabled={submitting || routeMarkerIds.length < 3 || routeTitle.trim().length < 2}
                         className="w-full min-h-[38px] rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-40"
                       >
-                        {isAr ? 'حفظ المسار' : 'Save Route'}
+                        {t.exploreRouteSaveBtn}
                       </button>
                     </form>
                   )}
 
                   {routes.length === 0 ? (
                     <p className="text-xs text-slate-400 text-center py-6">
-                      {isAr ? 'لا توجد مسارات استكشاف لهذه الخريطة بعد.' : 'No exploration routes yet.'}
+                      {t.exploreRouteEmpty}
                     </p>
                   ) : (
                     routes.map((rt) => (
@@ -878,9 +1151,7 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
               {companionTab === 'explorers' && (
                 <div className="space-y-3">
                   <div className="rounded-xl bg-slate-900 border border-white/10 p-3 text-xs text-slate-300">
-                    {isAr
-                      ? 'يكسب اللاعب 10 نقاط لكل علامة مؤكدة (5+ أصوات)، ونقطتين لكل علامة نشطة، ونقطة لكل نصيحة.'
-                      : 'Explorers earn 10 pts per verified pin (5+ confirms), 2 pts per active pin, and 1 pt per tip.'}
+                    {t.explorePointsRules}
                   </div>
                   {leaderboard.map((entry, idx) => (
                     <div
@@ -894,14 +1165,12 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                         <div className="min-w-0">
                           <div className="text-xs font-bold text-white truncate">{entry.authorName}</div>
                           <div className="text-[11px] text-slate-400 tabular-nums">
-                            {isAr
-                              ? `${entry.verifiedCount} مؤكدة · ${entry.markersCount} علامة`
-                              : `${entry.verifiedCount} verified · ${entry.markersCount} pins`}
+                            {entry.verifiedCount} {t.hubVerifiedUnit} · {entry.markersCount} {t.explorePinsLabel}
                           </div>
                         </div>
                       </div>
                       <span className="text-sm font-mono font-bold text-emerald-400 tabular-nums shrink-0">
-                        {entry.points} {isAr ? 'نقطة' : 'pts'}
+                        {entry.points} {t.explorePointsUnit}
                       </span>
                     </div>
                   ))}

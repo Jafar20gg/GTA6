@@ -232,3 +232,38 @@ html[lang="ar"] button, html[lang="ar"] input, html[lang="ar"] select, html[lang
   width: 20px;
   height: 20px;
 }
+
+/* ---- Per-Game Theme Token Surfaces ---- */
+.game-theme-surface {
+  background-color: var(--game-surface, #070b11);
+  border-color: var(--game-border, rgba(255, 255, 255, 0.12));
+  border-radius: var(--game-radius-card, 8px);
+  box-shadow: var(--game-shadow, none);
+}
+
+.game-theme-card {
+  background-color: var(--game-surface-elevated, #0f172a);
+  border: 1px solid var(--game-border, rgba(255, 255, 255, 0.12));
+  border-radius: var(--game-radius-card, 8px);
+  box-shadow: var(--game-shadow, none);
+}
+
+.game-theme-card[data-double-frame='true'] {
+  outline: 1px solid rgba(217, 119, 6, 0.24);
+  outline-offset: -4px;
+}
+
+.game-theme-card[data-tactical-grid='true'] {
+  background-image:
+    linear-gradient(to right, rgba(56, 189, 248, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(56, 189, 248, 0.04) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marker-pulse-weapon,
+  .marker-pulse-target {
+    animation: none !important;
+  }
+}
+

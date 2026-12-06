@@ -1,8 +1,18 @@
+export type PlatformLocale = 'ar' | 'en' | 'fr' | 'es' | 'tr';
+
 export type GameId = 'arma_reforger' | 'gta6' | 'rdr2' | 'elden_ring' | (string & {});
 
 export type GameWorkspaceMode = 'tactical_fcs' | 'community_explore';
 
 export type MapSourceType = 'image_url' | 'xyz_tiles' | 'uploaded_image' | 'iframe_embed';
+
+export type MapBackupSourceType = 'image_url' | 'xyz_tiles' | 'iframe_embed';
+
+export interface MapBackupSource {
+  sourceType: MapBackupSourceType;
+  sourceUrl: string;
+  label?: string;
+}
 
 export type CommunityMarkerCategory =
   | 'secret'
@@ -21,9 +31,11 @@ export interface ExploreMapConfig {
   name: string;
   nameAr: string;
   dataFile?: string;
+  dataFiles?: string[];
   sourceType?: MapSourceType;
   imageUrl: string;
   sourceUrl?: string;
+  backupSources?: MapBackupSource[];
   coordWidth: number;
   coordHeight: number;
   minZoom?: number;
@@ -39,6 +51,44 @@ export interface ExploreMapConfig {
   updatedAtMs?: number;
 }
 
+export type GameThemePreset =
+  | 'auto'
+  | 'arma_tactical'
+  | 'gta_vice'
+  | 'rdr_frontier'
+  | 'elden_gold';
+
+export type QuickMenuCorner = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
+
+export interface ExploreQuickUiSettings {
+  showTopBar: boolean;
+  showFilterBar: boolean;
+  showZoomControls: boolean;
+  showRoutesBar: boolean;
+  showBottomControls: boolean;
+  showCompanionDrawer: boolean;
+  menuButtonPosition: QuickMenuCorner;
+  menuButtonSize: 'sm' | 'md' | 'lg';
+}
+
+export interface GameThemeTokens {
+  preset: GameThemePreset;
+  accent: string;
+  accentSecondary: string;
+  accentContrast: string;
+  surface: string;
+  surfaceElevated: string;
+  surfaceTint: string;
+  border: string;
+  borderSubtle: string;
+  isDoubleFrame: boolean;
+  isTacticalGrid: boolean;
+  radiusCard: string;
+  radiusControl: string;
+  radiusDrawer: string;
+  cardShadow: string;
+}
+
 export interface GameDefinition {
   id: GameId;
   name: string;
@@ -48,6 +98,7 @@ export interface GameDefinition {
   description?: string;
   descriptionAr?: string;
   accentColor?: string;
+  themePreset?: GameThemePreset;
   sortOrder?: number;
   isBuiltIn?: boolean;
   authorUid?: string;
@@ -177,3 +228,51 @@ export interface PlatformSearchResult {
   kind: 'poi' | 'tactical_marker' | 'community_marker';
   category?: CommunityMarkerCategory;
 }
+
+export type NewsCategory = 'update' | 'event' | 'promo' | 'secret' | 'guide';
+
+export type LocalizedTextMap = Partial<Record<PlatformLocale, string>> & {
+  en: string;
+  ar: string;
+};
+
+export interface GameNewsItem {
+  id: string;
+  gameId: string;
+  category: NewsCategory;
+  title: LocalizedTextMap;
+  summary: LocalizedTextMap;
+  imageUrl?: string;
+  linkUrl?: string;
+  publishedAt: string;
+  pinned?: boolean;
+  aiGenerated?: boolean;
+  sourceScope?: 'static' | 'local' | 'cloud';
+}
+
+export interface StaticNewsFile {
+  schemaVersion: 1;
+  updatedAt: string;
+  items: GameNewsItem[];
+}
+
+export interface GitHubSyncSettings {
+  owner: string;
+  repo: string;
+  branch: string;
+  autoSyncOnSave: boolean;
+}
+
+export interface GeminiSuggestionResult {
+  newsItems?: GameNewsItem[];
+  suggestedMarkers?: Array<{
+    title: string;
+    description: string;
+    accessGuide?: string;
+    category: CommunityMarkerCategory;
+    x: number;
+    z: number;
+  }>;
+  suggestedSources?: MapBackupSource[];
+}
+

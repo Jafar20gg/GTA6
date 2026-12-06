@@ -211,6 +211,11 @@
           "type": "string",
           "pattern": "^#[0-9a-fA-F]{3,8}$"
         },
+        "themePreset": {
+          "type": "string",
+          "enum": ["auto", "arma_tactical", "gta_vice", "rdr_frontier", "elden_gold"],
+          "description": "Visual theme preset or auto-derived from accentColor"
+        },
         "sortOrder": {
           "type": "integer"
         },
@@ -288,6 +293,14 @@
           "type": "string",
           "minLength": 0,
           "maxLength": 1000
+        },
+        "backupSources": {
+          "type": "array",
+          "description": "Up to 8 ordered auto-fallback map source descriptors (image_url, xyz_tiles, iframe_embed)"
+        },
+        "dataFiles": {
+          "type": "array",
+          "description": "Up to 8 static or HTTPS JSON feed URLs merged without duplication"
         },
         "coordWidth": {
           "type": "number"
@@ -483,6 +496,20 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["visitsCount", "autoDeletedCount", "updatedBy", "updatedAt"]
+    },
+    "PlatformNewsConfig": {
+      "title": "PlatformNewsConfig",
+      "description": "Owner-managed multilingual game news and event feed stored in platform_config/news.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "description": "Up to 40 multilingual GameNewsItem entries (ar, en, fr, es, tr)"
+        },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["items", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -532,7 +559,7 @@
       "schema": {
         "$ref": "#/entities/PlatformCatalogConfig"
       },
-      "description": "Shared platform catalog ordering (`catalog`), owner multi-slot ad settings (`ads`), and counters (`stats`)."
+      "description": "Shared platform catalog ordering (`catalog`), owner multi-slot ad settings (`ads`), multilingual news feed (`news`), and counters (`stats`)."
     }
   }
 }

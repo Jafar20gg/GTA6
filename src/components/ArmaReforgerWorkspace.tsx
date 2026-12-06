@@ -16,7 +16,8 @@ import {
   WeaponTunings,
   AppExportData,
 } from '../types';
-import { PlatformSearchResult } from '../types/multigame';
+import { GameThemeTokens, PlatformLocale, PlatformSearchResult } from '../types/multigame';
+import { getThemeCssVariables, resolveGameTheme } from '../services/gameThemeService';
 import { applyTuningToCharges } from '../services/ballisticsCalculator';
 import { StorageService } from '../services/storageService';
 import { useStorageConsent, grantStorage, denyStorage } from '../services/storageConsent';
@@ -37,6 +38,9 @@ import { MobileBottomBar } from './MobileBottomBar';
 interface ArmaReforgerWorkspaceProps {
   langOverride?: 'en' | 'ar';
   onLanguageChange?: (lang: 'en' | 'ar') => void;
+  platformLang?: PlatformLocale;
+  onSelectPlatformLang?: (next: PlatformLocale) => void;
+  themeTokens?: GameThemeTokens;
   externalTerrainId?: TerrainId;
   onTerrainChange?: (id: TerrainId) => void;
   focusRequest?: { x: number; z: number; seq: number } | null;
@@ -46,6 +50,9 @@ interface ArmaReforgerWorkspaceProps {
 export const ArmaReforgerWorkspace: React.FC<ArmaReforgerWorkspaceProps> = ({
   langOverride,
   onLanguageChange,
+  platformLang,
+  onSelectPlatformLang,
+  themeTokens: externalThemeTokens,
   externalTerrainId,
   onTerrainChange,
   focusRequest,
@@ -468,8 +475,22 @@ export const ArmaReforgerWorkspace: React.FC<ArmaReforgerWorkspaceProps> = ({
     document.documentElement.dir = isAr ? 'rtl' : 'ltr';
   }, [settings.language, isAr]);
 
+  const armaTheme = useMemo(
+    () =>
+      externalThemeTokens ||
+      resolveGameTheme({
+        id: 'arma_reforger',
+        mode: 'tactical_fcs',
+        accentColor: '#38bdf8',
+        themePreset: 'arma_tactical',
+      }),
+    [externalThemeTokens],
+  );
+  const armaThemeVars = useMemo(() => getThemeCssVariables(armaTheme), [armaTheme]);
+
   return (
     <div
+      style={armaThemeVars}
       className={`flex flex-col flex-1 min-h-0 w-full overflow-hidden bg-slate-950 font-sans ${themeClass} ${
         settings.visibility.showHeader ? 'pt-[62px] sm:pt-[64px]' : ''
       }`}
@@ -533,6 +554,11 @@ export const ArmaReforgerWorkspace: React.FC<ArmaReforgerWorkspaceProps> = ({
         isOpen={isThreeDotOpen}
         onToggle={() => setIsThreeDotOpen((v) => !v)}
         onClose={() => setIsThreeDotOpen(false)}
+        mode="tactical_fcs"
+        gameName="Arma Reforger"
+        themeTokens={armaTheme}
+        platformLang={platformLang || settings.language}
+        onSelectPlatformLang={onSelectPlatformLang}
         settings={settings}
         onUpdateSettings={handleUpdateSettings}
         onQuickMapOnly={handleQuickMapOnly}
@@ -589,6 +615,8 @@ export const ArmaReforgerWorkspace: React.FC<ArmaReforgerWorkspaceProps> = ({
             placementMode={placementMode}
             onSetPlacementMode={setPlacementMode}
             onCommitPosition={handleCommitPosition}
+            isRulerActive={isRulerActive}
+            onSetRulerActive={setIsRulerActive}
             chargeMinRange={chargeMinRange}
             chargeMaxRange={chargeMaxRange}
             inRange={solution.inRange}

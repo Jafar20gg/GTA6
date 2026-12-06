@@ -21,22 +21,41 @@ import {
   ExplorationRoute,
   ExploreMapConfig,
   GameDefinition,
+  GameNewsItem,
+  GameThemePreset,
+  MapBackupSource,
   MapSourceType,
   PlatformStats,
   StaticGamesCatalogFile,
   StaticMapFile,
 } from '../types/multigame';
+
+const VALID_THEME_PRESETS: readonly GameThemePreset[] = [
+  'auto',
+  'arma_tactical',
+  'gta_vice',
+  'rdr_frontier',
+  'elden_gold',
+];
+
+function sanitizeThemePreset(raw: unknown): GameThemePreset | undefined {
+  return typeof raw === 'string' && VALID_THEME_PRESETS.includes(raw as GameThemePreset)
+    ? (raw as GameThemePreset)
+    : undefined;
+}
 import { handleFirestoreError, OperationType } from './communityMarkersService';
 import {
   getCachedMapBlobUrl,
   PreparedUploadedImage,
   reassembleChunksToObjectUrl,
+  sanitizeBackupSources,
 } from './mapImageService';
 import {
   adsConfigToSlotList,
   adSlotsToAdsConfig,
   getStaticMapJsonPath,
   normalizeAdSlots,
+  normalizeNewsItem,
   resolveRelativeAssetUrl,
 } from './staticDataService';
 
@@ -112,6 +131,7 @@ export function subscribeToCustomGames(
       const list: GameDefinition[] = [];
       snap.forEach((docSnap) => {
         const d = docSnap.data();
+        const themePreset = sanitizeThemePreset(d.themePreset);
         list.push({
           id: String(d.gameId || docSnap.id),
           name: String(d.name || 'Custom Game'),
@@ -121,6 +141,7 @@ export function subscribeToCustomGames(
           description: String(d.description || ''),
           descriptionAr: String(d.descriptionAr || ''),
           accentColor: String(d.accentColor || '#fbbf24'),
+          ...(themePreset ? { themePreset } : {}),
           sortOrder: Number.isFinite(Number(d.sortOrder)) ? Number(d.sortOrder) : 50,
           isBuiltIn: false,
           authorUid: String(d.authorUid || ''),
@@ -157,6 +178,10 @@ export function subscribeToCustomMaps(
         const d = docSnap.data();
         const sourceType = (d.sourceType as MapSourceType) || 'image_url';
         const sourceUrl = String(d.sourceUrl || '');
+        const backupSources = sanitizeBackupSources(d.backupSources);
+        const dataFiles = Array.isArray(d.dataFiles)
+          ? d.dataFiles.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 8)
+          : [];
         list.push({
           mapId: String(d.mapId || docSnap.id),
           gameId: String(d.gameId || 'gta6'),
@@ -167,6 +192,8 @@ export function subscribeToCustomMaps(
           sourceType,
           sourceUrl,
           imageUrl: sourceUrl,
+          ...(backupSources.length > 0 ? { backupSources } : {}),
+          ...(dataFiles.length > 0 ? { dataFiles } : {}),
           coordWidth: Number(d.coordWidth) || 5000,
           coordHeight: Number(d.coordHeight) || 5000,
           minZoom: Number.isFinite(Number(d.minZoom)) ? Number(d.minZoom) : -3,
@@ -250,6 +277,7 @@ export interface SaveCustomGameInput {
   description: string;
   descriptionAr: string;
   accentColor: string;
+  themePreset?: GameThemePreset;
   sortOrder: number;
 }
 
@@ -260,6 +288,7 @@ export async function saveCustomGame(
   const isEdit = Boolean(input.gameId);
   const gameId = input.gameId || slugifyId(input.name, 'game');
   const path = `custom_games/${gameId}`;
+  const themePreset = sanitizeThemePreset(input.themePreset) || 'auto';
 
   try {
     if (isEdit) {
@@ -277,6 +306,7 @@ export async function saveCustomGame(
         description: input.description.trim().slice(0, 300),
         descriptionAr: input.descriptionAr.trim().slice(0, 300),
         accentColor: /^#[0-9a-fA-F]{3,8}$/.test(input.accentColor) ? input.accentColor : '#fbbf24',
+        themePreset,
         sortOrder: Math.max(0, Math.min(10000, Math.round(input.sortOrder))),
         authorUid: existing.authorUid,
         createdAt: existing.createdAt,
@@ -292,6 +322,7 @@ export async function saveCustomGame(
         description: input.description.trim().slice(0, 300),
         descriptionAr: input.descriptionAr.trim().slice(0, 300),
         accentColor: /^#[0-9a-fA-F]{3,8}$/.test(input.accentColor) ? input.accentColor : '#fbbf24',
+        themePreset,
         sortOrder: Math.max(0, Math.min(10000, Math.round(input.sortOrder))),
         authorUid: user.uid,
         createdAt: serverTimestamp(),
@@ -323,6 +354,8 @@ export interface CreateExternalMapInput {
   descriptionAr: string;
   sourceType: 'image_url' | 'xyz_tiles' | 'iframe_embed';
   sourceUrl: string;
+  backupSources?: MapBackupSource[];
+  dataFiles?: string[];
   coordWidth: number;
   coordHeight: number;
   minZoom: number;
@@ -337,6 +370,13 @@ export async function createExternalCustomMap(
 ): Promise<string> {
   const mapId = slugifyId(input.name, 'map');
   const path = `custom_maps/${mapId}`;
+  const cleanBackups = sanitizeBackupSources(input.backupSources || []);
+  const cleanDataFiles = Array.isArray(input.dataFiles)
+    ? input.dataFiles
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && !s.includes('..') && (/^https?:\/\//i.test(s) || s.startsWith('./')))
+        .slice(0, 8)
+    : [];
 
   try {
     await setDoc(doc(db, 'custom_maps', mapId), {
@@ -348,6 +388,8 @@ export async function createExternalCustomMap(
       descriptionAr: input.descriptionAr.trim().slice(0, 300),
       sourceType: input.sourceType,
       sourceUrl: input.sourceUrl.trim().slice(0, 1000),
+      ...(cleanBackups.length > 0 ? { backupSources: cleanBackups } : {}),
+      ...(cleanDataFiles.length > 0 ? { dataFiles: cleanDataFiles } : {}),
       coordWidth: Math.max(100, Math.min(10000, Math.round(input.coordWidth))),
       coordHeight: Math.max(100, Math.min(10000, Math.round(input.coordHeight))),
       minZoom: Math.max(-6, Math.min(4, Math.round(input.minZoom))),
@@ -543,6 +585,7 @@ export function buildStaticGamesCatalogJson(
       description: g.description || '',
       descriptionAr: g.descriptionAr || '',
       accentColor: g.accentColor || (g.mode === 'tactical_fcs' ? '#38bdf8' : '#fbbf24'),
+      ...(g.themePreset ? { themePreset: g.themePreset } : {}),
       sortOrder: idx,
       isBuiltIn: Boolean(g.isBuiltIn),
       mode: g.mode,
@@ -555,9 +598,13 @@ export function buildStaticGamesCatalogJson(
               name: m.name,
               nameAr: m.nameAr,
               dataFile: getStaticMapJsonPath(m.gameId, m.mapId, m.dataFile),
+              ...(m.dataFiles && m.dataFiles.length > 0 ? { dataFiles: m.dataFiles } : {}),
               sourceType: m.sourceType || 'image_url',
               imageUrl: m.sourceUrl || m.imageUrl,
               sourceUrl: m.sourceUrl || m.imageUrl,
+              ...(m.backupSources && m.backupSources.length > 0
+                ? { backupSources: sanitizeBackupSources(m.backupSources) }
+                : {}),
               coordWidth: m.coordWidth,
               coordHeight: m.coordHeight,
               ...(m.minZoom !== undefined ? { minZoom: m.minZoom } : {}),
@@ -591,9 +638,13 @@ export function buildStaticMapFileJson(
       name: mapConfig.name,
       nameAr: mapConfig.nameAr,
       dataFile: getStaticMapJsonPath(mapConfig.gameId, mapConfig.mapId, mapConfig.dataFile),
+      ...(mapConfig.dataFiles && mapConfig.dataFiles.length > 0 ? { dataFiles: mapConfig.dataFiles } : {}),
       sourceType: mapConfig.sourceType || 'image_url',
       imageUrl: mapConfig.sourceUrl || mapConfig.imageUrl,
       sourceUrl: mapConfig.sourceUrl || mapConfig.imageUrl,
+      ...(mapConfig.backupSources && mapConfig.backupSources.length > 0
+        ? { backupSources: sanitizeBackupSources(mapConfig.backupSources) }
+        : {}),
       coordWidth: mapConfig.coordWidth,
       coordHeight: mapConfig.coordHeight,
       ...(mapConfig.minZoom !== undefined ? { minZoom: mapConfig.minZoom } : {}),
@@ -869,4 +920,64 @@ export async function incrementCloudVisitCount(user: User | null): Promise<void>
     // Non-blocking telemetry update
   }
 }
+
+export function subscribeToNewsFeed(
+  onUpdate: (items: GameNewsItem[]) => void,
+): () => void {
+  const ref = doc(db, 'platform_config', 'news');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) return;
+      const rawItems = snap.data()?.items;
+      if (!Array.isArray(rawItems)) return;
+      const cleaned = rawItems
+        .slice(0, 40)
+        .map((item, idx) => normalizeNewsItem({ ...item, sourceScope: 'cloud' }, idx))
+        .filter((x): x is GameNewsItem => Boolean(x));
+      onUpdate(cleaned);
+    },
+    () => {
+      // Non-blocking news fallback
+    },
+  );
+}
+
+export async function saveNewsFeedToCloud(
+  items: GameNewsItem[],
+  user: User | null,
+): Promise<{ cloudSaved: boolean }> {
+  if (!user || !user.email || user.email.toLowerCase() !== 'jafar20gg@gmail.com') {
+    return { cloudSaved: false };
+  }
+  const path = 'platform_config/news';
+  const cleaned = items
+    .slice(0, 40)
+    .map((item, idx) => normalizeNewsItem(item, idx))
+    .filter((x): x is GameNewsItem => Boolean(x))
+    .map((n) => ({
+      id: n.id,
+      gameId: n.gameId,
+      category: n.category,
+      title: n.title,
+      summary: n.summary,
+      imageUrl: n.imageUrl || '',
+      linkUrl: n.linkUrl || '',
+      publishedAt: n.publishedAt,
+      pinned: Boolean(n.pinned),
+      aiGenerated: Boolean(n.aiGenerated),
+    }));
+
+  try {
+    await setDoc(doc(db, 'platform_config', 'news'), {
+      items: cleaned,
+      updatedBy: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+    return { cloudSaved: true };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 

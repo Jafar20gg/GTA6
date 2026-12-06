@@ -1,55 +1,81 @@
-import React from 'react';
-import { 
-  AppCustomizationSettings, 
-  InterfaceVisibilitySettings,
-  MapOverlaySettings
-} from '../types';
-import { resetWidgetLayout, setWidgetLayout, useWidgetLayout, MIN_SCALE, MAX_SCALE } from '../services/widgetLayout';
-import { TRANSLATIONS } from '../locales/translations';
-import { 
-  MoreVertical, 
-  X, 
-  Map as MapIcon, 
-  Maximize2, 
-  Minimize2, 
-  RotateCcw, 
-  Ruler, 
-  Wind, 
-  Crosshair, 
-  Settings, 
-  Globe, 
-  Check, 
-  Sliders, 
-  Eye, 
-  EyeOff, 
-  Layers, 
-  MapPin, 
-  Activity, 
-  HelpCircle,
-  Sparkles,
-  Shield,
+import React, { useMemo, useState } from 'react';
+import {
+  Activity,
+  Award,
+  BookmarkCheck,
+  BookOpen,
+  Check,
+  ChevronDown,
+  ChevronUp,
   Compass,
-  Info
+  Crosshair,
+  Eye,
+  EyeOff,
+  Filter,
+  Info,
+  MapPin,
+  MoreVertical,
+  PanelRight,
+  RotateCcw,
+  Route as RouteIcon,
+  Ruler,
+  Settings,
+  Wind,
+  X,
 } from 'lucide-react';
+import {
+  AppCustomizationSettings,
+  InterfaceVisibilitySettings,
+  MapOverlaySettings,
+} from '../types';
+import {
+  ExploreQuickUiSettings,
+  GameThemeTokens,
+  GameWorkspaceMode,
+  PlatformLocale,
+  QuickMenuCorner,
+} from '../types/multigame';
+import { getPlatformText, isRtlLocale } from '../i18n/platformI18n';
+import {
+  getThemeCssVariables,
+  resolveGameTheme,
+} from '../services/gameThemeService';
+import {
+  MAX_SCALE,
+  MIN_SCALE,
+  setWidgetLayout,
+  useWidgetLayout,
+} from '../services/widgetLayout';
+import { TRANSLATIONS } from '../locales/translations';
+import { LanguageSelector } from './LanguageSelector';
 
 interface ThreeDotMenuProps {
   isOpen: boolean;
   onToggle: () => void;
   onClose: () => void;
-  settings: AppCustomizationSettings;
-  onUpdateSettings: (updated: Partial<AppCustomizationSettings>) => void;
+  /** Workspace mode separation: Arma tactical FCS vs open-world community explore */
+  mode?: GameWorkspaceMode;
+  gameName?: string;
+  themeTokens?: GameThemeTokens;
+  platformLang?: PlatformLocale;
+  onSelectPlatformLang?: (next: PlatformLocale) => void;
+  /** Common Display Mode & Action Callbacks */
   onQuickMapOnly: () => void;
   onQuickShowAll: () => void;
   onQuickRestoreDefault: () => void;
-  onOpenFullSettings: () => void;
-  onToggleFcs: () => void;
-  isFcsOpen: boolean;
-  onToggleWeather: () => void;
-  isWeatherOpen: boolean;
   onToggleRuler: () => void;
   isRulerActive: boolean;
   onFitMission: () => void;
-  onToggleLang: () => void;
+  lang: 'en' | 'ar';
+  /** Arma Reforger Tactical Props (optional in Explore mode) */
+  settings?: AppCustomizationSettings;
+  onUpdateSettings?: (updated: Partial<AppCustomizationSettings>) => void;
+  onOpenFullSettings?: () => void;
+  onToggleFcs?: () => void;
+  isFcsOpen?: boolean;
+  onToggleWeather?: () => void;
+  isWeatherOpen?: boolean;
+  onToggleLang?: () => void;
   onOpenMortarInfo?: () => void;
   onOpenDiagnostics?: () => void;
   onOpenHelp?: () => void;
@@ -58,33 +84,114 @@ interface ThreeDotMenuProps {
   onUpdateOverlays?: (patch: Partial<MapOverlaySettings>) => void;
   storageAllowed?: boolean;
   onSetStorage?: (allow: boolean) => void;
-  lang: 'en' | 'ar';
+  /** Explore / Iframe Workspace Props */
+  exploreUi?: ExploreQuickUiSettings;
+  onUpdateExploreUi?: (patch: Partial<ExploreQuickUiSettings>) => void;
+  isExploreFiltersOpen?: boolean;
+  onToggleExploreFilters?: () => void;
+  isMyMarkersOnly?: boolean;
+  onToggleMyMarkers?: () => void;
+  isExploreRoutesOpen?: boolean;
+  onToggleExploreRoutes?: () => void;
+  isExploreScoresOpen?: boolean;
+  onToggleExploreScores?: () => void;
+  isIframeWorkspace?: boolean;
 }
 
-/** One row for a floating widget: show/hide switch + size slider */
-const WidgetRow: React.FC<{ id: string; label: string; on: boolean; onChange: (v: boolean) => void; isAr: boolean }> = ({ id, label, on, onChange, isAr }) => {
-  const layout = useWidgetLayout(id);
+interface SwitchRowProps {
+  label: string;
+  checked: boolean;
+  onToggle: () => void;
+  accentColor: string;
+  controlRadius: string;
+}
+
+const SwitchRow: React.FC<SwitchRowProps> = ({
+  label,
+  checked,
+  onToggle,
+  accentColor,
+  controlRadius,
+}) => (
+  <button
+    type="button"
+    onClick={onToggle}
+    style={{ borderRadius: controlRadius }}
+    className="w-full min-h-[40px] px-2.5 py-2 bg-white/[0.03] hover:bg-white/[0.06] border border-white/10 flex items-center justify-between gap-2 text-start transition-colors cursor-pointer"
+  >
+    <span className="text-xs text-slate-200 font-medium truncate">{label}</span>
+    <span
+      dir="ltr"
+      style={checked ? { backgroundColor: accentColor } : undefined}
+      className={`w-9 h-5 rounded-full p-0.5 flex items-center shrink-0 transition-colors ${
+        checked ? 'justify-end' : 'bg-slate-700 justify-start'
+      }`}
+    >
+      <span className="w-4 h-4 rounded-full bg-white shadow-sm block" />
+    </span>
+  </button>
+);
+
+const CompassControlRow: React.FC<{
+  label: string;
+  on: boolean;
+  onChange: (v: boolean) => void;
+  isAr: boolean;
+  accentColor: string;
+  controlRadius: string;
+}> = ({ label, on, onChange, isAr, accentColor, controlRadius }) => {
+  const layout = useWidgetLayout('compass');
+  const pct = Math.round(layout.scale * 100);
+
   return (
-    <div className="p-2 rounded-lg bg-slate-950/40 border border-slate-800/80 space-y-2">
-      <div onClick={() => onChange(!on)} className="flex items-center justify-between cursor-pointer">
-        <span className="text-xs text-slate-200 font-semibold select-none">{label}</span>
-        <div className={`w-9 h-5 rounded-full transition-colors p-0.5 flex items-center ${on ? 'bg-sky-500 justify-end' : 'bg-slate-700 justify-start'}`} dir="ltr">
-          <div className="w-4 h-4 rounded-full bg-white shadow-md"></div>
-        </div>
-      </div>
+    <div
+      style={{ borderRadius: controlRadius }}
+      className="px-2.5 py-2 bg-white/[0.03] border border-white/10 space-y-2"
+    >
+      <button
+        type="button"
+        onClick={() => onChange(!on)}
+        className="w-full flex items-center justify-between gap-2 cursor-pointer"
+      >
+        <span className="text-xs text-slate-200 font-semibold">{label}</span>
+        <span
+          dir="ltr"
+          style={on ? { backgroundColor: accentColor } : undefined}
+          className={`w-9 h-5 rounded-full p-0.5 flex items-center shrink-0 transition-colors ${
+            on ? 'justify-end' : 'bg-slate-700 justify-start'
+          }`}
+        >
+          <span className="w-4 h-4 rounded-full bg-white shadow-sm block" />
+        </span>
+      </button>
+
       {on && (
-        <div className="flex items-center gap-2" dir="ltr">
-          <span className="text-[10px] text-slate-500 shrink-0">{isAr ? 'الحجم' : 'Size'}</span>
+        <div className="flex items-center gap-2 pt-0.5" dir="ltr">
+          <span className="text-[11px] text-slate-400 shrink-0">
+            {isAr ? 'الحجم:' : 'Size:'}
+          </span>
           <input
             type="range"
             min={MIN_SCALE}
             max={MAX_SCALE}
             step={0.05}
             value={layout.scale}
-            onChange={(e) => setWidgetLayout(id, { scale: Number(e.target.value) })}
-            className="flex-1 accent-sky-500"
+            onChange={(e) => setWidgetLayout('compass', { scale: Number(e.target.value) })}
+            style={{ accentColor }}
+            className="flex-1 cursor-pointer"
           />
-          <span className="text-[10px] font-mono text-slate-400 w-9 text-end">{Math.round(layout.scale * 100)}%</span>
+          <span className="text-[11px] font-mono tabular-nums text-slate-200 w-10 text-end">
+            {pct}%
+          </span>
+          <button
+            type="button"
+            onClick={() => setWidgetLayout('compass', { scale: 1 })}
+            aria-label={isAr ? 'استعادة حجم البوصلة 100%' : 'Reset compass size to 100%'}
+            title={isAr ? 'استعادة الحجم الافتراضي (100%)' : 'Reset size (100%)'}
+            className="min-w-[28px] min-h-[28px] rounded bg-white/5 hover:bg-white/15 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+          </button>
         </div>
       )}
     </div>
@@ -95,19 +202,25 @@ export const ThreeDotMenu: React.FC<ThreeDotMenuProps> = ({
   isOpen,
   onToggle,
   onClose,
-  settings,
-  onUpdateSettings,
+  mode = 'tactical_fcs',
+  gameName,
+  themeTokens,
+  platformLang,
+  onSelectPlatformLang,
   onQuickMapOnly,
   onQuickShowAll,
   onQuickRestoreDefault,
-  onOpenFullSettings,
-  onToggleFcs,
-  isFcsOpen,
-  onToggleWeather,
-  isWeatherOpen,
   onToggleRuler,
   isRulerActive,
   onFitMission,
+  lang,
+  settings,
+  onUpdateSettings,
+  onOpenFullSettings,
+  onToggleFcs,
+  isFcsOpen = false,
+  onToggleWeather,
+  isWeatherOpen = false,
   onToggleLang,
   onOpenMortarInfo,
   onOpenDiagnostics,
@@ -117,36 +230,70 @@ export const ThreeDotMenu: React.FC<ThreeDotMenuProps> = ({
   onUpdateOverlays,
   storageAllowed,
   onSetStorage,
-  lang,
+  exploreUi,
+  onUpdateExploreUi,
+  isExploreFiltersOpen = false,
+  onToggleExploreFilters,
+  isMyMarkersOnly = false,
+  onToggleMyMarkers,
+  isExploreRoutesOpen = false,
+  onToggleExploreRoutes,
+  isExploreScoresOpen = false,
+  onToggleExploreScores,
+  isIframeWorkspace = false,
 }) => {
+  const effectiveLocale: PlatformLocale = platformLang || lang;
+  const pt = getPlatformText(effectiveLocale);
   const t = TRANSLATIONS[lang];
-  const isAr = lang === 'ar';
-  const v = settings.visibility;
+  const isRtl = isRtlLocale(effectiveLocale);
+  const isAr = lang === 'ar' || effectiveLocale === 'ar';
+  const isArma = mode === 'tactical_fcs';
 
-  // Determine button placement
-  const pos = v.menuButtonPosition || 'top-right';
-  const posClasses = {
+  const resolvedTheme = useMemo(
+    () =>
+      themeTokens ||
+      resolveGameTheme({
+        id: isArma ? 'arma_reforger' : 'gta6',
+        mode,
+      }),
+    [themeTokens, isArma, mode],
+  );
+  const themeVars = useMemo(() => getThemeCssVariables(resolvedTheme), [resolvedTheme]);
+
+  // Confirmation state for accidental-tap protection on Restore Defaults
+  const [confirmRestore, setConfirmRestore] = useState(false);
+
+  // Collapsible Accordion state: Map Elements open by default; Bars & Button Position collapsed to keep mobile uncluttered
+  const [openMapGroup, setOpenMapGroup] = useState(true);
+  const [openBarsGroup, setOpenBarsGroup] = useState(false);
+  const [openPosGroup, setOpenPosGroup] = useState(false);
+
+  const v = settings?.visibility;
+  const pos: QuickMenuCorner = isArma
+    ? v?.menuButtonPosition || 'top-right'
+    : exploreUi?.menuButtonPosition || 'top-right';
+
+  const posClasses: Record<QuickMenuCorner, string> = {
     'top-right': 'top-[68px] right-3 sm:top-[72px] sm:right-4',
     'top-left': 'top-[68px] left-3 sm:top-[72px] sm:left-4',
-    'bottom-right': 'bottom-16 right-3 sm:bottom-4 sm:right-4',
-    'bottom-left': 'bottom-16 left-3 sm:bottom-4 sm:left-4',
-  }[pos];
+    'bottom-right': isArma ? 'bottom-16 right-3 sm:bottom-4 sm:right-4' : 'bottom-20 right-3 sm:bottom-20 sm:right-4',
+    'bottom-left': isArma ? 'bottom-16 left-3 sm:bottom-4 sm:left-4' : 'bottom-20 left-3 sm:bottom-20 sm:left-4',
+  };
 
-  // Determine button size
-  const size = v.menuButtonSize || 'md';
+  const size = isArma ? v?.menuButtonSize || 'md' : exploreUi?.menuButtonSize || 'md';
   const sizeClasses = {
-    sm: 'w-8 h-8 text-xs p-1.5',
-    md: 'w-10 h-10 text-sm p-2',
-    lg: 'w-12 h-12 text-base p-2.5',
+    sm: 'w-9 h-9 p-1.5',
+    md: 'w-11 h-11 p-2.5',
+    lg: 'w-12 h-12 p-3',
   }[size];
-
   const iconSizes = {
     sm: 'w-4 h-4',
     md: 'w-5 h-5',
     lg: 'w-6 h-6',
   }[size];
 
-  const updateVis = (key: keyof InterfaceVisibilitySettings, val: any) => {
+  const updateArmaVis = (key: keyof InterfaceVisibilitySettings, val: unknown) => {
+    if (!onUpdateSettings || !v) return;
     onUpdateSettings({
       visibility: {
         ...v,
@@ -155,380 +302,916 @@ export const ThreeDotMenu: React.FC<ThreeDotMenuProps> = ({
     });
   };
 
+  const updateExploreCorner = (nextPos: QuickMenuCorner) => {
+    if (isArma) {
+      updateArmaVis('menuButtonPosition', nextPos);
+    } else if (onUpdateExploreUi) {
+      onUpdateExploreUi({ menuButtonPosition: nextPos });
+    }
+  };
+
+  const updateButtonSize = (nextSize: 'sm' | 'md' | 'lg') => {
+    if (isArma) {
+      updateArmaVis('menuButtonSize', nextSize);
+    } else if (onUpdateExploreUi) {
+      onUpdateExploreUi({ menuButtonSize: nextSize });
+    }
+  };
+
+  const handleLanguageChange = (next: PlatformLocale) => {
+    if (onSelectPlatformLang) {
+      onSelectPlatformLang(next);
+      return;
+    }
+    if (onToggleLang && ((next === 'ar') !== (lang === 'ar'))) {
+      onToggleLang();
+    }
+  };
+
+  const headerTitle = gameName
+    ? `${pt.qcTitle} · ${gameName}`
+    : `${pt.qcTitle} · ${isArma ? 'Arma Reforger' : 'Explore'}`;
+
   return (
     <>
-      {/* Small, unobtrusive floating 3-dot trigger button */}
-      <div className={`fixed z-[1050] ${posClasses} pointer-events-auto`}>
+      {/* Unified Corner Floating Trigger Button */}
+      <div
+        style={themeVars}
+        className={`fixed z-[1050] ${posClasses[pos]} pointer-events-auto`}
+      >
         <button
-          onClick={onToggle}
-          className={`${sizeClasses} rounded-full bg-slate-900/90 hover:bg-slate-800 text-sky-400 hover:text-white border border-slate-700/80 shadow-2xl backdrop-blur-md flex items-center justify-center transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-sky-500`}
-          title={t.visibility.threeDotTooltip}
-          aria-label={t.visibility.threeDotTooltip}
+          type="button"
+          onClick={() => {
+            setConfirmRestore(false);
+            onToggle();
+          }}
+          style={{
+            backgroundColor: resolvedTheme.surfaceElevated,
+            borderColor: resolvedTheme.border,
+            color: resolvedTheme.accent,
+            borderRadius: isArma ? resolvedTheme.radiusControl : '9999px',
+            boxShadow: resolvedTheme.cardShadow,
+          }}
+          className={`${sizeClasses} border backdrop-blur-md flex items-center justify-center transition-transform duration-150 active:scale-95 hover:brightness-110 focus:outline-none focus-visible:ring-2 cursor-pointer`}
+          title={pt.qcTitle}
+          aria-label={pt.qcTitle}
+          aria-expanded={isOpen}
         >
-          {isOpen ? (
-            <X className={iconSizes} />
-          ) : (
-            <MoreVertical className={iconSizes} />
-          )}
+          {isOpen ? <X className={iconSizes} /> : <MoreVertical className={iconSizes} />}
         </button>
-        {!isOpen && failedTiles > 0 && (
-          <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center pointer-events-none">
+
+        {!isOpen && isArma && failedTiles > 0 && (
+          <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-red-500 text-white text-[10px] font-bold font-mono tabular-nums flex items-center justify-center pointer-events-none">
             {failedTiles > 9 ? '9+' : failedTiles}
           </span>
         )}
       </div>
 
-      {/* Floating Tactical Drawer / Popup Menu */}
+      {/* Floating Quick Tactical Control Drawer */}
       {isOpen && (
-        <div 
-          className="fixed inset-0 z-[1040] bg-slate-950/40 backdrop-blur-xs flex items-start justify-end p-2 sm:p-4 overflow-y-auto"
+        <div
+          style={themeVars}
+          className="fixed inset-0 z-[1055] bg-slate-950/50 backdrop-blur-xs flex items-start justify-end p-2 sm:p-4 overflow-y-auto"
           onClick={onClose}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            dir={isAr ? 'rtl' : 'ltr'}
-            className="w-full max-w-sm sm:max-w-md bg-slate-900/95 border border-slate-700 rounded-2xl shadow-2xl backdrop-blur-xl text-slate-200 overflow-hidden mt-12 sm:mt-14 max-h-[85vh] flex flex-col animate-in fade-in zoom-in-95 duration-150"
+            dir={isRtl ? 'rtl' : 'ltr'}
+            data-double-frame={resolvedTheme.isDoubleFrame ? 'true' : undefined}
+            data-tactical-grid={resolvedTheme.isTacticalGrid ? 'true' : undefined}
+            style={{
+              backgroundColor: resolvedTheme.surface,
+              borderColor: resolvedTheme.border,
+              borderRadius: resolvedTheme.radiusDrawer,
+              boxShadow: resolvedTheme.cardShadow,
+            }}
+            className="game-theme-card w-full max-w-sm sm:max-w-md border backdrop-blur-xl text-slate-200 overflow-hidden mt-12 sm:mt-14 max-h-[85vh] flex flex-col"
           >
-            {/* Header */}
-            <div className="p-3.5 sm:p-4 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400">
-                  <Sliders className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-white tracking-wide font-mono">
-                    {t.visibility.threeDotTitle}
-                  </h3>
-                  <p className="text-[11px] text-slate-400">
-                    {isAr ? 'التحكم الفوري في الواجهة والرؤية' : 'Instant Layout & Visibility Controls'}
-                  </p>
-                </div>
+            {/* Header: Game Icon + Title + Single Synced 5-Lang Switcher + Close */}
+            <div
+              style={{
+                backgroundColor: resolvedTheme.surfaceElevated,
+                borderColor: resolvedTheme.borderSubtle,
+              }}
+              className="px-3.5 py-3 border-b flex items-center justify-between gap-2 shrink-0"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  style={{
+                    backgroundColor: resolvedTheme.surfaceTint,
+                    borderColor: resolvedTheme.border,
+                    color: resolvedTheme.accent,
+                    borderRadius: resolvedTheme.radiusControl,
+                  }}
+                  className="w-8 h-8 border flex items-center justify-center shrink-0"
+                >
+                  {isArma ? <Crosshair className="w-4 h-4" /> : <Compass className="w-4 h-4" />}
+                </span>
+                <h3 className="text-xs sm:text-sm font-bold text-white truncate">
+                  {headerTitle}
+                </h3>
               </div>
-              <button
-                onClick={onClose}
-                className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white hover:bg-slate-700 transition-colors"
-                title={t.visibility.closeMenu}
-              >
-                <X className="w-4 h-4" />
-              </button>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <LanguageSelector
+                  locale={effectiveLocale}
+                  onChange={handleLanguageChange}
+                  compact
+                />
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label={t.visibility.closeMenu}
+                  title={t.visibility.closeMenu}
+                  style={{ borderRadius: resolvedTheme.radiusControl }}
+                  className="min-w-[38px] min-h-[38px] bg-white/5 hover:bg-white/15 border border-white/10 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
-            {/* Scrollable Content */}
-            <div className="p-3.5 sm:p-4 space-y-4 overflow-y-auto flex-1 font-sans">
-              {/* Quick Display Mode Presets */}
-              <div>
-                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-2">
-                  {t.visibility.quickActions}
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    onClick={() => {
-                      onQuickMapOnly();
-                      onClose();
-                    }}
-                    className="p-2.5 rounded-xl border border-sky-500/30 bg-sky-950/40 hover:bg-sky-900/50 text-left flex items-start gap-2 text-xs transition-all group"
-                  >
-                    <EyeOff className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
-                    <div>
-                      <div className="font-bold text-sky-200 group-hover:text-white">
-                        {t.visibility.mapOnly}
-                      </div>
-                      <div className="text-[10px] text-slate-400">
-                        {isAr ? 'إخفاء كافة الأشرطة' : '100% Fullscreen Map'}
-                      </div>
-                    </div>
-                  </button>
+            {/* Scrollable Body */}
+            <div className="p-3.5 space-y-4 overflow-y-auto flex-1">
+              {/* 1. Quick Display Modes (Always Open) */}
+              <section className="space-y-2">
+                <div className="text-[11px] font-bold text-slate-400">
+                  {pt.qcDisplayModesTitle}
+                </div>
 
+                <div className="grid grid-cols-3 gap-2">
                   <button
+                    type="button"
                     onClick={() => {
                       onQuickShowAll();
                       onClose();
                     }}
-                    className="p-2.5 rounded-xl border border-emerald-500/30 bg-emerald-950/40 hover:bg-emerald-900/50 text-left flex items-start gap-2 text-xs transition-all group"
+                    style={{
+                      borderRadius: resolvedTheme.radiusControl,
+                      borderColor: resolvedTheme.border,
+                      backgroundColor: resolvedTheme.surfaceTint,
+                    }}
+                    className="min-h-[40px] px-2.5 py-2 border text-xs font-bold text-white hover:brightness-110 flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-all"
                   >
-                    <Eye className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <div>
-                      <div className="font-bold text-emerald-200 group-hover:text-white">
-                        {t.visibility.showAll}
-                      </div>
-                      <div className="text-[10px] text-slate-400">
-                        {isAr ? 'عرض كافة الأشرطة' : 'All bars & controls'}
-                      </div>
-                    </div>
+                    <Eye className="w-3.5 h-3.5 shrink-0" style={{ color: resolvedTheme.accent }} />
+                    <span className="truncate">{pt.qcFullViewBtn}</span>
                   </button>
 
                   <button
+                    type="button"
                     onClick={() => {
-                      onQuickRestoreDefault();
+                      onQuickMapOnly();
                       onClose();
                     }}
-                    className="col-span-2 p-2 rounded-lg border border-slate-800 bg-slate-950/50 hover:bg-slate-800 text-slate-300 hover:text-white text-xs flex items-center justify-center gap-1.5 transition-all"
+                    style={{ borderRadius: resolvedTheme.radiusControl }}
+                    className="min-h-[40px] px-2.5 py-2 bg-white/[0.04] hover:bg-white/[0.08] border border-white/15 text-xs font-bold text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
                   >
-                    <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
-                    <span>{t.visibility.restoreDefaults}</span>
+                    <EyeOff className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+                    <span className="truncate">{pt.qcCleanMapBtn}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRestore((prev) => !prev)}
+                    style={{ borderRadius: resolvedTheme.radiusControl }}
+                    className="min-h-[40px] px-2.5 py-2 bg-white/[0.02] hover:bg-white/[0.07] border border-white/10 text-xs font-semibold text-slate-300 hover:text-white flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{pt.qcRestoreDefaultBtn}</span>
                   </button>
                 </div>
-              </div>
 
-              {/* Instant Tactical Action Buttons */}
-              <div>
-                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-2">
-                  {isAr ? 'إجراءات تكتيكية فورية' : 'Quick Actions'}
-                </label>
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  {/* FCS Calculator Panel Toggle */}
-                  <button
-                    onClick={onToggleFcs}
-                    className={`p-2 rounded-lg border flex items-center gap-2 font-bold transition-all ${
-                      isFcsOpen
-                        ? 'bg-sky-500 text-slate-950 border-sky-400 shadow'
-                        : 'bg-slate-800 border-slate-700 text-sky-400 hover:bg-slate-750'
-                    }`}
-                  >
-                    <Crosshair className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{isAr ? 'لوحة الحاسبة (FCS)' : 'FCS Calculator'}</span>
-                  </button>
-
-                  {/* Weather & Wind HUD Toggle */}
-                  <button
-                    onClick={onToggleWeather}
-                    className={`p-2 rounded-lg border flex items-center gap-2 font-bold transition-all ${
-                      isWeatherOpen
-                        ? 'bg-sky-500 text-slate-950 border-sky-400 shadow'
-                        : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-750'
-                    }`}
-                  >
-                    <Wind className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{isAr ? 'رصد الرياح' : 'Wind HUD'}</span>
-                  </button>
-
-                  {/* Tactical Distance Ruler */}
-                  <button
-                    onClick={onToggleRuler}
-                    className={`p-2 rounded-lg border flex items-center gap-2 font-bold transition-all ${
-                      isRulerActive
-                        ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
-                        : 'bg-slate-800 border-slate-700 text-amber-400 hover:bg-slate-750'
-                    }`}
-                  >
-                    <Ruler className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{isAr ? 'مسطرة القياس' : 'Tactical Ruler'}</span>
-                  </button>
-
-                  {/* Center Mission */}
-                  <button
-                    onClick={() => {
-                      onFitMission();
-                      onClose();
-                    }}
-                    className="p-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white flex items-center gap-2 font-semibold transition-all"
-                  >
-                    <RotateCcw className="w-4 h-4 shrink-0 text-slate-400" />
-                    <span className="truncate">{isAr ? 'توسيط المهمة' : 'Center Mission'}</span>
-                  </button>
-
-                  {/* Settings (moved here from the top bar) */}
-                  <button
-                    onClick={() => {
-                      onClose();
-                      onOpenFullSettings();
-                    }}
-                    className="p-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center gap-2 font-bold transition-all"
-                  >
-                    <Settings className="w-4 h-4 shrink-0 text-slate-300" />
-                    <span className="truncate">{isAr ? 'الإعدادات' : 'Settings'}</span>
-                  </button>
-
-                  {/* Language (moved here from the top bar) */}
-                  <button
-                    onClick={onToggleLang}
-                    className="p-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-sky-400 flex items-center gap-2 font-bold transition-all"
-                  >
-                    <Globe className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{isAr ? 'English (EN)' : 'العربية (AR)'}</span>
-                  </button>
-
-                  {/* Map diagnostics (moved here from the top bar) */}
-                  {onOpenDiagnostics && (
-                    <button
-                      onClick={() => {
-                        onClose();
-                        onOpenDiagnostics();
-                      }}
-                      className={`p-2 rounded-lg border flex items-center gap-2 font-bold transition-all ${
-                        failedTiles > 0 ? 'border-red-500 bg-red-950/60 text-red-300' : 'border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300'
-                      }`}
-                    >
-                      <Activity className="w-4 h-4 shrink-0 text-sky-400" />
-                      <span className="truncate">{isAr ? 'التشخيص' : 'Diagnostics'}</span>
-                      <span className={`ms-auto text-[10px] px-1.5 rounded font-bold ${failedTiles > 0 ? 'bg-red-500 text-white' : 'bg-slate-900 text-emerald-400'}`}>
-                        {failedTiles > 0 ? `! ${failedTiles}` : 'LIVE'}
-                      </span>
-                    </button>
-                  )}
-
-                  {/* Help (moved here from the top bar) */}
-                  {onOpenHelp && (
-                    <button
-                      onClick={() => {
-                        onClose();
-                        onOpenHelp();
-                      }}
-                      className="p-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center gap-2 font-bold transition-all"
-                    >
-                      <Info className="w-4 h-4 shrink-0 text-slate-400" />
-                      <span className="truncate">{isAr ? 'المساعدة' : 'Help'}</span>
-                    </button>
-                  )}
-
-                  {/* Mortar Information System Launch Button */}
-                  {onOpenMortarInfo && (
-                    <button
-                      onClick={() => {
-                        onClose();
-                        onOpenMortarInfo();
-                      }}
-                      className="col-span-2 p-2 rounded-lg border border-sky-500/40 bg-sky-950/30 hover:bg-sky-900/40 text-sky-300 hover:text-white flex items-center justify-between font-bold text-xs transition-all shadow-sm"
-                    >
-                      <div className="flex items-center gap-2">
-                        <Shield className="w-4 h-4 text-sky-400" />
-                        <span>{isAr ? 'منظومة معلومات الهاون والمواصفات' : 'Mortar Specs & Range Data'}</span>
-                      </div>
-                      <span className="text-[10px] text-slate-400 font-mono">M252 / 2B14</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Permission to save data in this browser */}
-              {onSetStorage && (
-                <div className="border-t border-slate-800 pt-3">
-                  <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-2">
-                    {isAr ? 'الحفظ على المتصفح' : 'Save on this browser'}
-                  </label>
+                {/* Single-line accidental-reset confirmation bar */}
+                {confirmRestore && (
                   <div
-                    onClick={() => onSetStorage(!storageAllowed)}
-                    className="flex items-center justify-between p-2.5 rounded-lg bg-slate-950/40 hover:bg-slate-800/60 border border-slate-800/80 cursor-pointer transition-colors"
+                    style={{
+                      borderRadius: resolvedTheme.radiusControl,
+                      borderColor: resolvedTheme.border,
+                      backgroundColor: resolvedTheme.surfaceElevated,
+                    }}
+                    className="px-3 py-2 border flex items-center justify-between gap-2 text-xs"
                   >
-                    <div>
-                      <div className="text-xs text-slate-200 font-semibold select-none">
-                        {storageAllowed ? (isAr ? 'مسموح: إعداداتك محفوظة' : 'Allowed: your settings are saved') : isAr ? 'غير مسموح: ما يحفظ شي' : 'Not allowed: nothing is saved'}
-                      </div>
-                      <div className="text-[10px] text-slate-500 mt-0.5">
-                        {isAr ? 'يبقى على جهازك فقط. إذا طفّيته تنمسح البيانات المحفوظة.' : 'Stays on your device. Turning it off deletes the saved data.'}
-                      </div>
-                    </div>
-                    <div className={`w-9 h-5 rounded-full transition-colors p-0.5 flex items-center shrink-0 ${storageAllowed ? 'bg-sky-500 justify-end' : 'bg-slate-700 justify-start'}`} dir="ltr">
-                      <div className="w-4 h-4 rounded-full bg-white shadow-md"></div>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Floating widgets: compass (show / hide / size) */}
-              {overlays && onUpdateOverlays ? (
-                <div className="border-t border-slate-800 pt-3">
-                  <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
-                    {isAr ? 'عناصر عائمة (البوصلة)' : 'Floating widgets (compass)'}
-                  </label>
-                  <p className="text-[11px] text-slate-500 mb-2">
-                    {isAr ? 'اسحب أي عنصر بإصبعك أو الماوس لتحريكه، واضغط عليه لتظهر أزرار التصغير والتكبير والإخفاء.' : 'Drag a widget to move it; tap it for the smaller / bigger / hide buttons.'}
-                  </p>
-                  <div className="space-y-1.5">
-                    {overlays && onUpdateOverlays && (
-                      <WidgetRow id="compass" isAr={isAr} label={isAr ? 'البوصلة' : 'Compass'} on={!!overlays.showCompass} onChange={(val) => onUpdateOverlays({ showCompass: val })} />
-                    )}
-                    <button
-                      onClick={() => resetWidgetLayout()}
-                      className="w-full p-2 rounded-lg border border-slate-800 bg-slate-950/50 hover:bg-slate-800 text-slate-300 hover:text-white text-xs flex items-center justify-center gap-1.5 transition-all"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
-                      <span>{isAr ? 'رجّع المواضع والأحجام للأصل' : 'Reset widget positions & sizes'}</span>
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-
-              {/* Individual Element Visibility Switches */}
-              <div className="border-t border-slate-800 pt-3">
-                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-2">
-                  {t.visibility.componentsTitle}
-                </label>
-                <div className="space-y-1.5">
-                  {[
-                    { key: 'showHeader', label: t.visibility.showHeader },
-                    { key: 'showTerrainTabs', label: t.visibility.showTerrainTabs },
-                    { key: 'showMobileTabs', label: t.visibility.showMobileTabs },
-                    { key: 'showLiveSolutionPill', label: t.visibility.showLiveSolutionPill },
-                    { key: 'showMapTypeSelector', label: t.visibility.showMapTypeSelector },
-                    { key: 'showMarkerControls', label: t.visibility.showMarkerControls },
-                    { key: 'showMapTools', label: t.visibility.showMapTools },
-                    { key: 'showZoomControls', label: t.visibility.showZoomControls },
-                    { key: 'showBottomCoordinatesHud', label: t.visibility.showBottomCoordinatesHud },
-                  ].map((item) => {
-                    const isChecked = !!(v as any)[item.key];
-                    return (
-                      <div
-                        key={item.key}
-                        onClick={() => updateVis(item.key as any, !isChecked)}
-                        className="flex items-center justify-between p-2 rounded-lg bg-slate-950/40 hover:bg-slate-800/60 border border-slate-800/80 cursor-pointer transition-colors"
+                    <span className="font-semibold text-slate-200 truncate">
+                      {pt.qcRestoreConfirmPrompt}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onQuickRestoreDefault();
+                          setConfirmRestore(false);
+                          onClose();
+                        }}
+                        style={{
+                          backgroundColor: resolvedTheme.accent,
+                          color: resolvedTheme.accentContrast,
+                          borderRadius: resolvedTheme.radiusControl,
+                        }}
+                        className="min-h-[30px] px-2.5 font-bold cursor-pointer"
                       >
-                        <span className="text-xs text-slate-300 select-none">
-                          {item.label}
+                        {pt.qcYes}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRestore(false)}
+                        style={{ borderRadius: resolvedTheme.radiusControl }}
+                        className="min-h-[30px] px-2.5 bg-white/10 hover:bg-white/15 text-slate-200 font-semibold cursor-pointer"
+                      >
+                        {pt.qcCancel}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* 2. Instant Mission Tools (Always Open, strictly separated by game mode) */}
+              <section
+                style={{ borderColor: resolvedTheme.borderSubtle }}
+                className="border-t pt-3.5 space-y-2.5"
+              >
+                <div className="text-[11px] font-bold text-slate-400">
+                  {pt.qcToolsTitle}
+                </div>
+
+                {isArma ? (
+                  <>
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={onToggleFcs}
+                        style={{
+                          borderRadius: resolvedTheme.radiusControl,
+                          ...(isFcsOpen
+                            ? {
+                                backgroundColor: resolvedTheme.accent,
+                                color: resolvedTheme.accentContrast,
+                                borderColor: resolvedTheme.accent,
+                              }
+                            : { borderColor: 'rgba(255,255,255,0.12)' }),
+                        }}
+                        className={`min-h-[42px] px-3 border flex items-center gap-2 font-bold transition-colors cursor-pointer ${
+                          isFcsOpen ? '' : 'bg-white/[0.04] hover:bg-white/[0.08] text-slate-100'
+                        }`}
+                      >
+                        <Crosshair
+                          className="w-4 h-4 shrink-0"
+                          style={!isFcsOpen ? { color: resolvedTheme.accent } : undefined}
+                        />
+                        <span className="truncate">
+                          {isAr ? 'لوحة الحاسبة' : 'FCS Calculator'}
                         </span>
-                        <div
-                          className={`w-9 h-5 rounded-full transition-colors p-0.5 flex items-center ${
-                            isChecked ? 'bg-sky-500 justify-end' : 'bg-slate-700 justify-start'
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onToggleRuler();
+                          onClose();
+                        }}
+                        style={{ borderRadius: resolvedTheme.radiusControl }}
+                        className={`min-h-[42px] px-3 border flex items-center gap-2 font-bold transition-colors cursor-pointer ${
+                          isRulerActive
+                            ? 'bg-amber-400 text-slate-950 border-amber-300'
+                            : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/12 text-slate-100'
+                        }`}
+                      >
+                        <Ruler
+                          className={`w-4 h-4 shrink-0 ${
+                            isRulerActive ? 'text-slate-950' : 'text-amber-400'
                           }`}
-                        >
-                          <div className="w-4 h-4 rounded-full bg-white shadow-md"></div>
-                        </div>
+                        />
+                        <span className="truncate">
+                          {isAr ? 'مسطرة القياس' : 'Distance Ruler'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={onToggleWeather}
+                        style={{
+                          borderRadius: resolvedTheme.radiusControl,
+                          ...(isWeatherOpen
+                            ? {
+                                backgroundColor: resolvedTheme.accent,
+                                color: resolvedTheme.accentContrast,
+                                borderColor: resolvedTheme.accent,
+                              }
+                            : { borderColor: 'rgba(255,255,255,0.12)' }),
+                        }}
+                        className={`min-h-[42px] px-3 border flex items-center gap-2 font-bold transition-colors cursor-pointer ${
+                          isWeatherOpen ? '' : 'bg-white/[0.04] hover:bg-white/[0.08] text-slate-100'
+                        }`}
+                      >
+                        <Wind className="w-4 h-4 shrink-0" />
+                        <span className="truncate">
+                          {isAr ? 'رصد الرياح' : 'Wind HUD'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onFitMission();
+                          onClose();
+                        }}
+                        style={{ borderRadius: resolvedTheme.radiusControl }}
+                        className="min-h-[42px] px-3 border border-white/12 bg-white/[0.04] hover:bg-white/[0.08] text-slate-100 flex items-center gap-2 font-semibold transition-colors cursor-pointer"
+                      >
+                        <MapPin className="w-4 h-4 shrink-0 text-slate-300" />
+                        <span className="truncate">
+                          {isAr ? 'توسيط المهمة' : 'Center Mission'}
+                        </span>
+                      </button>
+                    </div>
+
+                    {/* Arma Reference & Help Strip */}
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] text-slate-400 block">
+                        {pt.qcReferenceLabel}
+                      </span>
+                      <div className="grid grid-cols-3 gap-2 text-xs">
+                        {onOpenMortarInfo && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onOpenMortarInfo();
+                            }}
+                            style={{
+                              borderRadius: resolvedTheme.radiusControl,
+                              borderColor: resolvedTheme.border,
+                              backgroundColor: resolvedTheme.surfaceTint,
+                            }}
+                            className="min-h-[38px] px-2 border text-slate-100 hover:brightness-110 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <BookOpen
+                              className="w-3.5 h-3.5 shrink-0"
+                              style={{ color: resolvedTheme.accent }}
+                            />
+                            <span className="truncate">
+                              {isAr ? 'دليل الهاون' : 'Mortars'}
+                            </span>
+                          </button>
+                        )}
+
+                        {onOpenDiagnostics && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onOpenDiagnostics();
+                            }}
+                            style={{ borderRadius: resolvedTheme.radiusControl }}
+                            className={`min-h-[38px] px-2 border font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                              failedTiles > 0
+                                ? 'border-red-500/60 bg-red-950/60 text-red-200'
+                                : 'border-white/12 bg-white/[0.04] hover:bg-white/[0.08] text-slate-200'
+                            }`}
+                          >
+                            <Activity className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">
+                              {isAr ? 'تشخيص' : 'Status'}
+                            </span>
+                            {failedTiles > 0 && (
+                              <span className="font-mono text-[10px] tabular-nums">
+                                ({failedTiles})
+                              </span>
+                            )}
+                          </button>
+                        )}
+
+                        {onOpenFullSettings && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onOpenFullSettings();
+                            }}
+                            style={{ borderRadius: resolvedTheme.radiusControl }}
+                            className="min-h-[38px] px-2 border border-white/12 bg-white/[0.04] hover:bg-white/[0.08] text-slate-200 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Settings className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">
+                              {isAr ? 'إعدادات' : 'Settings'}
+                            </span>
+                          </button>
+                        )}
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {/* Exploration Games Tools (GTA 6, RDR2, Elden Ring, Custom Maps) */}
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onToggleExploreFilters?.();
+                          onClose();
+                        }}
+                        style={{
+                          borderRadius: resolvedTheme.radiusControl,
+                          ...(isExploreFiltersOpen
+                            ? {
+                                backgroundColor: resolvedTheme.accent,
+                                color: resolvedTheme.accentContrast,
+                                borderColor: resolvedTheme.accent,
+                              }
+                            : { borderColor: 'rgba(255,255,255,0.12)' }),
+                        }}
+                        className={`min-h-[42px] px-3 border flex items-center gap-2 font-bold transition-colors cursor-pointer ${
+                          isExploreFiltersOpen
+                            ? ''
+                            : 'bg-white/[0.04] hover:bg-white/[0.08] text-slate-100'
+                        }`}
+                      >
+                        <Filter
+                          className="w-4 h-4 shrink-0"
+                          style={!isExploreFiltersOpen ? { color: resolvedTheme.accent } : undefined}
+                        />
+                        <span className="truncate">{pt.qcFilterMarkersBtn}</span>
+                      </button>
 
-              {/* Three-Dot Menu Position Customizer */}
-              <div className="border-t border-slate-800 pt-3">
-                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-2">
-                  {t.visibility.menuPosition}
-                </label>
-                <div className="grid grid-cols-2 gap-2 text-xs font-semibold">
-                  {[
-                    { id: 'top-right', label: isAr ? 'أعلى اليمين' : 'Top Right' },
-                    { id: 'top-left', label: isAr ? 'أعلى اليسار' : 'Top Left' },
-                    { id: 'bottom-right', label: isAr ? 'أسفل اليمين' : 'Bottom Right' },
-                    { id: 'bottom-left', label: isAr ? 'أسفل اليسار' : 'Bottom Left' },
-                  ].map((p) => (
-                    <button
-                      key={p.id}
-                      onClick={() => updateVis('menuButtonPosition', p.id)}
-                      className={`p-2 rounded-lg border text-xs transition-all ${
-                        v.menuButtonPosition === p.id
-                          ? 'bg-sky-500/20 text-sky-300 border-sky-400'
-                          : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onToggleRuler();
+                          onClose();
+                        }}
+                        style={{
+                          borderRadius: resolvedTheme.radiusControl,
+                          ...(isRulerActive
+                            ? {
+                                backgroundColor: resolvedTheme.accent,
+                                color: resolvedTheme.accentContrast,
+                                borderColor: resolvedTheme.accent,
+                              }
+                            : { borderColor: 'rgba(255,255,255,0.12)' }),
+                        }}
+                        className={`min-h-[42px] px-3 border flex items-center gap-2 font-bold transition-colors cursor-pointer ${
+                          isRulerActive
+                            ? ''
+                            : 'bg-white/[0.04] hover:bg-white/[0.08] text-slate-100'
+                        }`}
+                      >
+                        <Ruler className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{pt.qcDistanceRulerBtn}</span>
+                      </button>
 
-              {/* Footer Actions: Switch Language & Open All Settings */}
-              <div className="border-t border-slate-800 pt-3 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onFitMission();
+                          onClose();
+                        }}
+                        style={{ borderRadius: resolvedTheme.radiusControl }}
+                        className="min-h-[42px] px-3 border border-white/12 bg-white/[0.04] hover:bg-white/[0.08] text-slate-100 flex items-center gap-2 font-semibold transition-colors cursor-pointer"
+                      >
+                        <MapPin className="w-4 h-4 shrink-0 text-slate-300" />
+                        <span className="truncate">{pt.qcCenterMapBtn}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onToggleMyMarkers?.();
+                          onClose();
+                        }}
+                        style={{
+                          borderRadius: resolvedTheme.radiusControl,
+                          ...(isMyMarkersOnly
+                            ? {
+                                backgroundColor: resolvedTheme.accent,
+                                color: resolvedTheme.accentContrast,
+                                borderColor: resolvedTheme.accent,
+                              }
+                            : { borderColor: 'rgba(255,255,255,0.12)' }),
+                        }}
+                        className={`min-h-[42px] px-3 border flex items-center gap-2 font-bold transition-colors cursor-pointer ${
+                          isMyMarkersOnly
+                            ? ''
+                            : 'bg-white/[0.04] hover:bg-white/[0.08] text-slate-100'
+                        }`}
+                      >
+                        <BookmarkCheck className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{pt.qcMyMarkersBtn}</span>
+                      </button>
+                    </div>
+
+                    {/* Explore Helper Row */}
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] text-slate-400 block">
+                        {pt.qcReferenceLabel}
+                      </span>
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onToggleExploreRoutes?.();
+                            onClose();
+                          }}
+                          style={{
+                            borderRadius: resolvedTheme.radiusControl,
+                            ...(isExploreRoutesOpen
+                              ? {
+                                  borderColor: resolvedTheme.accent,
+                                  backgroundColor: resolvedTheme.surfaceTint,
+                                }
+                              : { borderColor: 'rgba(255,255,255,0.12)' }),
+                          }}
+                          className="min-h-[38px] px-2.5 border bg-white/[0.03] hover:bg-white/[0.08] text-slate-100 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <RouteIcon
+                            className="w-3.5 h-3.5 shrink-0"
+                            style={{ color: resolvedTheme.accent }}
+                          />
+                          <span className="truncate">{pt.qcRoutesToolBtn}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onToggleExploreScores?.();
+                            onClose();
+                          }}
+                          style={{
+                            borderRadius: resolvedTheme.radiusControl,
+                            ...(isExploreScoresOpen
+                              ? {
+                                  borderColor: resolvedTheme.accent,
+                                  backgroundColor: resolvedTheme.surfaceTint,
+                                }
+                              : { borderColor: 'rgba(255,255,255,0.12)' }),
+                          }}
+                          className="min-h-[38px] px-2.5 border bg-white/[0.03] hover:bg-white/[0.08] text-slate-100 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Award className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                          <span className="truncate">{pt.qcExplorersToolBtn}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </section>
+
+              {/* 3. Accordion Interface Customization (A open, B & C collapsed by default) */}
+              <section
+                style={{ borderColor: resolvedTheme.borderSubtle }}
+                className="border-t pt-3.5 space-y-2"
+              >
+                <div className="text-[11px] font-bold text-slate-400">
+                  {pt.qcCustomizeTitle}
+                </div>
+
+                {/* Group A: Map & Navigation Elements (Expanded by default) */}
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setOpenMapGroup((p) => !p)}
+                    aria-expanded={openMapGroup}
+                    style={{ borderRadius: resolvedTheme.radiusControl }}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 bg-white/[0.04] hover:bg-white/[0.07] border border-white/10 flex items-center justify-between text-xs font-bold text-white cursor-pointer"
+                  >
+                    <span className="truncate">{pt.qcGroupMapElements}</span>
+                    {openMapGroup ? (
+                      <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                  </button>
+
+                  {openMapGroup && (
+                    <div className="space-y-1.5 pt-0.5">
+                      {isArma && v ? (
+                        <>
+                          {overlays && onUpdateOverlays && (
+                            <CompassControlRow
+                              label={isAr ? 'البوصلة التكتيكية' : 'Tactical Compass'}
+                              on={!!overlays.showCompass}
+                              onChange={(val) => onUpdateOverlays({ showCompass: val })}
+                              isAr={isAr}
+                              accentColor={resolvedTheme.accent}
+                              controlRadius={resolvedTheme.radiusControl}
+                            />
+                          )}
+                          <SwitchRow
+                            label={t.visibility.showZoomControls}
+                            checked={!!v.showZoomControls}
+                            onToggle={() => updateArmaVis('showZoomControls', !v.showZoomControls)}
+                            accentColor={resolvedTheme.accent}
+                            controlRadius={resolvedTheme.radiusControl}
+                          />
+                          <SwitchRow
+                            label={t.visibility.showBottomCoordinatesHud}
+                            checked={!!v.showBottomCoordinatesHud}
+                            onToggle={() =>
+                              updateArmaVis(
+                                'showBottomCoordinatesHud',
+                                !v.showBottomCoordinatesHud,
+                              )
+                            }
+                            accentColor={resolvedTheme.accent}
+                            controlRadius={resolvedTheme.radiusControl}
+                          />
+                          <SwitchRow
+                            label={t.visibility.showMapTypeSelector}
+                            checked={!!v.showMapTypeSelector}
+                            onToggle={() =>
+                              updateArmaVis('showMapTypeSelector', !v.showMapTypeSelector)
+                            }
+                            accentColor={resolvedTheme.accent}
+                            controlRadius={resolvedTheme.radiusControl}
+                          />
+                          {onSetStorage && (
+                            <SwitchRow
+                              label={
+                                isAr
+                                  ? 'حفظ إعدادات أرما على المتصفح'
+                                  : 'Save Arma Settings Locally'
+                              }
+                              checked={!!storageAllowed}
+                              onToggle={() => onSetStorage(!storageAllowed)}
+                              accentColor={resolvedTheme.accent}
+                              controlRadius={resolvedTheme.radiusControl}
+                            />
+                          )}
+                        </>
+                      ) : exploreUi && onUpdateExploreUi ? (
+                        <>
+                          {!isIframeWorkspace && (
+                            <SwitchRow
+                              label={pt.qcShowZoomControls}
+                              checked={exploreUi.showZoomControls}
+                              onToggle={() =>
+                                onUpdateExploreUi({
+                                  showZoomControls: !exploreUi.showZoomControls,
+                                })
+                              }
+                              accentColor={resolvedTheme.accent}
+                              controlRadius={resolvedTheme.radiusControl}
+                            />
+                          )}
+                          <SwitchRow
+                            label={pt.qcShowFilterBar}
+                            checked={exploreUi.showFilterBar}
+                            onToggle={() =>
+                              onUpdateExploreUi({ showFilterBar: !exploreUi.showFilterBar })
+                            }
+                            accentColor={resolvedTheme.accent}
+                            controlRadius={resolvedTheme.radiusControl}
+                          />
+                          {!isIframeWorkspace && (
+                            <SwitchRow
+                              label={pt.qcShowRoutesBar}
+                              checked={exploreUi.showRoutesBar}
+                              onToggle={() =>
+                                onUpdateExploreUi({ showRoutesBar: !exploreUi.showRoutesBar })
+                              }
+                              accentColor={resolvedTheme.accent}
+                              controlRadius={resolvedTheme.radiusControl}
+                            />
+                          )}
+                          <SwitchRow
+                            label={pt.qcShowBottomBar}
+                            checked={exploreUi.showBottomControls}
+                            onToggle={() =>
+                              onUpdateExploreUi({
+                                showBottomControls: !exploreUi.showBottomControls,
+                              })
+                            }
+                            accentColor={resolvedTheme.accent}
+                            controlRadius={resolvedTheme.radiusControl}
+                          />
+                        </>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+
+                {/* Group B: Bars & Panels (Collapsed by default to cut mobile scroll) */}
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setOpenBarsGroup((p) => !p)}
+                    aria-expanded={openBarsGroup}
+                    style={{ borderRadius: resolvedTheme.radiusControl }}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 bg-white/[0.04] hover:bg-white/[0.07] border border-white/10 flex items-center justify-between text-xs font-bold text-white cursor-pointer"
+                  >
+                    <span className="truncate">{pt.qcGroupBarsPanels}</span>
+                    {openBarsGroup ? (
+                      <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                  </button>
+
+                  {openBarsGroup && (
+                    <div className="space-y-1.5 pt-0.5">
+                      {isArma && v ? (
+                        <>
+                          {(
+                            [
+                              { key: 'showHeader', label: t.visibility.showHeader },
+                              { key: 'showTerrainTabs', label: t.visibility.showTerrainTabs },
+                              { key: 'showMobileTabs', label: t.visibility.showMobileTabs },
+                              {
+                                key: 'showLiveSolutionPill',
+                                label: t.visibility.showLiveSolutionPill,
+                              },
+                              { key: 'showMarkerControls', label: t.visibility.showMarkerControls },
+                              { key: 'showMapTools', label: t.visibility.showMapTools },
+                            ] as Array<{
+                              key: keyof InterfaceVisibilitySettings;
+                              label: string;
+                            }>
+                          ).map((item) => (
+                            <SwitchRow
+                              key={item.key}
+                              label={item.label}
+                              checked={!!v[item.key]}
+                              onToggle={() => updateArmaVis(item.key, !v[item.key])}
+                              accentColor={resolvedTheme.accent}
+                              controlRadius={resolvedTheme.radiusControl}
+                            />
+                          ))}
+                          {onOpenHelp && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                onOpenHelp();
+                              }}
+                              style={{ borderRadius: resolvedTheme.radiusControl }}
+                              className="w-full min-h-[38px] px-2.5 bg-white/[0.03] hover:bg-white/[0.07] border border-white/10 text-xs font-semibold text-slate-200 flex items-center gap-2 cursor-pointer"
+                            >
+                              <Info className="w-3.5 h-3.5 text-slate-400" />
+                              <span>{isAr ? 'دليل الاستخدام والمساعدة' : 'Help & Manual'}</span>
+                            </button>
+                          )}
+                        </>
+                      ) : exploreUi && onUpdateExploreUi ? (
+                        <>
+                          <SwitchRow
+                            label={pt.qcShowTopBar}
+                            checked={exploreUi.showTopBar}
+                            onToggle={() =>
+                              onUpdateExploreUi({ showTopBar: !exploreUi.showTopBar })
+                            }
+                            accentColor={resolvedTheme.accent}
+                            controlRadius={resolvedTheme.radiusControl}
+                          />
+                          {isIframeWorkspace && (
+                            <SwitchRow
+                              label={pt.qcShowCompanionDrawer}
+                              checked={exploreUi.showCompanionDrawer}
+                              onToggle={() =>
+                                onUpdateExploreUi({
+                                  showCompanionDrawer: !exploreUi.showCompanionDrawer,
+                                })
+                              }
+                              accentColor={resolvedTheme.accent}
+                              controlRadius={resolvedTheme.radiusControl}
+                            />
+                          )}
+                        </>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+
+                {/* Group C: Floating Button Corner & Size (Collapsed by default) */}
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setOpenPosGroup((p) => !p)}
+                    aria-expanded={openPosGroup}
+                    style={{ borderRadius: resolvedTheme.radiusControl }}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 bg-white/[0.04] hover:bg-white/[0.07] border border-white/10 flex items-center justify-between text-xs font-bold text-white cursor-pointer"
+                  >
+                    <span className="truncate">{pt.qcGroupButtonPos}</span>
+                    {openPosGroup ? (
+                      <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                  </button>
+
+                  {openPosGroup && (
+                    <div className="space-y-2 pt-0.5">
+                      <div className="grid grid-cols-2 gap-1.5 text-xs font-semibold">
+                        {(
+                          [
+                            { id: 'top-right', label: pt.qcPosTopRight },
+                            { id: 'top-left', label: pt.qcPosTopLeft },
+                            { id: 'bottom-right', label: pt.qcPosBottomRight },
+                            { id: 'bottom-left', label: pt.qcPosBottomLeft },
+                          ] as Array<{ id: QuickMenuCorner; label: string }>
+                        ).map((corner) => {
+                          const active = pos === corner.id;
+                          return (
+                            <button
+                              key={corner.id}
+                              type="button"
+                              onClick={() => updateExploreCorner(corner.id)}
+                              style={{
+                                borderRadius: resolvedTheme.radiusControl,
+                                ...(active
+                                  ? {
+                                      backgroundColor: resolvedTheme.surfaceTint,
+                                      borderColor: resolvedTheme.accent,
+                                      color: resolvedTheme.accent,
+                                    }
+                                  : { borderColor: 'rgba(255,255,255,0.1)' }),
+                              }}
+                              className={`min-h-[38px] px-2.5 border text-xs transition-colors cursor-pointer ${
+                                active
+                                  ? 'font-bold'
+                                  : 'bg-white/[0.02] text-slate-300 hover:text-white'
+                              }`}
+                            >
+                              {corner.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1.5 text-xs font-mono">
+                        {(['sm', 'md', 'lg'] as const).map((sz) => {
+                          const active = size === sz;
+                          return (
+                            <button
+                              key={sz}
+                              type="button"
+                              onClick={() => updateButtonSize(sz)}
+                              style={{
+                                borderRadius: resolvedTheme.radiusControl,
+                                ...(active
+                                  ? {
+                                      backgroundColor: resolvedTheme.accent,
+                                      color: resolvedTheme.accentContrast,
+                                      borderColor: resolvedTheme.accent,
+                                    }
+                                  : { borderColor: 'rgba(255,255,255,0.1)' }),
+                              }}
+                              className={`min-h-[34px] border font-bold uppercase cursor-pointer ${
+                                active ? '' : 'bg-white/[0.02] text-slate-300 hover:text-white'
+                              }`}
+                            >
+                              {sz}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </section>
+            </div>
+
+            {/* Quiet Browser Persistence Footer */}
+            <div
+              style={{
+                borderColor: resolvedTheme.borderSubtle,
+                backgroundColor: resolvedTheme.surfaceElevated,
+              }}
+              className="px-3.5 py-2.5 border-t flex items-center justify-between gap-2 text-[11px] text-slate-300 shrink-0"
+            >
+              <span className="inline-flex items-center gap-1.5 truncate">
+                <Check
+                  className="w-3.5 h-3.5 shrink-0"
+                  style={{ color: resolvedTheme.accent }}
+                />
+                <span className="truncate">{pt.qcSavedFooterNote}</span>
+              </span>
+
+              {isArma && onOpenFullSettings ? (
                 <button
+                  type="button"
                   onClick={() => {
                     onClose();
                     onOpenFullSettings();
                   }}
-                  className="flex-1 py-2 px-3 rounded-xl border border-sky-500 bg-sky-600 hover:bg-sky-500 text-xs font-bold text-white flex items-center justify-center gap-2 shadow-lg transition-all"
+                  style={{ color: resolvedTheme.accent }}
+                  className="font-bold hover:underline shrink-0 cursor-pointer"
                 >
-                  <Settings className="w-4 h-4" />
-                  <span>{t.visibility.openFullSettings}</span>
+                  {isAr ? 'كافة الإعدادات' : 'All Settings'}
                 </button>
-              </div>
+              ) : !isArma && isIframeWorkspace && onUpdateExploreUi ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateExploreUi({
+                      showCompanionDrawer: !exploreUi?.showCompanionDrawer,
+                    });
+                    onClose();
+                  }}
+                  style={{ color: resolvedTheme.accent }}
+                  className="font-bold hover:underline inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <PanelRight className="w-3.5 h-3.5" />
+                  <span>{pt.qcCompanionToolBtn}</span>
+                </button>
+              ) : null}
             </div>
           </div>
         </div>

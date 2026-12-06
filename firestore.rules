@@ -139,7 +139,7 @@ service cloud.firestore {
         'authorUid', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'gameId', 'name', 'nameAr', 'shortName', 'badgeText',
-        'description', 'descriptionAr', 'accentColor', 'sortOrder',
+        'description', 'descriptionAr', 'accentColor', 'themePreset', 'sortOrder',
         'authorUid', 'createdAt', 'updatedAt'
       ])
       && isValidSlug(data.gameId) && data.gameId == gameId
@@ -150,10 +150,23 @@ service cloud.firestore {
       && data.description is string && data.description.size() <= 300
       && data.descriptionAr is string && data.descriptionAr.size() <= 300
       && data.accentColor is string && data.accentColor.size() >= 4 && data.accentColor.size() <= 9 && data.accentColor.matches('^#[0-9a-fA-F]{3,8}$')
+      && (!('themePreset' in data) || data.themePreset in ['auto', 'arma_tactical', 'gta_vice', 'rdr_frontier', 'elden_gold'])
       && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000
       && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
+    }
+
+    function isValidBackupSource(src) {
+      return src is map
+        && src.keys().hasAll(['sourceType', 'sourceUrl'])
+        && src.keys().hasOnly(['sourceType', 'sourceUrl', 'label'])
+        && src.sourceType in ['image_url', 'xyz_tiles', 'iframe_embed']
+        && (
+          (src.sourceType == 'iframe_embed' && isSafeIframeUrl(src.sourceUrl))
+          || ((src.sourceType == 'image_url' || src.sourceType == 'xyz_tiles') && isSafeMapSourceUrl(src.sourceUrl))
+        )
+        && (!('label' in src) || (src.label is string && src.label.size() <= 60));
     }
 
     function isValidCustomMap(data, mapId) {
@@ -164,7 +177,7 @@ service cloud.firestore {
         'chunkCount', 'mimeType', 'authorUid', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'mapId', 'gameId', 'name', 'nameAr', 'description', 'descriptionAr',
-        'sourceType', 'sourceUrl', 'coordWidth', 'coordHeight',
+        'sourceType', 'sourceUrl', 'backupSources', 'dataFiles', 'coordWidth', 'coordHeight',
         'minZoom', 'maxNativeZoom', 'maxZoom', 'tileSize',
         'chunkCount', 'mimeType', 'authorUid', 'createdAt', 'updatedAt'
       ])
@@ -182,6 +195,8 @@ service cloud.firestore {
         ||
         (data.sourceType == 'iframe_embed' && isSafeIframeUrl(data.sourceUrl) && data.chunkCount == 0)
       )
+      && (!('backupSources' in data) || (data.backupSources is list && data.backupSources.size() <= 8 && (data.backupSources.size() == 0 || isValidBackupSource(data.backupSources[0]))))
+      && (!('dataFiles' in data) || (data.dataFiles is list && data.dataFiles.size() <= 8 && (data.dataFiles.size() == 0 || isSafeMapSourceUrl(data.dataFiles[0]))))
       && (data.coordWidth is int || data.coordWidth is float) && data.coordWidth >= 100 && data.coordWidth <= 10000
       && (data.coordHeight is int || data.coordHeight is float) && data.coordHeight >= 100 && data.coordHeight <= 10000
       && data.minZoom is int && data.minZoom >= -6 && data.minZoom <= 4
@@ -280,6 +295,43 @@ service cloud.firestore {
       && data.autoDeletedCount is int && data.autoDeletedCount >= 0 && data.autoDeletedCount <= 100000000
       && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
       && data.updatedAt is timestamp;
+    }
+
+    function isValidLocalizedNewsText(m) {
+      return m is map
+        && m.keys().hasAll(['en', 'ar'])
+        && m.keys().hasOnly(['en', 'ar', 'fr', 'es', 'tr'])
+        && m.en is string && m.en.size() <= 500
+        && m.ar is string && m.ar.size() <= 500
+        && (!('fr' in m) || (m.fr is string && m.fr.size() <= 500))
+        && (!('es' in m) || (m.es is string && m.es.size() <= 500))
+        && (!('tr' in m) || (m.tr is string && m.tr.size() <= 500));
+    }
+
+    function isValidNewsItem(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'gameId', 'category', 'title', 'summary', 'imageUrl', 'linkUrl', 'publishedAt', 'pinned', 'aiGenerated'])
+        && item.keys().hasOnly(['id', 'gameId', 'category', 'title', 'summary', 'imageUrl', 'linkUrl', 'publishedAt', 'pinned', 'aiGenerated'])
+        && isValidId(item.id)
+        && isValidSlug(item.gameId)
+        && item.category in ['update', 'event', 'promo', 'secret', 'guide']
+        && isValidLocalizedNewsText(item.title)
+        && isValidLocalizedNewsText(item.summary)
+        && isSafeOptionalUrl(item.imageUrl)
+        && isSafeOptionalUrl(item.linkUrl)
+        && item.publishedAt is string && item.publishedAt.size() >= 4 && item.publishedAt.size() <= 40
+        && item.pinned is bool
+        && item.aiGenerated is bool;
+    }
+
+    function isValidPlatformNewsConfig(data) {
+      return data.keys().hasAll(['items', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['items', 'updatedBy', 'updatedAt'])
+        && data.items is list
+        && data.items.size() <= 40
+        && (data.items.size() == 0 || isValidNewsItem(data.items[0]))
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && data.updatedAt is timestamp;
     }
 
     // ---- Atomic Vote Count Transition Helper (Single Vote Lock) ----
@@ -432,10 +484,10 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameAr', 'shortName', 'badgeText', 'description', 'descriptionAr', 'accentColor', 'sortOrder', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameAr', 'shortName', 'badgeText', 'description', 'descriptionAr', 'accentColor', 'themePreset', 'sortOrder', 'updatedAt']))
           ||
           (existing().authorUid == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameAr', 'shortName', 'badgeText', 'description', 'descriptionAr', 'accentColor', 'sortOrder', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameAr', 'shortName', 'badgeText', 'description', 'descriptionAr', 'accentColor', 'themePreset', 'sortOrder', 'updatedAt']))
         );
 
       allow delete: if isVerifiedUser()
@@ -467,7 +519,8 @@ service cloud.firestore {
           (isAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'nameAr', 'description', 'descriptionAr',
-              'sourceType', 'sourceUrl', 'coordWidth', 'coordHeight',
+              'sourceType', 'sourceUrl', 'backupSources', 'dataFiles',
+              'coordWidth', 'coordHeight',
               'minZoom', 'maxNativeZoom', 'maxZoom', 'tileSize',
               'chunkCount', 'mimeType', 'updatedAt'
             ]))
@@ -475,7 +528,8 @@ service cloud.firestore {
           (existing().authorUid == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'nameAr', 'description', 'descriptionAr',
-              'sourceType', 'sourceUrl', 'coordWidth', 'coordHeight',
+              'sourceType', 'sourceUrl', 'backupSources', 'dataFiles',
+              'coordWidth', 'coordHeight',
               'minZoom', 'maxNativeZoom', 'maxZoom', 'tileSize',
               'chunkCount', 'mimeType', 'updatedAt'
             ]))
@@ -548,6 +602,7 @@ service cloud.firestore {
           (isAdmin() && (
             (configId == 'catalog' && isValidPlatformCatalogConfig(incoming()))
             || (configId == 'ads' && isValidAdsConfig(incoming()))
+            || (configId == 'news' && isValidPlatformNewsConfig(incoming()))
             || (configId == 'stats' && isValidPlatformStats(incoming()))
           ))
           ||
@@ -565,6 +620,7 @@ service cloud.firestore {
           (isAdmin() && (
             (configId == 'catalog' && isValidPlatformCatalogConfig(incoming()))
             || (configId == 'ads' && isValidAdsConfig(incoming()))
+            || (configId == 'news' && isValidPlatformNewsConfig(incoming()))
             || (configId == 'stats' && isValidPlatformStats(incoming()))
           ))
           ||

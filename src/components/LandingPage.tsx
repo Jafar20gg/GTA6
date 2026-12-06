@@ -5,21 +5,25 @@ import {
   ArrowRight,
   Compass,
   Crosshair,
-  Globe,
   Layers,
   Lock,
   Play,
   Route,
   ShieldCheck,
 } from 'lucide-react';
-import { AdSlotItem, GameDefinition } from '../types/multigame';
+import { AdSlotItem, GameDefinition, GameNewsItem, PlatformLocale } from '../types/multigame';
+import { getPlatformText, isRtlLocale } from '../i18n/platformI18n';
+import { getThemeCssVariables, resolveGameTheme } from '../services/gameThemeService';
 import { resolveRelativeAssetUrl } from '../services/staticDataService';
 import { AdBannerBar } from './AdBannerBar';
+import { LanguageSelector } from './LanguageSelector';
+import { NewsFeedSection } from './NewsFeedSection';
 
 interface LandingPageProps {
-  lang: 'en' | 'ar';
-  onToggleLang: () => void;
+  lang: PlatformLocale;
+  onSelectLang: (next: PlatformLocale) => void;
   games: GameDefinition[];
+  newsItems: GameNewsItem[];
   lastGameName: string;
   lastMapName: string;
   lastAccentColor: string;
@@ -35,8 +39,9 @@ interface LandingPageProps {
 
 export const LandingPage: React.FC<LandingPageProps> = ({
   lang,
-  onToggleLang,
+  onSelectLang,
   games,
+  newsItems,
   lastGameName,
   lastMapName,
   lastAccentColor,
@@ -48,46 +53,39 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onQuickJumpGame,
   onOpenAdmin,
 }) => {
-  const isAr = lang === 'ar';
+  const isRtl = isRtlLocale(lang);
+  const t = getPlatformText(lang);
   const heroImgUrl = useMemo(() => resolveRelativeAssetUrl('./assets/previews/hero_maps.jpg'), []);
-  const EnterArrow = isAr ? ArrowLeft : ArrowRight;
+  const EnterArrow = isRtl ? ArrowLeft : ArrowRight;
 
   const features = [
     {
       num: '01.',
       icon: Compass,
       accent: '#fbbf24',
-      title: isAr ? 'خرائط الأسرار والكنوز التفاعلية' : 'Interactive Discovery Maps',
-      desc: isAr
-        ? 'استكشف ولاية ليونيدا في GTA 6 بمناطقها الست مع تفاصيل الوصول والصور، وخرائط RDR2 و Elden Ring التفاعلية.'
-        : 'Explore all 6 GTA 6 Leonida regions with access guides & screenshots alongside RDR2 and Elden Ring companion maps.',
+      title: t.pillar1Title,
+      desc: t.pillar1Desc,
     },
     {
       num: '02.',
       icon: Crosshair,
       accent: '#38bdf8',
-      title: isAr ? 'حاسبة Arma Reforger التكتيكية' : 'Arma Reforger Tactical FCS',
-      desc: isAr
-        ? 'منظومة مدفعية باليستية معزولة تماماً لخرائط Everon و Arland و Kolguyev بحسابات السمت والزاوية بدقة.'
-        : 'Isolated mortar ballistic calculator and grid planner for Everon, Arland, and Kolguyev without touching legacy data.',
+      title: t.pillar2Title,
+      desc: t.pillar2Desc,
     },
     {
       num: '03.',
       icon: Route,
       accent: '#a855f7',
-      title: isAr ? 'مسارات الاستكشاف ونقاط المكتشف' : 'Exploration Routes & Explorer Points',
-      desc: isAr
-        ? 'اربط 3 إلى 5 نقاط في مسار مرقّم واحد واكسب نقاط المكتشف عند تأكيد مواقعك من بقية اللاعبين.'
-        : 'Chain 3 to 5 linked discoveries into a numbered route and earn Explorer Points as players verify your pins.',
+      title: t.pillar3Title,
+      desc: t.pillar3Desc,
     },
     {
       num: '04.',
       icon: ShieldCheck,
       accent: '#10b981',
-      title: isAr ? 'تحقق جماعي وحماية من السبام' : 'Crowd Verification & Anti-Spam',
-      desc: isAr
-        ? 'تتحول العلامة إلى مؤكدة تلقائياً عند 5 أصوات صحيحة، وتُحذف العلامات الوهمية فورياً عند -3 مع حماية Captcha.'
-        : 'Pins upgrade to Verified at 5+ player confirmations while spam drops off automatically at -3 rejections.',
+      title: t.pillar4Title,
+      desc: t.pillar4Desc,
     },
   ];
 
@@ -96,7 +94,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   return (
     <div
       className="min-h-dvh w-full bg-[#070b11] text-slate-100 overflow-y-auto flex flex-col"
-      dir={isAr ? 'rtl' : 'ltr'}
+      dir={isRtl ? 'rtl' : 'ltr'}
     >
       {/* Top Minimal Header */}
       <header className="w-full border-b border-white/10 bg-[#070b11]/85 backdrop-blur-xl sticky top-0 z-30">
@@ -107,33 +105,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </div>
             <div className="min-w-0">
               <span className="text-sm sm:text-base font-bold text-white tracking-tight block truncate">
-                {isAr ? 'أطلس الخرائط التكتيكية والاستكشاف' : 'Atlas Game Maps Platform'}
+                {t.brandTitle}
               </span>
               <span className="text-[11px] text-slate-400 block truncate">
-                {isAr
-                  ? 'GTA 6 · Arma Reforger · RDR2 · Elden Ring'
-                  : 'Multi-Game Interactive Cartography'}
+                {t.brandSubtitle}
               </span>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onToggleLang}
-              className="min-h-[40px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-mono font-bold text-slate-200 flex items-center gap-1.5 cursor-pointer"
-            >
-              <Globe className="w-3.5 h-3.5 text-sky-400" />
-              <span>{isAr ? 'EN' : 'AR'}</span>
-            </button>
+            <LanguageSelector locale={lang} onChange={onSelectLang} />
 
             <button
               type="button"
               onClick={onEnterHub}
-              className="min-h-[40px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="min-h-[40px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
             >
-              <span>{isAr ? 'مركز الخرائط' : 'Map Hub'}</span>
-              <EnterArrow className="w-3.5 h-3.5" />
+              <span>{t.mapHubBtn}</span>
+              <EnterArrow className="w-3.5 h-3.5 shrink-0" />
             </button>
           </div>
         </div>
@@ -145,21 +134,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-center">
           <div className="lg:col-span-6 space-y-5">
             <p className="text-xs font-mono uppercase tracking-widest text-amber-300">
-              {isAr
-                ? 'منصة خرائط متعددة الألعاب · مجتمعية وتكتيكية'
-                : 'MULTI-GAME EXPLORATION & TACTICAL PLATFORM'}
+              {t.heroEyebrow}
             </p>
 
             <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold text-white leading-[1.15] tracking-tight">
-              {isAr
-                ? 'اكشف الأسرار والكنوز، وخطط مساراتك بدقة'
-                : 'Uncover World Secrets, Routes & Tactical Coordinates'}
+              {t.heroTitle}
             </h1>
 
             <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
-              {isAr
-                ? 'منصة موحّدة تجمع خرائط العالم المفتوح التفاعلية (GTA 6، Red Dead Redemption 2، Elden Ring) مع حاسبة الهاون التكتيكية لـ Arma Reforger بعزل كامل لكل لعبة، مع مشاركة اللاعبين والتصويت الذكي.'
-                : 'One unified platform combining interactive open-world discovery maps (GTA 6, Red Dead Redemption 2, Elden Ring) with the isolated Arma Reforger artillery computer, powered by crowd verification.'}
+              {t.heroSubtitle}
             </p>
 
             {/* Primary & Resume CTAs */}
@@ -167,47 +150,48 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <button
                 type="button"
                 onClick={onEnterHub}
-                className="min-h-[48px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm sm:text-base flex items-center justify-center gap-2.5 shadow-lg shadow-amber-500/15 transition-colors cursor-pointer"
+                className="min-h-[48px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm sm:text-base flex items-center justify-center gap-2.5 shadow-lg shadow-amber-500/15 whitespace-nowrap transition-colors cursor-pointer"
               >
-                <span>
-                  {isAr ? 'دخول المنصة واستعراض الخرائط' : 'Enter Platform & Browse Maps'}
-                </span>
+                <span>{t.enterPlatformBtn}</span>
                 <EnterArrow className="w-4 h-4 shrink-0" />
               </button>
 
               <button
                 type="button"
                 onClick={onResumeLastMap}
-                className="min-h-[48px] px-4 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-white/15 text-slate-100 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                style={{ borderColor: `${lastAccentColor}55` }}
+                className="min-h-[48px] px-4 rounded-xl bg-slate-900/90 hover:bg-slate-800 border text-slate-100 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <Play className="w-3.5 h-3.5 shrink-0" style={{ color: lastAccentColor }} />
                 <span className="truncate max-w-[230px]">
-                  {isAr
-                    ? `استكمال آخر خريطة: ${lastGameName} · ${lastMapName}`
-                    : `Resume: ${lastGameName} · ${lastMapName}`}
+                  {`${t.resumeMapPrefix} ${lastGameName} · ${lastMapName}`}
                 </span>
               </button>
             </div>
 
             {/* Quick Game Jumps (Unboxed Typographic Links) */}
             <div className="pt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-400">
-              <span>{isAr ? 'انتقال مباشر:' : 'Quick Jump:'}</span>
-              {featuredGames.map((g, i) => (
-                <React.Fragment key={g.id}>
-                  <button
-                    type="button"
-                    onClick={() => onQuickJumpGame(g.id)}
-                    className="font-semibold text-slate-200 hover:text-amber-300 transition-colors cursor-pointer"
-                  >
-                    {isAr ? g.nameAr : g.name}
-                  </button>
-                  {i < featuredGames.length - 1 && (
-                    <span className="text-slate-600" aria-hidden="true">
-                      ·
-                    </span>
-                  )}
-                </React.Fragment>
-              ))}
+              <span>{t.quickJumpLabel}</span>
+              {featuredGames.map((g, i) => {
+                const gTheme = resolveGameTheme(g);
+                return (
+                  <React.Fragment key={g.id}>
+                    <button
+                      type="button"
+                      onClick={() => onQuickJumpGame(g.id)}
+                      className="font-semibold text-slate-200 hover:opacity-85 transition-opacity cursor-pointer"
+                      style={{ color: gTheme.accent }}
+                    >
+                      {isRtl ? g.nameAr : g.name}
+                    </button>
+                    {i < featuredGames.length - 1 && (
+                      <span className="text-slate-600" aria-hidden="true">
+                        ·
+                      </span>
+                    )}
+                  </React.Fragment>
+                );
+              })}
             </div>
           </div>
 
@@ -216,7 +200,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="relative rounded-2xl overflow-hidden border border-white/15 bg-slate-900 shadow-2xl aspect-video">
               <img
                 src={heroImgUrl}
-                alt={isAr ? 'خرائط المنصة التفاعلية' : 'Interactive game cartography'}
+                alt={t.brandTitle}
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
               />
@@ -224,18 +208,60 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <div className="absolute bottom-0 inset-x-0 p-4 sm:p-5 flex items-end justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-xs font-mono text-amber-300 tabular-nums">
-                    {games.length} {isAr ? 'ألعاب جاهزة للاستكشاف' : 'GAMES READY TO EXPLORE'}
+                    {games.length} {t.gamesReadySuffix}
                   </p>
                   <p className="text-sm sm:text-base font-bold text-white truncate">
-                    {isAr
-                      ? 'ليونيدا الـ 6 مناطق · الغرب المتوحش · الأراضي الوسطى · إيفرون'
-                      : 'Leonida 6 Regions · Frontier · Lands Between · Everon'}
+                    {t.heroCaption}
                   </p>
                 </div>
               </div>
             </div>
           </div>
         </section>
+
+        {/* Per-Game Themed Quick-Launch Cards */}
+        {featuredGames.length > 0 && (
+          <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {featuredGames.map((g) => {
+              const gTheme = resolveGameTheme(g);
+              const gVars = getThemeCssVariables(gTheme);
+              const isArma = g.mode === 'tactical_fcs';
+              const mapsCount = isArma ? 3 : g.maps?.length || 0;
+              return (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => onQuickJumpGame(g.id)}
+                  data-double-frame={gTheme.isDoubleFrame ? 'true' : 'false'}
+                  data-tactical-grid={gTheme.isTacticalGrid ? 'true' : 'false'}
+                  style={{
+                    ...gVars,
+                    borderRadius: gTheme.radiusCard,
+                    borderColor: gTheme.border,
+                    backgroundColor: gTheme.surface,
+                  }}
+                  className="game-theme-card p-4 text-start hover:brightness-110 transition-all cursor-pointer flex flex-col justify-between gap-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className="text-sm font-bold text-white truncate"
+                      style={{ color: gTheme.accent }}
+                    >
+                      {isRtl ? g.nameAr : g.name}
+                    </span>
+                    <EnterArrow className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                  </div>
+                  <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
+                    {isRtl ? g.descriptionAr || g.description : g.description}
+                  </p>
+                  <div className="text-[11px] font-mono text-slate-400 tabular-nums">
+                    {isArma ? t.hubArmaMeta : `${mapsCount} ${t.hubExploreMapsUnit}`}
+                  </div>
+                </button>
+              );
+            })}
+          </section>
+        )}
 
         {/* Optional Landing Ad Slot */}
         <AdBannerBar
@@ -244,6 +270,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           lang={lang}
           dismissedIds={dismissedAdIds}
           onDismiss={onDismissAd}
+        />
+
+        {/* Latest Game News & Events Strip + Cards */}
+        <NewsFeedSection
+          items={newsItems}
+          games={games}
+          locale={lang}
+          variant="landing"
+          onOpenGame={onQuickJumpGame}
         />
 
         {/* 4 Platform Pillars */}
@@ -272,16 +307,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       {/* Clean Footer with Discreet Owner Lock */}
       <footer className="border-t border-white/10 bg-slate-950/60 py-4 px-4 sm:px-6">
         <div className="max-w-6xl mx-auto flex items-center justify-between gap-3 text-xs text-slate-500">
-          <span>
-            {isAr
-              ? 'بيانات كل لعبة وخريطة محفوظة بشكل معزول تماماً'
-              : 'Every game and map maintains strictly isolated workspace storage.'}
-          </span>
+          <span>{t.footerIsolationNote}</span>
           <button
             type="button"
             onClick={onOpenAdmin}
-            aria-label={isAr ? 'لوحة تحكم المالك' : 'Owner Control Panel'}
-            title={isAr ? 'لوحة تحكم المالك' : 'Owner Control Panel'}
+            aria-label={t.ownerPanelLabel}
+            title={t.ownerPanelLabel}
             className="min-w-[36px] min-h-[36px] rounded-lg text-slate-600 hover:text-slate-200 hover:bg-white/5 flex items-center justify-center transition-colors cursor-pointer"
           >
             <Lock className="w-3.5 h-3.5" />

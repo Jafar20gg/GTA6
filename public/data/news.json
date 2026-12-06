@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-05T12:00:00Z",
+  "items": [
+    {
+      "id": "news_gta6_leonida_6regions",
+      "gameId": "gta6",
+      "category": "secret",
+      "pinned": true,
+      "publishedAt": "2026-12-05",
+      "imageUrl": "./assets/previews/vice_city.jpg",
+      "title": {
+        "ar": "تحديث خريطة GTA 6: إضافة مناطق ليونيدا الست الكاملة",
+        "en": "GTA 6 Map Update: All 6 Leonida Regions Mapped",
+        "fr": "Mise à jour GTA 6 : Les 6 régions de Leonida cartographiées",
+        "es": "Actualización GTA 6: Las 6 regiones de Leonida mapeadas",
+        "tr": "GTA 6 Harita Güncellemesi: 6 Leonida Bölgesi Eklendi"
+      },
+      "summary": {
+        "ar": "استكشف فايس سيتي، جزر ليونيدا كيز، جراس ريفرز، بورت جيلهورن، أمبروزيا وجبل كالاغا مع مسار الكنوز السريع.",
+        "en": "Explore Vice City, Leonida Keys, Grassrivers, Port Gellhorn, Ambrosia & Mount Kalaga with our verified treasure route.",
+        "fr": "Explorez Vice City, Leonida Keys, Grassrivers, Port Gellhorn, Ambrosia et Mount Kalaga avec notre itinéraire trésors.",
+        "es": "Explora Vice City, Leonida Keys, Grassrivers, Port Gellhorn, Ambrosia y Mount Kalaga con la ruta de tesoros.",
+        "tr": "Vice City, Leonida Keys, Grassrivers, Port Gellhorn, Ambrosia ve Mount Kalaga'yı onaylı hazine rotasıyla keşfedin."
+      }
+    },
+    {
+      "id": "news_arma_fcs_isolation",
+      "gameId": "arma_reforger",
+      "category": "guide",
+      "publishedAt": "2026-12-04",
+      "title": {
+        "ar": "دليل Arma Reforger التكتيكي: حسابات السمت لـ Everon و Arland و Kolguyev",
+        "en": "Arma Reforger Tactical Brief: Ballistic Precision on 3 Terrains",
+        "fr": "Guide Arma Reforger : Précision balistique sur 3 terrains",
+        "es": "Guía Arma Reforger: Precisión balística en 3 terrenos",
+        "tr": "Arma Reforger Rehberi: 3 Arazide Balistik Hassasiyet"
+      },
+      "summary": {
+        "ar": "تعمل حاسبة الهاون والشبكة العسكرية بعزل كامل مع الحفاظ على إحداثياتك وخطط النيران المحلية.",
+        "en": "The ballistic artillery computer remains 100% isolated while keeping all your grid markers and fire missions safe.",
+        "fr": "Le calculateur balistique reste 100 % isolé tout en préservant vos repères et missions de tir.",
+        "es": "La calculadora balística permanece 100% aislada manteniendo a salvo tus marcadores y misiones de tiro.",
+        "tr": "Balistik topçu hesaplayıcısı tamamen izole çalışarak tüm ızgara işaretlerinizi ve atış planlarınızı korur."
+      }
+    },
+    {
+      "id": "news_rdr2_frontier_event",
+      "gameId": "rdr2",
+      "category": "event",
+      "publishedAt": "2026-12-03",
+      "title": {
+        "ar": "حدث الكنوز والحيوانات الأسطورية في خريطة RDR2",
+        "en": "RDR2 Frontier Event: Legendary Hunts & Treasure Chains",
+        "fr": "Événement RDR2 : Chasses légendaires et trésors",
+        "es": "Evento RDR2: Cacerías legendarias y cadenas de tesoros",
+        "tr": "RDR2 Etkinliği: Efsanevi Avlar ve Hazine Rotaları"
+      },
+      "summary": {
+        "ar": "خريطة تفاعلية مدمجة مع قائمة نقاط المجتمع الموثقة وتقييمات اللاعبين للكنوز النادرة.",
+        "en": "Live embedded frontier map paired with verified community pins, access notes, and explorer score tracking.",
+        "fr": "Carte interactive intégrée avec points communautaires vérifiés, notes d’accès et classement des explorateurs.",
+        "es": "Mapa interactivo integrado con pines verificados de la comunidad, notas de acceso y puntuación.",
+        "tr": "Onaylı topluluk noktaları, erişim notları ve kâşif puanlamasıyla canlı etkileşimli RDR2 haritası."
+      }
+    },
+    {
+      "id": "news_elden_shadow_update",
+      "gameId": "elden_ring",
+      "category": "update",
+      "publishedAt": "2026-12-02",
+      "title": {
+        "ar": "توسعة Shadow of the Erdtree: إضافة شظايا السكادوتري والزعماء",
+        "en": "Shadow of the Erdtree: Scadutree Fragments & Boss Pins Live",
+        "fr": "Shadow of the Erdtree : Fragments de l’Arbre-Occulte et Boss",
+        "es": "Shadow of the Erdtree: Fragmentos del Árbol Umbrío y Jefes",
+        "tr": "Shadow of the Erdtree: Scadutree Parçaları ve Boss İşaretleri"
+      },
+      "summary": {
+        "ar": "بدّل بين الأراضي الوسطى وأرض الظلال مباشرة من مركز الألعاب مع مسارات الاستكشاف السريعة.",
+        "en": "Switch seamlessly between The Lands Between and the Shadow Realm directly from the Game Hub.",
+        "fr": "Passez librement de l’Entre-terre au Royaume des Ombres depuis le Centre des Cartes.",
+        "es": "Alterna entre las Tierras Intermedias y el Reino de las Sombras directamente desde el Centro de Mapas.",
+        "tr": "Harita Merkezi üzerinden Lands Between ve Shadow Realm haritaları arasında anında geçiş yapın."
+      }
+    }
+  ]
+}

@@ -70,6 +70,8 @@ interface TacticalMapProps {
   placementMode?: 'none' | 'gun' | 'target' | 'marker';
   onSetPlacementMode?: (mode: 'none' | 'gun' | 'target' | 'marker') => void;
   onCommitPosition?: () => void;
+  isRulerActive?: boolean;
+  onSetRulerActive?: (next: boolean) => void;
 }
 
 export const TacticalMap: React.FC<TacticalMapProps> = ({
@@ -102,6 +104,8 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
   placementMode: controlledPlacementMode,
   onSetPlacementMode: controlledSetPlacementMode,
   onCommitPosition,
+  isRulerActive: controlledRulerActive,
+  onSetRulerActive: controlledSetRulerActive,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
@@ -128,9 +132,27 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
   const placementMode = controlledPlacementMode !== undefined ? controlledPlacementMode : internalPlacementMode;
   const setPlacementMode = controlledSetPlacementMode || setInternalPlacementMode;
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [isRulerActive, setIsRulerActive] = useState(false);
+  const [internalRulerActive, setInternalRulerActive] = useState(false);
+  const isRulerActive = controlledRulerActive !== undefined ? controlledRulerActive : internalRulerActive;
+  const setIsRulerActive = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const resolved = typeof next === 'function' ? next(isRulerActive) : next;
+      if (controlledSetRulerActive) {
+        controlledSetRulerActive(resolved);
+      } else {
+        setInternalRulerActive(resolved);
+      }
+    },
+    [isRulerActive, controlledSetRulerActive],
+  );
   const [rulerPoints, setRulerPoints] = useState<Array<{ x: number; z: number }>>([]);
   const [rulerMeasurement, setRulerMeasurement] = useState<{ dist: number; azDeg: string; azMils: number } | null>(null);
+
+  useEffect(() => {
+    if (!isRulerActive) {
+      setRulerPoints([]);
+    }
+  }, [isRulerActive]);
   const [currentZoom, setCurrentZoom] = useState(2);
   const [viewBounds, setViewBounds] = useState<L.LatLngBounds | null>(null);
   const gridLabelLayerRef = useRef<L.FeatureGroup | null>(null);
