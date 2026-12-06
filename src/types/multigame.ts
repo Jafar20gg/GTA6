@@ -4,6 +4,8 @@ export type GameId = 'arma_reforger' | 'gta6' | 'rdr2' | 'elden_ring' | (string 
 
 export type GameWorkspaceMode = 'tactical_fcs' | 'community_explore';
 
+export type GameGenreCategory = 'open_world' | 'action_rpg' | 'survival_classic';
+
 export type MapSourceType = 'image_url' | 'xyz_tiles' | 'uploaded_image' | 'iframe_embed';
 
 export type MapBackupSourceType = 'image_url' | 'xyz_tiles' | 'iframe_embed';
@@ -23,7 +25,37 @@ export type CommunityMarkerCategory =
 
 export type MarkerVerificationStatus = 'verified' | 'pending' | 'disputed';
 
+export type ModerationStatus = 'verified' | 'pending_review' | 'rejected';
+
 export type VoteChoice = 'confirm' | 'reject';
+
+export type SettingsPresetKey = 'max_fps' | 'best_visuals' | 'console' | 'low_spec';
+
+export interface GameSecretGuide {
+  id: string;
+  title: string;
+  titleAr: string;
+  description: string;
+  descriptionAr: string;
+  unlockSteps: string;
+  unlockStepsAr: string;
+  difficulty: 'easy' | 'medium' | 'hard';
+  category: CommunityMarkerCategory;
+  mapId: string;
+  x: number;
+  z: number;
+  verified?: boolean;
+}
+
+export interface GameSettingEntry {
+  id: string;
+  group: 'graphics' | 'sensitivity' | 'audio' | 'controls';
+  label: string;
+  labelAr: string;
+  explanation: string;
+  explanationAr: string;
+  presets: Record<SettingsPresetKey, string>;
+}
 
 export interface ExploreMapConfig {
   gameId: string;
@@ -56,7 +88,12 @@ export type GameThemePreset =
   | 'arma_tactical'
   | 'gta_vice'
   | 'rdr_frontier'
-  | 'elden_gold';
+  | 'elden_gold'
+  | 'witcher_steel'
+  | 'cyberpunk_amber'
+  | 'skyrim_nordic'
+  | 'zelda_zonai'
+  | 'survival_tactical';
 
 export type QuickMenuCorner = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
 
@@ -99,12 +136,16 @@ export interface GameDefinition {
   descriptionAr?: string;
   accentColor?: string;
   themePreset?: GameThemePreset;
+  genre?: GameGenreCategory;
+  releaseYear?: number;
   sortOrder?: number;
   isBuiltIn?: boolean;
   authorUid?: string;
   mode: GameWorkspaceMode;
   storageNamespace: string;
   maps?: ExploreMapConfig[];
+  secrets?: GameSecretGuide[];
+  settingsGuide?: GameSettingEntry[];
 }
 
 export interface CommunityMarkerRecord {
@@ -124,6 +165,10 @@ export interface CommunityMarkerRecord {
   authorName: string;
   confirmCount: number;
   rejectCount: number;
+  moderationStatus?: ModerationStatus;
+  moderationReason?: string;
+  localizedTitle?: Partial<Record<PlatformLocale, string>>;
+  localizedDescription?: Partial<Record<PlatformLocale, string>>;
   createdAtMs: number;
   updatedAtMs: number;
   sourceScope?: 'static' | 'local' | 'cloud' | 'supabase';
@@ -139,6 +184,29 @@ export interface MarkerTipRecord {
   text: string;
   createdAtMs: number;
   sourceScope?: 'local' | 'cloud';
+}
+
+export interface GameAnswerRecord {
+  id: string;
+  text: string;
+  authorUid: string;
+  authorName: string;
+  isVerified?: boolean;
+  isAiAssisted?: boolean;
+  createdAtMs: number;
+}
+
+export interface GameQuestionRecord {
+  id: string;
+  gameId: string;
+  question: string;
+  authorUid: string;
+  authorName: string;
+  answers: GameAnswerRecord[];
+  helpfulCount: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+  sourceScope?: 'static' | 'local' | 'cloud';
 }
 
 export interface ExplorationRoute {
@@ -263,6 +331,31 @@ export interface GitHubSyncSettings {
   autoSyncOnSave: boolean;
 }
 
+export type MediaCdnProvider = 'none' | 'imgbb' | 'cloudinary';
+
+export interface MediaCdnSettings {
+  provider: MediaCdnProvider;
+  imgbbApiKey: string;
+  cloudinaryCloudName: string;
+  cloudinaryUploadPreset: string;
+}
+
+export interface AtlasDriveSnapshot {
+  schemaVersion: 1;
+  exportedAtIso: string;
+  games: GameDefinition[];
+  newsItems: GameNewsItem[];
+  markers: CommunityMarkerRecord[];
+  questions: GameQuestionRecord[];
+}
+
+export interface DriveBackupFileEntry {
+  id: string;
+  name: string;
+  modifiedTime: string;
+  sizeBytes: number;
+}
+
 export interface GeminiSuggestionResult {
   newsItems?: GameNewsItem[];
   suggestedMarkers?: Array<{
@@ -275,4 +368,3 @@ export interface GeminiSuggestionResult {
   }>;
   suggestedSources?: MapBackupSource[];
 }
-

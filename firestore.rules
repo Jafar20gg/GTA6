@@ -76,6 +76,17 @@ service cloud.firestore {
         );
     }
 
+    function isValidLocalizedMarkerText(m) {
+      return m is map
+        && m.keys().hasAll(['en', 'ar'])
+        && m.keys().hasOnly(['ar', 'en', 'fr', 'es', 'tr'])
+        && m.en is string && m.en.size() <= 600
+        && m.ar is string && m.ar.size() <= 600
+        && (!('fr' in m) || (m.fr is string && m.fr.size() <= 600))
+        && (!('es' in m) || (m.es is string && m.es.size() <= 600))
+        && (!('tr' in m) || (m.tr is string && m.tr.size() <= 600));
+    }
+
     // ---- Validation Blueprints ----
     function isValidMarker(data) {
       return data.keys().hasAll([
@@ -85,7 +96,9 @@ service cloud.firestore {
       ]) && data.keys().hasOnly([
         'gameId', 'mapId', 'title', 'description', 'accessGuide', 'imageUrl',
         'pinned', 'tipsCount', 'category', 'x', 'z', 'authorUid', 'authorName',
-        'confirmCount', 'rejectCount', 'createdAt', 'updatedAt'
+        'confirmCount', 'rejectCount',
+        'moderationStatus', 'moderationReason', 'localizedTitle', 'localizedDescription',
+        'createdAt', 'updatedAt'
       ])
       && isValidSlug(data.gameId)
       && isValidSlug(data.mapId)
@@ -102,6 +115,10 @@ service cloud.firestore {
       && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
       && data.confirmCount is int && data.confirmCount >= 0 && data.confirmCount <= 1000000
       && data.rejectCount is int && data.rejectCount >= 0 && data.rejectCount <= 1000000
+      && (!('moderationStatus' in data) || data.moderationStatus in ['verified', 'pending_review', 'rejected'])
+      && (!('moderationReason' in data) || (data.moderationReason is string && data.moderationReason.size() <= 200))
+      && (!('localizedTitle' in data) || isValidLocalizedMarkerText(data.localizedTitle))
+      && (!('localizedDescription' in data) || isValidLocalizedMarkerText(data.localizedDescription))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -139,7 +156,7 @@ service cloud.firestore {
         'authorUid', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'gameId', 'name', 'nameAr', 'shortName', 'badgeText',
-        'description', 'descriptionAr', 'accentColor', 'themePreset', 'sortOrder',
+        'description', 'descriptionAr', 'accentColor', 'themePreset', 'genre', 'releaseYear', 'sortOrder',
         'authorUid', 'createdAt', 'updatedAt'
       ])
       && isValidSlug(data.gameId) && data.gameId == gameId
@@ -150,7 +167,12 @@ service cloud.firestore {
       && data.description is string && data.description.size() <= 300
       && data.descriptionAr is string && data.descriptionAr.size() <= 300
       && data.accentColor is string && data.accentColor.size() >= 4 && data.accentColor.size() <= 9 && data.accentColor.matches('^#[0-9a-fA-F]{3,8}$')
-      && (!('themePreset' in data) || data.themePreset in ['auto', 'arma_tactical', 'gta_vice', 'rdr_frontier', 'elden_gold'])
+      && (!('themePreset' in data) || data.themePreset in [
+        'auto', 'arma_tactical', 'gta_vice', 'rdr_frontier', 'elden_gold',
+        'witcher_steel', 'cyberpunk_amber', 'skyrim_nordic', 'zelda_zonai', 'survival_tactical'
+      ])
+      && (!('genre' in data) || data.genre in ['open_world', 'action_rpg', 'survival_classic'])
+      && (!('releaseYear' in data) || (data.releaseYear is int && data.releaseYear >= 1980 && data.releaseYear <= 2040))
       && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000
       && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128
       && data.createdAt is timestamp
@@ -334,6 +356,46 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidGameAnswer(ans) {
+      return ans is map
+        && ans.keys().hasAll(['id', 'text', 'authorUid', 'authorName', 'isVerified', 'isAiAssisted', 'createdAtMs'])
+        && ans.keys().hasOnly(['id', 'text', 'authorUid', 'authorName', 'isVerified', 'isAiAssisted', 'createdAtMs'])
+        && isValidId(ans.id)
+        && ans.text is string && ans.text.size() >= 1 && ans.text.size() <= 900
+        && ans.authorUid is string && ans.authorUid.size() >= 1 && ans.authorUid.size() <= 128
+        && ans.authorName is string && ans.authorName.size() >= 1 && ans.authorName.size() <= 40
+        && ans.isVerified is bool
+        && ans.isAiAssisted is bool
+        && ans.createdAtMs is int && ans.createdAtMs >= 0;
+    }
+
+    function isValidAppendedGameAnswer(answers) {
+      let ans = answers[answers.size() - 1];
+      return answers is list
+        && answers.size() >= 1
+        && answers.size() <= 30
+        && isValidGameAnswer(ans)
+        && ans.authorUid == request.auth.uid
+        && (isAdmin() || (ans.isVerified == false && ans.isAiAssisted == false));
+    }
+
+    function isValidGameQuestion(data) {
+      return data.keys().hasAll([
+        'gameId', 'question', 'authorUid', 'authorName', 'answers', 'helpfulCount', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'gameId', 'question', 'authorUid', 'authorName', 'answers', 'helpfulCount', 'createdAt', 'updatedAt'
+      ])
+      && isValidSlug(data.gameId)
+      && data.question is string && data.question.size() >= 3 && data.question.size() <= 320
+      && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128
+      && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 40
+      && data.answers is list && data.answers.size() <= 30
+      && (data.answers.size() == 0 || isValidGameAnswer(data.answers[data.answers.size() - 1]))
+      && data.helpfulCount is int && data.helpfulCount >= 0 && data.helpfulCount <= 1000000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     // ---- Atomic Vote Count Transition Helper (Single Vote Lock) ----
     function isAtomicSingleVoteCreateOnMarker(markerId) {
       let votePath = /databases/$(database)/documents/community_markers/$(markerId)/votes/$(request.auth.uid);
@@ -366,6 +428,9 @@ service cloud.firestore {
         && incoming().rejectCount == 0
         && incoming().tipsCount == 0
         && (incoming().pinned == false || isAdmin())
+        && (!('moderationStatus' in incoming()) || incoming().moderationStatus in ['verified', 'pending_review'] || isAdmin())
+        && (!('localizedTitle' in incoming()) || isAdmin())
+        && (!('localizedDescription' in incoming()) || isAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -382,7 +447,10 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'accessGuide', 'imageUrl', 'pinned', 'category', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'accessGuide', 'imageUrl', 'pinned', 'category',
+              'moderationStatus', 'moderationReason', 'localizedTitle', 'localizedDescription', 'updatedAt'
+            ]))
           ||
           (existing().authorUid == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'accessGuide', 'imageUrl', 'category', 'updatedAt']))
@@ -484,10 +552,16 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameAr', 'shortName', 'badgeText', 'description', 'descriptionAr', 'accentColor', 'themePreset', 'sortOrder', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'nameAr', 'shortName', 'badgeText', 'description', 'descriptionAr',
+              'accentColor', 'themePreset', 'genre', 'releaseYear', 'sortOrder', 'updatedAt'
+            ]))
           ||
           (existing().authorUid == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameAr', 'shortName', 'badgeText', 'description', 'descriptionAr', 'accentColor', 'themePreset', 'sortOrder', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'nameAr', 'shortName', 'badgeText', 'description', 'descriptionAr',
+              'accentColor', 'themePreset', 'genre', 'releaseYear', 'sortOrder', 'updatedAt'
+            ]))
         );
 
       allow delete: if isVerifiedUser()
@@ -586,6 +660,47 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser()
         && isValidId(routeId)
+        && (existing().authorUid == request.auth.uid || isAdmin());
+    }
+
+    // ---- Community Game Q&A Hub ----
+    match /game_questions/{questionId} {
+      allow get: if isValidId(questionId);
+      allow list: if request.query.limit != null
+        && request.query.limit <= 60
+        && existing().gameId is string
+        && existing().gameId.size() <= 40;
+
+      allow create: if isVerifiedUser()
+        && isValidId(questionId)
+        && isValidGameQuestion(incoming())
+        && incoming().authorUid == request.auth.uid
+        && incoming().answers.size() == 0
+        && incoming().helpfulCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(questionId)
+        && isValidGameQuestion(incoming())
+        && incoming().gameId == existing().gameId
+        && incoming().question == existing().question
+        && incoming().authorUid == existing().authorUid
+        && incoming().authorName == existing().authorName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['answers', 'updatedAt'])
+            && incoming().helpfulCount == existing().helpfulCount
+            && isValidAppendedGameAnswer(incoming().answers))
+          ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['helpfulCount', 'updatedAt'])
+            && incoming().answers == existing().answers
+            && incoming().helpfulCount == existing().helpfulCount + 1)
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(questionId)
         && (existing().authorUid == request.auth.uid || isAdmin());
     }
 

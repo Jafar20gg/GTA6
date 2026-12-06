@@ -336,11 +336,22 @@ export async function prepareMarkerThumbnailImage(file: File): Promise<string> {
     }
     ctx.drawImage(img, 0, 0, targetW, targetH);
 
-    let quality = 0.78;
-    let dataUrl = canvas.toDataURL('image/jpeg', quality);
+    const tryWebp = canvas.toDataURL('image/webp', 0.8);
+    const mimeType = tryWebp.startsWith('data:image/webp') ? 'image/webp' : 'image/jpeg';
+    let quality = 0.82;
+    let dataUrl = canvas.toDataURL(mimeType, quality);
     while (dataUrl.length > MAX_MARKER_IMAGE_LENGTH && quality > 0.35) {
       quality -= 0.1;
+      dataUrl = canvas.toDataURL(mimeType, quality);
+    }
+
+    if (dataUrl.length > MAX_MARKER_IMAGE_LENGTH && mimeType === 'image/webp') {
+      quality = 0.72;
       dataUrl = canvas.toDataURL('image/jpeg', quality);
+      while (dataUrl.length > MAX_MARKER_IMAGE_LENGTH && quality > 0.35) {
+        quality -= 0.1;
+        dataUrl = canvas.toDataURL('image/jpeg', quality);
+      }
     }
 
     if (dataUrl.length > MAX_MARKER_IMAGE_LENGTH) {
@@ -388,7 +399,7 @@ export function sanitizeBackupSources(rawList: unknown): MapBackupSource[] {
   return out;
 }
 
-export function probeImageSource(url: string, timeoutMs = 4500): Promise<boolean> {
+export function probeImageSource(url: string, timeoutMs = 2500): Promise<boolean> {
   if (!url) return Promise.resolve(false);
   if (typeof Image === 'undefined') {
     return Promise.resolve(validateExternalMapUrl(url, false).valid || url.startsWith('data:') || url.startsWith('blob:'));
@@ -430,29 +441,32 @@ export function normalizeXyzProbeUrl(templateUrl: string): string {
     .replace(/\{y\}/g, '0');
 }
 
-export function probeXyzTileSource(templateUrl: string, timeoutMs = 4500): Promise<boolean> {
+export function probeXyzTileSource(templateUrl: string, timeoutMs = 2500): Promise<boolean> {
   const check = validateExternalMapUrl(templateUrl, true);
   if (!check.valid) return Promise.resolve(false);
   return probeImageSource(normalizeXyzProbeUrl(check.normalized), timeoutMs);
 }
 
-export async function probeIframeSource(url: string, timeoutMs = 4000): Promise<boolean> {
+/**
+ * Strict pre-flight iframe probe: rejects HTTP 404/403, blocked CORS/X-Frame-Options,
+ * or slow timeouts (> 2.5s) instead of falsely passing blind no-cors requests.
+ */
+export async function probeIframeSource(url: string, timeoutMs = 2500): Promise<boolean> {
   const check = validateIframeEmbedUrl(url);
   if (!check.valid) return false;
-  if (typeof fetch !== 'function') return true;
+  if (typeof fetch !== 'function') return false;
 
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
   try {
-    // Opaque no-cors request succeeds if DNS/TLS/host responds; rejects on dead domain or blocked network
-    await fetch(check.normalized, {
+    const res = await fetch(check.normalized, {
       method: 'HEAD',
-      mode: 'no-cors',
+      mode: 'cors',
       cache: 'no-cache',
       ...(controller ? { signal: controller.signal } : {}),
     });
-    return true;
+    return res.ok;
   } catch {
     return false;
   } finally {

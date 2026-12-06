@@ -3,6 +3,7 @@ import { onAuthStateChanged, User } from 'firebase/auth';
 import { Plus } from 'lucide-react';
 import { auth, signInWithGoogle, signOutUser } from './firebase';
 import { CATEGORY_META_BY_ID, GAMES_REGISTRY } from './data/games';
+import { CURATED_GAME_PORTALS } from './data/gameCatalogGuides';
 import { TERRAINS } from './data/maps';
 import { isOwnerAdminEmail, resolveActiveBackendProvider } from './config/backendConfig';
 import {
@@ -31,25 +32,34 @@ import {
 } from './services/gameThemeService';
 import { StorageService } from './services/storageService';
 import {
+  addCloudGameAnswer,
+  createCloudGameQuestion,
   incrementCloudVisitCount,
   loadLocalGameOrder,
   subscribeToAdsConfig,
   subscribeToCatalogOrder,
   subscribeToCustomGames,
   subscribeToCustomMaps,
+  subscribeToGameQuestions,
   subscribeToNewsFeed,
   subscribeToPlatformStats,
+  upvoteCloudGameQuestion,
 } from './services/platformCatalogService';
 import {
+  addAnswerToLocalQuestion,
+  addVisitorQuestion,
   adsConfigToSlotList,
   DEFAULT_ADS_CONFIG,
   fetchStaticGamesCatalog,
   fetchStaticNewsFeed,
+  getOrCreateVisitorUid,
   loadLocalAdSlots,
   loadLocalAdsConfig,
   loadLocalCustomGames,
   loadLocalCustomMaps,
+  loadLocalGameQuestions,
   loadLocalNewsItems,
+  mergeGameQuestions,
   mergeNewsItems,
   recordLocalVisitIfNewSession,
   resetPlatformMultiGameData,
@@ -66,11 +76,20 @@ import {
   GameDefinition,
   GameId,
   GameNewsItem,
+  GameQuestionRecord,
   PlatformLocale,
   PlatformSearchResult,
 } from './types/multigame';
 import { GlassTopBar } from './components/GlassTopBar';
 import { GameHubModal } from './components/GameHubModal';
+import {
+  GameNewsTabView,
+  GamePortalTabBar,
+  GamePortalTabId,
+  GameQaTabView,
+  SecretsTabView,
+  SettingsGuideTabView,
+} from './components/GamePortalTabs';
 import { AdminModalTab, PlatformAdminModal } from './components/PlatformAdminModal';
 import { ArmaReforgerWorkspace } from './components/ArmaReforgerWorkspace';
 import { CommunityExploreMap, ExploreFocusRequest } from './components/CommunityExploreMap';
@@ -78,6 +97,7 @@ import { IframeMapWorkspace } from './components/IframeMapWorkspace';
 import { LandingPage } from './components/LandingPage';
 import { FirebaseErrorBoundary } from './components/FirebaseErrorBoundary';
 import { AdBannerBar } from './components/AdBannerBar';
+import { OfflineIndicator } from './components/PWAStatusBar';
 
 export default function App() {
   const initialBuiltinIds = useMemo(() => GAMES_REGISTRY.map((g) => g.id), []);
@@ -144,6 +164,12 @@ export default function App() {
   } | null>(null);
   const [exploreFocusRequest, setExploreFocusRequest] = useState<ExploreFocusRequest | null>(null);
   const [exploreUiByGame, setExploreUiByGame] = useState<Record<string, ExploreQuickUiSettings>>({});
+  const [portalTab, setPortalTab] = useState<GamePortalTabId>('maps');
+  const [iframeFailoverMapIds, setIframeFailoverMapIds] = useState<Record<string, boolean>>({});
+  const [failoverToast, setFailoverToast] = useState<string | null>(null);
+  const [cloudQuestions, setCloudQuestions] = useState<GameQuestionRecord[]>([]);
+  const [localQuestions, setLocalQuestions] = useState<GameQuestionRecord[]>([]);
+  const [helpfulQuestionIds, setHelpfulQuestionIds] = useState<string[]>([]);
 
   const hasManuallySwitchedRef = useRef<boolean>(false);
 
@@ -310,9 +336,12 @@ export default function App() {
       allCustomMaps
         .filter((m) => m.gameId === game.id)
         .forEach((m) => mapById.set(m.mapId, m));
+      const bundle = CURATED_GAME_PORTALS[game.id];
       return {
         ...game,
         maps: Array.from(mapById.values()),
+        secrets: game.secrets?.length ? game.secrets : bundle?.secrets,
+        settingsGuide: game.settingsGuide?.length ? game.settingsGuide : bundle?.settingsGuide,
       };
     });
 
@@ -376,11 +405,45 @@ export default function App() {
     }
   }, [activeGame.mode, activeExploreMap]);
 
+  // Scoped Community Q&A subscription + local persistence per non-Arma game
+  useEffect(() => {
+    if (activeGame.mode !== 'community_explore') {
+      setCloudQuestions([]);
+      setLocalQuestions([]);
+      return;
+    }
+    setLocalQuestions(loadLocalGameQuestions(activeGame.id));
+    setHelpfulQuestionIds(loadScopedJson<string[]>(activeGame.id, 'portal', 'qa_helpful', []));
+
+    if (resolveActiveBackendProvider() !== 'firebase') {
+      setCloudQuestions([]);
+      return;
+    }
+    let cancelled = false;
+    const unsub = subscribeToGameQuestions(
+      activeGame.id,
+      (list) => {
+        if (!cancelled) setCloudQuestions(list);
+      },
+      () => {},
+    );
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [activeGame.id, activeGame.mode]);
+
+  const activePortalQuestions = useMemo(() => {
+    const starter = CURATED_GAME_PORTALS[activeGame.id]?.starterQuestions || [];
+    return mergeGameQuestions(starter, cloudQuestions, localQuestions);
+  }, [activeGame.id, cloudQuestions, localQuestions]);
+
   const handleSelectArmaTerrain = useCallback((terrainId: TerrainId) => {
     hasManuallySwitchedRef.current = true;
     setActiveGameId('arma_reforger');
     saveActiveGameId('arma_reforger');
     setActiveArmaTerrainId(terrainId);
+    setPortalTab('maps');
     setShowLanding(false);
     setAuthError(null);
   }, []);
@@ -391,6 +454,7 @@ export default function App() {
     saveActiveGameId(gameId);
     setSelectedMapByGame((prev) => ({ ...prev, [gameId]: mapId }));
     saveScopedJson(gameId, 'shell', 'active_map', mapId);
+    setPortalTab('maps');
     setShowLanding(false);
     setAuthError(null);
   }, []);
@@ -408,6 +472,7 @@ export default function App() {
           loadScopedJson<string>(target.id, 'shell', 'active_map', target.maps[0].mapId);
         setSelectedMapByGame((prev) => ({ ...prev, [target.id]: chosenMapId }));
       }
+      setPortalTab('maps');
       setShowLanding(false);
       setIsHubOpen(false);
     },
@@ -624,6 +689,25 @@ export default function App() {
               </div>
             )}
 
+            {/* Slim 5-Tab Portal Navigation for Non-Arma Games */}
+            {activeGame.mode === 'community_explore' && (
+              <GamePortalTabBar
+                activeTab={portalTab}
+                onSelectTab={setPortalTab}
+                lang={uiLang}
+                themeTokens={activeTheme}
+                showTopBar={showTopBarForWorkspace}
+                secretsCount={(activeGame.secrets?.length || 0) + activeExploreMarkers.length}
+                qaCount={activePortalQuestions.length}
+              />
+            )}
+
+            {failoverToast && (
+              <div className="fixed bottom-16 start-1/2 -translate-x-1/2 z-[1065] rounded-xl bg-amber-500/95 text-slate-950 px-4 py-2 text-xs font-bold shadow-xl max-w-[92vw] text-center">
+                {failoverToast}
+              </div>
+            )}
+
             {/* Full-Screen Isolated Game Workspaces */}
             <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
               {activeGame.mode === 'tactical_fcs' ? (
@@ -638,44 +722,161 @@ export default function App() {
                   focusRequest={armaFocusRequest}
                   onSearchItemsChange={setArmaSearchItems}
                 />
+              ) : portalTab === 'secrets' ? (
+                <SecretsTabView
+                  activeGame={activeGame}
+                  markers={activeExploreMarkers}
+                  lang={uiLang}
+                  themeTokens={activeTheme}
+                  onViewOnMap={(target) => {
+                    if (target.mapId && activeGame.maps?.some((m) => m.mapId === target.mapId)) {
+                      setSelectedMapByGame((prev) => ({ ...prev, [activeGame.id]: target.mapId }));
+                      saveScopedJson(activeGame.id, 'shell', 'active_map', target.mapId);
+                    }
+                    setPortalTab('maps');
+                    setExploreFocusRequest({
+                      markerId: target.markerId,
+                      x: target.x,
+                      z: target.z,
+                      seq: Date.now() + Math.random(),
+                    });
+                  }}
+                />
+              ) : portalTab === 'settings' ? (
+                <SettingsGuideTabView
+                  activeGame={activeGame}
+                  lang={uiLang}
+                  themeTokens={activeTheme}
+                />
+              ) : portalTab === 'news' ? (
+                <GameNewsTabView
+                  activeGame={activeGame}
+                  newsItems={newsItems}
+                  games={mergedGames}
+                  lang={uiLang}
+                  onOpenMaps={() => setPortalTab('maps')}
+                />
+              ) : portalTab === 'qa' ? (
+                <GameQaTabView
+                  activeGame={activeGame}
+                  questions={activePortalQuestions}
+                  lang={uiLang}
+                  themeTokens={activeTheme}
+                  user={user}
+                  helpfulVotedIds={helpfulQuestionIds}
+                  onAskQuestion={async (questionText) => {
+                    if (resolveActiveBackendProvider() === 'firebase' && user) {
+                      await createCloudGameQuestion(activeGame.id, questionText, user);
+                    } else {
+                      addVisitorQuestion({
+                        gameId: activeGame.id,
+                        question: questionText,
+                        authorName: user?.displayName || undefined,
+                        authorUid: user?.uid || getOrCreateVisitorUid(),
+                      });
+                      setLocalQuestions(loadLocalGameQuestions(activeGame.id));
+                    }
+                  }}
+                  onPostAnswer={async (questionId, answerText) => {
+                    const target = activePortalQuestions.find((q) => q.id === questionId);
+                    if (target?.sourceScope === 'cloud' && resolveActiveBackendProvider() === 'firebase' && user) {
+                      await addCloudGameAnswer(questionId, answerText, user);
+                    } else {
+                      const next = addAnswerToLocalQuestion({
+                        gameId: activeGame.id,
+                        questionId,
+                        text: answerText,
+                        authorName: user?.displayName || undefined,
+                        authorUid: user?.uid || getOrCreateVisitorUid(),
+                      });
+                      setLocalQuestions(next);
+                    }
+                  }}
+                  onUpvoteQuestion={async (questionId) => {
+                    if (helpfulQuestionIds.includes(questionId)) return;
+                    const nextVotes = [...helpfulQuestionIds, questionId];
+                    setHelpfulQuestionIds(nextVotes);
+                    saveScopedJson(activeGame.id, 'portal', 'qa_helpful', nextVotes);
+
+                    const target = activePortalQuestions.find((q) => q.id === questionId);
+                    if (target?.sourceScope === 'cloud' && resolveActiveBackendProvider() === 'firebase') {
+                      await upvoteCloudGameQuestion(questionId);
+                    }
+                  }}
+                />
               ) : activeExploreMap ? (
-                activeExploreMap.sourceType === 'iframe_embed' ? (
-                  <IframeMapWorkspace
-                    key={`iframe:${activeExploreMap.gameId}:${activeExploreMap.mapId}:${activeExploreMap.updatedAtMs || 0}:${exploreRefreshNonce}`}
-                    mapConfig={activeExploreMap}
-                    lang={uiLang}
-                    user={user}
-                    onRequestSignIn={handleSignIn}
-                    focusRequest={exploreFocusRequest}
-                    onMarkersChange={setActiveExploreMarkers}
-                    activeGame={activeGame}
-                    themeTokens={activeTheme}
-                    exploreUi={activeExploreUi}
-                    onUpdateExploreUi={handleUpdateExploreUi}
-                    onQuickShowAll={handleExploreQuickShowAll}
-                    onQuickMapOnly={handleExploreQuickMapOnly}
-                    onQuickRestoreDefault={handleExploreQuickRestoreDefault}
-                    onSelectPlatformLang={handleSelectLang}
-                  />
-                ) : (
-                  <CommunityExploreMap
-                    key={`${activeExploreMap.gameId}:${activeExploreMap.mapId}:${activeExploreMap.updatedAtMs || 0}:${exploreRefreshNonce}`}
-                    mapConfig={activeExploreMap}
-                    lang={uiLang}
-                    user={user}
-                    onRequestSignIn={handleSignIn}
-                    focusRequest={exploreFocusRequest}
-                    onMarkersChange={setActiveExploreMarkers}
-                    activeGame={activeGame}
-                    themeTokens={activeTheme}
-                    exploreUi={activeExploreUi}
-                    onUpdateExploreUi={handleUpdateExploreUi}
-                    onQuickShowAll={handleExploreQuickShowAll}
-                    onQuickMapOnly={handleExploreQuickMapOnly}
-                    onQuickRestoreDefault={handleExploreQuickRestoreDefault}
-                    onSelectPlatformLang={handleSelectLang}
-                  />
-                )
+                (() => {
+                  const failoverKey = `${activeExploreMap.gameId}:${activeExploreMap.mapId}`;
+                  const isFailedOver = Boolean(iframeFailoverMapIds[failoverKey]);
+                  if (activeExploreMap.sourceType === 'iframe_embed' && !isFailedOver) {
+                    return (
+                      <IframeMapWorkspace
+                        key={`iframe:${activeExploreMap.gameId}:${activeExploreMap.mapId}:${activeExploreMap.updatedAtMs || 0}:${exploreRefreshNonce}`}
+                        mapConfig={activeExploreMap}
+                        lang={uiLang}
+                        user={user}
+                        onRequestSignIn={handleSignIn}
+                        focusRequest={exploreFocusRequest}
+                        onMarkersChange={setActiveExploreMarkers}
+                        activeGame={activeGame}
+                        themeTokens={activeTheme}
+                        exploreUi={activeExploreUi}
+                        onUpdateExploreUi={handleUpdateExploreUi}
+                        onQuickShowAll={handleExploreQuickShowAll}
+                        onQuickMapOnly={handleExploreQuickMapOnly}
+                        onQuickRestoreDefault={handleExploreQuickRestoreDefault}
+                        onSelectPlatformLang={handleSelectLang}
+                        hasPortalTabs
+                        onFailoverToInteractive={() => {
+                          setIframeFailoverMapIds((prev) =>
+                            prev[failoverKey] ? prev : { ...prev, [failoverKey]: true },
+                          );
+                          setFailoverToast(t.failoverActiveNotice);
+                          setTimeout(() => setFailoverToast(null), 5000);
+                        }}
+                      />
+                    );
+                  }
+
+                  const fallbackAsset =
+                    activeExploreMap.gameId === 'rdr2'
+                      ? './assets/maps/rdr2_world.jpg'
+                      : activeExploreMap.gameId === 'elden_ring'
+                      ? './assets/maps/elden_lands_between.jpg'
+                      : activeGame.genre === 'action_rpg'
+                      ? './assets/maps/medieval_continent.jpg'
+                      : './assets/maps/urban_grid.jpg';
+
+                  const resolvedMapConfig: ExploreMapConfig = isFailedOver
+                    ? {
+                        ...activeExploreMap,
+                        sourceType: 'image_url',
+                        imageUrl: fallbackAsset,
+                        sourceUrl: fallbackAsset,
+                      }
+                    : activeExploreMap;
+
+                  return (
+                    <CommunityExploreMap
+                      key={`${resolvedMapConfig.gameId}:${resolvedMapConfig.mapId}:${resolvedMapConfig.updatedAtMs || 0}:${isFailedOver ? 'fo' : 'nat'}:${exploreRefreshNonce}`}
+                      mapConfig={resolvedMapConfig}
+                      lang={uiLang}
+                      user={user}
+                      onRequestSignIn={handleSignIn}
+                      focusRequest={exploreFocusRequest}
+                      onMarkersChange={setActiveExploreMarkers}
+                      activeGame={activeGame}
+                      themeTokens={activeTheme}
+                      exploreUi={activeExploreUi}
+                      onUpdateExploreUi={handleUpdateExploreUi}
+                      onQuickShowAll={handleExploreQuickShowAll}
+                      onQuickMapOnly={handleExploreQuickMapOnly}
+                      onQuickRestoreDefault={handleExploreQuickRestoreDefault}
+                      onSelectPlatformLang={handleSelectLang}
+                      hasPortalTabs
+                    />
+                  );
+                })()
               ) : (
                 <div className="flex-1 flex items-center justify-center p-6 bg-[#070b11]">
                   <div
@@ -785,7 +986,9 @@ export default function App() {
           onSelectExploreMap={handleSelectExploreMap}
           onOrderChanged={setCatalogOrder}
           onLocalCatalogChange={refreshLocalCatalog}
+          questions={activePortalQuestions}
         />
+        <OfflineIndicator lang={uiLang} />
       </FirebaseErrorBoundary>
     </div>
   );

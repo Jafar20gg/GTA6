@@ -61,6 +61,10 @@ import {
   validateIframeEmbedUrl,
   validateMarkerImageUrl,
 } from '../services/mapImageService';
+import {
+  checkBrowserSubmissionRateLimit,
+  evaluateMarkerSubmissionRules,
+} from '../services/aiModeratorService';
 import { resolveActiveBackendProvider } from '../config/backendConfig';
 import {
   addVisitorMarker,
@@ -104,6 +108,8 @@ interface IframeMapWorkspaceProps {
   onQuickMapOnly?: () => void;
   onQuickRestoreDefault?: () => void;
   onSelectPlatformLang?: (next: PlatformLocale) => void;
+  hasPortalTabs?: boolean;
+  onFailoverToInteractive?: () => void;
 }
 
 type CompanionTab = 'markers' | 'routes' | 'explorers';
@@ -122,6 +128,8 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
   onQuickMapOnly,
   onQuickRestoreDefault,
   onSelectPlatformLang,
+  hasPortalTabs = false,
+  onFailoverToInteractive,
 }) => {
   const isAr = isRtlLocale(lang);
   const t = getPlatformText(lang);
@@ -169,7 +177,13 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
   useEffect(() => {
     let cancelled = false;
     setActiveIframeIdx(0);
-    if (iframeCandidates.urls.length <= 1) return;
+
+    if (iframeCandidates.urls.length === 0) {
+      onFailoverToInteractive?.();
+      return () => {
+        cancelled = true;
+      };
+    }
 
     void (async () => {
       for (let i = 0; i < iframeCandidates.urls.length; i += 1) {
@@ -180,12 +194,15 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
           return;
         }
       }
+      if (!cancelled) {
+        onFailoverToInteractive?.();
+      }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [mapConfig.gameId, mapConfig.mapId, iframeCandidates]);
+  }, [mapConfig.gameId, mapConfig.mapId, iframeCandidates, onFailoverToInteractive]);
 
   const activeEmbedUrl = iframeCandidates.urls[activeIframeIdx] || '';
 
@@ -358,6 +375,11 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
       );
       return;
     }
+    const rateGate = checkBrowserSubmissionRateLimit(4, 60_000);
+    if (!rateGate.allowed) {
+      setFormError(`${t.qaCooldownNotice} (${rateGate.retryAfterSec}s)`);
+      return;
+    }
     if (draftTitle.trim().length < 2) {
       setFormError(isAr ? 'أدخل عنواناً لا يقل عن حرفين.' : 'Title must be at least 2 characters.');
       return;
@@ -369,6 +391,25 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
     const imgCheck = validateMarkerImageUrl(draftImageUrl);
     if (!imgCheck.valid) {
       setFormError(imgCheck.error || 'Invalid image URL.');
+      return;
+    }
+
+    const centerX = Math.round(mapConfig.coordWidth / 2);
+    const centerZ = Math.round(mapConfig.coordHeight / 2);
+    const moderation = evaluateMarkerSubmissionRules(
+      {
+        title: draftTitle.trim(),
+        description: draftDescription.trim(),
+        accessGuide: draftAccessGuide.trim(),
+        x: centerX,
+        z: centerZ,
+        category: draftCategory,
+      },
+      markers,
+      mapConfig,
+    );
+    if (moderation.decision === 'rejected') {
+      setFormError(moderation.reason);
       return;
     }
 
@@ -387,8 +428,10 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
             accessGuide: draftAccessGuide.trim(),
             imageUrl: imgCheck.normalized,
             category: draftCategory,
-            x: Math.round(mapConfig.coordWidth / 2),
-            z: Math.round(mapConfig.coordHeight / 2),
+            x: centerX,
+            z: centerZ,
+            moderationStatus: moderation.decision,
+            moderationReason: moderation.reason,
           },
           user,
         );
@@ -401,10 +444,12 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
           accessGuide: draftAccessGuide.trim(),
           imageUrl: imgCheck.normalized,
           category: draftCategory,
-          x: Math.round(mapConfig.coordWidth / 2),
-          z: Math.round(mapConfig.coordHeight / 2),
+          x: centerX,
+          z: centerZ,
           authorName: user?.displayName || (isAr ? 'مستكشف' : 'Explorer'),
           authorUid: user?.uid,
+          moderationStatus: moderation.decision,
+          moderationReason: moderation.reason,
         });
         setVisitorMarkers(loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId));
         createdId = saved.id;
@@ -528,6 +573,7 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
         onSelectPlatformLang={onSelectPlatformLang}
         lang={lang === 'ar' ? 'ar' : 'en'}
         isIframeWorkspace
+        hasPortalTabs={hasPortalTabs}
         onQuickShowAll={() => {
           onQuickShowAll?.();
           setIsMyMarkersOnly(false);
@@ -601,7 +647,7 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
       {ui.showFilterBar && (
         <div
           className={`${
-            ui.showTopBar ? 'pt-[66px]' : 'pt-3'
+            hasPortalTabs || !ui.showTopBar ? 'pt-3' : 'pt-[66px]'
           } px-3 sm:px-4 pb-2 bg-slate-950/95 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 shrink-0 z-20`}
         >
           <div className="flex items-center gap-2 min-w-0">
@@ -666,6 +712,8 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
               onError={() => {
                 if (activeIframeIdx + 1 < iframeCandidates.urls.length) {
                   setActiveIframeIdx((prev) => prev + 1);
+                } else {
+                  onFailoverToInteractive?.();
                 }
               }}
               className="w-full h-full border-0 bg-[#0b1018]"

@@ -3,12 +3,15 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   limit,
   onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { User } from 'firebase/auth';
@@ -20,8 +23,11 @@ import {
   CommunityMarkerRecord,
   ExplorationRoute,
   ExploreMapConfig,
+  GameAnswerRecord,
   GameDefinition,
+  GameGenreCategory,
   GameNewsItem,
+  GameQuestionRecord,
   GameThemePreset,
   MapBackupSource,
   MapSourceType,
@@ -36,11 +42,22 @@ const VALID_THEME_PRESETS: readonly GameThemePreset[] = [
   'gta_vice',
   'rdr_frontier',
   'elden_gold',
+  'witcher_steel',
+  'cyberpunk_amber',
+  'skyrim_nordic',
+  'zelda_zonai',
+  'survival_tactical',
 ];
 
 function sanitizeThemePreset(raw: unknown): GameThemePreset | undefined {
   return typeof raw === 'string' && VALID_THEME_PRESETS.includes(raw as GameThemePreset)
     ? (raw as GameThemePreset)
+    : undefined;
+}
+
+function sanitizeGenre(raw: unknown): GameGenreCategory | undefined {
+  return raw === 'open_world' || raw === 'action_rpg' || raw === 'survival_classic'
+    ? raw
     : undefined;
 }
 import { handleFirestoreError, OperationType } from './communityMarkersService';
@@ -132,6 +149,8 @@ export function subscribeToCustomGames(
       snap.forEach((docSnap) => {
         const d = docSnap.data();
         const themePreset = sanitizeThemePreset(d.themePreset);
+        const genre = sanitizeGenre(d.genre);
+        const releaseYear = Number.isFinite(Number(d.releaseYear)) ? Number(d.releaseYear) : undefined;
         list.push({
           id: String(d.gameId || docSnap.id),
           name: String(d.name || 'Custom Game'),
@@ -142,6 +161,8 @@ export function subscribeToCustomGames(
           descriptionAr: String(d.descriptionAr || ''),
           accentColor: String(d.accentColor || '#fbbf24'),
           ...(themePreset ? { themePreset } : {}),
+          ...(genre ? { genre } : {}),
+          ...(releaseYear ? { releaseYear } : {}),
           sortOrder: Number.isFinite(Number(d.sortOrder)) ? Number(d.sortOrder) : 50,
           isBuiltIn: false,
           authorUid: String(d.authorUid || ''),
@@ -278,6 +299,8 @@ export interface SaveCustomGameInput {
   descriptionAr: string;
   accentColor: string;
   themePreset?: GameThemePreset;
+  genre?: GameGenreCategory;
+  releaseYear?: number;
   sortOrder: number;
 }
 
@@ -289,6 +312,7 @@ export async function saveCustomGame(
   const gameId = input.gameId || slugifyId(input.name, 'game');
   const path = `custom_games/${gameId}`;
   const themePreset = sanitizeThemePreset(input.themePreset) || 'auto';
+  const genre = sanitizeGenre(input.genre) || 'open_world';
 
   try {
     if (isEdit) {
@@ -307,6 +331,8 @@ export async function saveCustomGame(
         descriptionAr: input.descriptionAr.trim().slice(0, 300),
         accentColor: /^#[0-9a-fA-F]{3,8}$/.test(input.accentColor) ? input.accentColor : '#fbbf24',
         themePreset,
+        genre,
+        ...(input.releaseYear ? { releaseYear: Math.round(input.releaseYear) } : {}),
         sortOrder: Math.max(0, Math.min(10000, Math.round(input.sortOrder))),
         authorUid: existing.authorUid,
         createdAt: existing.createdAt,
@@ -323,6 +349,8 @@ export async function saveCustomGame(
         descriptionAr: input.descriptionAr.trim().slice(0, 300),
         accentColor: /^#[0-9a-fA-F]{3,8}$/.test(input.accentColor) ? input.accentColor : '#fbbf24',
         themePreset,
+        genre,
+        ...(input.releaseYear ? { releaseYear: Math.round(input.releaseYear) } : {}),
         sortOrder: Math.max(0, Math.min(10000, Math.round(input.sortOrder))),
         authorUid: user.uid,
         createdAt: serverTimestamp(),
@@ -979,5 +1007,127 @@ export async function saveNewsFeedToCloud(
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
+
+// --- Cloud Community Q&A Hub (Firestore `game_questions`) ---
+
+export function subscribeToGameQuestions(
+  gameId: string,
+  onUpdate: (questions: GameQuestionRecord[]) => void,
+  onError?: (err: Error) => void,
+): () => void {
+  const path = 'game_questions';
+  const q = query(collection(db, path), where('gameId', '==', gameId), limit(60));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: GameQuestionRecord[] = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data();
+        const rawAnswers = Array.isArray(d.answers) ? (d.answers as Partial<GameAnswerRecord>[]) : [];
+        const answers: GameAnswerRecord[] = rawAnswers
+          .filter((a) => Boolean(a && typeof a.text === 'string' && a.text.trim()))
+          .slice(0, 30)
+          .map((a, idx) => ({
+            id: typeof a.id === 'string' && a.id ? a.id : `ans_${idx}`,
+            text: String(a.text || '').slice(0, 900),
+            authorUid: String(a.authorUid || ''),
+            authorName: String(a.authorName || 'Explorer').slice(0, 40),
+            isVerified: Boolean(a.isVerified),
+            isAiAssisted: Boolean(a.isAiAssisted),
+            createdAtMs: Number(a.createdAtMs) || toMillis(d.updatedAt),
+          }));
+
+        list.push({
+          id: docSnap.id,
+          gameId: String(d.gameId || gameId),
+          question: String(d.question || '').slice(0, 320),
+          authorUid: String(d.authorUid || ''),
+          authorName: String(d.authorName || 'Explorer').slice(0, 40),
+          answers,
+          helpfulCount: Math.max(0, Number(d.helpfulCount) || 0),
+          createdAtMs: toMillis(d.createdAt),
+          updatedAtMs: toMillis(d.updatedAt),
+          sourceScope: 'cloud',
+        });
+      });
+      list.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onUpdate(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    },
+  );
+}
+
+export async function createCloudGameQuestion(
+  gameId: string,
+  questionText: string,
+  user: User,
+): Promise<string> {
+  const qId = `q_${gameId.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 20)}_${Date.now().toString(36)}`;
+  const path = `game_questions/${qId}`;
+  try {
+    await setDoc(doc(db, 'game_questions', qId), {
+      gameId,
+      question: questionText.trim().slice(0, 320),
+      authorUid: user.uid,
+      authorName: (user.displayName || 'Explorer').trim().slice(0, 40) || 'Explorer',
+      answers: [],
+      helpfulCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return qId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function addCloudGameAnswer(
+  questionId: string,
+  text: string,
+  user: User,
+  opts?: { isVerified?: boolean; isAiAssisted?: boolean },
+): Promise<void> {
+  const path = `game_questions/${questionId}`;
+  try {
+    const snap = await getDoc(doc(db, 'game_questions', questionId));
+    if (!snap.exists()) return;
+    const prev = Array.isArray(snap.data()?.answers) ? snap.data().answers : [];
+    const nextAns: GameAnswerRecord = {
+      id: `ans_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      text: text.trim().slice(0, 900),
+      authorUid: user.uid,
+      authorName: (user.displayName || 'Explorer').trim().slice(0, 40) || 'Explorer',
+      isVerified: Boolean(opts?.isVerified),
+      isAiAssisted: Boolean(opts?.isAiAssisted),
+      createdAtMs: Date.now(),
+    };
+    await updateDoc(doc(db, 'game_questions', questionId), {
+      answers: [...prev.slice(-29), nextAns],
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function upvoteCloudGameQuestion(questionId: string): Promise<void> {
+  const path = `game_questions/${questionId}`;
+  try {
+    await updateDoc(doc(db, 'game_questions', questionId), {
+      helpfulCount: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 
 

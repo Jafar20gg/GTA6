@@ -15,6 +15,7 @@ interface NewsFeedSectionProps {
   games: GameDefinition[];
   locale: PlatformLocale;
   variant?: 'landing' | 'hub';
+  fixedGameId?: string;
   onOpenGame: (gameId: string) => void;
 }
 
@@ -23,6 +24,7 @@ export const NewsFeedSection: React.FC<NewsFeedSectionProps> = ({
   games,
   locale,
   variant = 'landing',
+  fixedGameId,
   onOpenGame,
 }) => {
   const isRtl = isRtlLocale(locale);
@@ -38,12 +40,13 @@ export const NewsFeedSection: React.FC<NewsFeedSectionProps> = ({
   );
 
   const visibleItems = useMemo(() => {
+    const effectiveFilter = fixedGameId || gameFilter;
     const filtered =
-      gameFilter === 'all'
+      effectiveFilter === 'all'
         ? items
-        : items.filter((n) => n.gameId === gameFilter);
+        : items.filter((n) => n.gameId === effectiveFilter);
     return variant === 'hub' ? filtered.slice(0, 4) : filtered.slice(0, 6);
-  }, [items, gameFilter, variant]);
+  }, [items, gameFilter, fixedGameId, variant]);
 
   const filterGames = useMemo(() => {
     const presentIds = new Set(items.map((i) => i.gameId));
@@ -75,33 +78,35 @@ export const NewsFeedSection: React.FC<NewsFeedSectionProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
-          <button
-            type="button"
-            onClick={() => setGameFilter('all')}
-            className={`min-h-[32px] px-2.5 rounded-lg text-xs font-semibold border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-              gameFilter === 'all'
-                ? 'bg-amber-400 text-slate-950 border-amber-300'
-                : 'bg-slate-900/70 text-slate-300 border-white/10 hover:border-white/25'
-            }`}
-          >
-            {t.newsAllGames}
-          </button>
-          {filterGames.map((g) => (
+        {!fixedGameId && (
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
             <button
-              key={g.id}
               type="button"
-              onClick={() => setGameFilter(g.id)}
+              onClick={() => setGameFilter('all')}
               className={`min-h-[32px] px-2.5 rounded-lg text-xs font-semibold border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                gameFilter === g.id
+                gameFilter === 'all'
                   ? 'bg-amber-400 text-slate-950 border-amber-300'
                   : 'bg-slate-900/70 text-slate-300 border-white/10 hover:border-white/25'
               }`}
             >
-              {isRtl ? g.nameAr : g.shortName || g.name}
+              {t.newsAllGames}
             </button>
-          ))}
-        </div>
+            {filterGames.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => setGameFilter(g.id)}
+                className={`min-h-[32px] px-2.5 rounded-lg text-xs font-semibold border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  gameFilter === g.id
+                    ? 'bg-amber-400 text-slate-950 border-amber-300'
+                    : 'bg-slate-900/70 text-slate-300 border-white/10 hover:border-white/25'
+                }`}
+              >
+                {isRtl ? g.nameAr : g.shortName || g.name}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* News Grid */}

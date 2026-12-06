@@ -39,6 +39,7 @@ import {
   ExploreQuickUiSettings,
   GameDefinition,
   GameThemeTokens,
+  LocalizedTextMap,
   MarkerTipRecord,
   MarkerVerificationStatus,
   PlatformLocale,
@@ -57,6 +58,11 @@ import {
   isRtlLocale,
   pickLocalizedText,
 } from '../i18n/platformI18n';
+import {
+  checkBrowserSubmissionRateLimit,
+  evaluateMarkerSubmissionRules,
+} from '../services/aiModeratorService';
+import { uploadImageWithWebpAndCdn } from '../services/storageMeshService';
 import {
   getMarkerVerificationStatus,
   loadScopedJson,
@@ -77,7 +83,6 @@ import {
 } from '../services/communityMarkersService';
 import { resolveMapRenderUrl } from '../services/platformCatalogService';
 import {
-  prepareMarkerThumbnailImage,
   resolveBestMapSourceWithFallback,
   validateMarkerImageUrl,
 } from '../services/mapImageService';
@@ -137,6 +142,7 @@ interface CommunityExploreMapProps {
   onQuickMapOnly?: () => void;
   onQuickRestoreDefault?: () => void;
   onSelectPlatformLang?: (next: PlatformLocale) => void;
+  hasPortalTabs?: boolean;
 }
 
 interface ExploreFilters {
@@ -173,6 +179,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
   onQuickMapOnly,
   onQuickRestoreDefault,
   onSelectPlatformLang,
+  hasPortalTabs = false,
 }) => {
   const isAr = isRtlLocale(lang);
   const t = getPlatformText(lang);
@@ -830,7 +837,12 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         setConfirmDeleteId(null);
       });
 
-      leafletMarker.bindTooltip(escapeHtml(marker.title), {
+      const localizedTitle = pickLocalizedText(
+        marker.localizedTitle as LocalizedTextMap | undefined,
+        lang,
+        marker.title,
+      );
+      leafletMarker.bindTooltip(escapeHtml(localizedTitle), {
         direction: 'top',
         offset: [0, -14],
         className: 'tactical-tooltip',
@@ -838,7 +850,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
 
       leafletMarker.addTo(group);
     });
-  }, [filteredMarkers, selectedMarkerId, imageReady, routeDraftMode]);
+  }, [filteredMarkers, selectedMarkerId, imageReady, routeDraftMode, lang]);
 
   // 5b. Render active Exploration Route or Draft Route polyline + numbered step badges
   useEffect(() => {
@@ -1024,8 +1036,8 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     setDraftImageBusy(true);
     setFormError(null);
     try {
-      const dataUrl = await prepareMarkerThumbnailImage(file);
-      setDraftImageUrl(dataUrl);
+      const uploaded = await uploadImageWithWebpAndCdn(file);
+      setDraftImageUrl(uploaded.url);
     } catch (err) {
       setFormError(
         err instanceof Error
@@ -1056,6 +1068,12 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       return;
     }
 
+    const rateGate = checkBrowserSubmissionRateLimit(4, 60_000);
+    if (!rateGate.allowed) {
+      setFormError(`${t.qaCooldownNotice} (${rateGate.retryAfterSec}s)`);
+      return;
+    }
+
     const cleanTitle = draftTitle.trim();
     if (cleanTitle.length < 2) {
       setFormError(isAr ? 'أدخل عنواناً لا يقل عن حرفين.' : 'Please enter a title (at least 2 characters).');
@@ -1070,6 +1088,24 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     const imgCheck = validateMarkerImageUrl(draftImageUrl);
     if (!imgCheck.valid) {
       setFormError(imgCheck.error || (isAr ? 'رابط الصورة غير صالح.' : 'Invalid image URL.'));
+      return;
+    }
+
+    const moderation = evaluateMarkerSubmissionRules(
+      {
+        title: cleanTitle,
+        description: draftDescription.trim(),
+        accessGuide: draftAccessGuide.trim(),
+        x: draftCoords.x,
+        z: draftCoords.z,
+        category: draftCategory,
+      },
+      markers,
+      mapConfig,
+    );
+
+    if (moderation.decision === 'rejected') {
+      setFormError(moderation.reason);
       return;
     }
 
@@ -1111,6 +1147,8 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
             category: draftCategory,
             x: draftCoords.x,
             z: draftCoords.z,
+            moderationStatus: moderation.decision,
+            moderationReason: moderation.reason,
           });
           setVisitorMarkers(loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId));
           newId = saved.id;
@@ -1127,6 +1165,8 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
             category: draftCategory,
             x: draftCoords.x,
             z: draftCoords.z,
+            moderationStatus: moderation.decision,
+            moderationReason: moderation.reason,
           },
           user,
         );
@@ -1143,6 +1183,8 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           z: draftCoords.z,
           authorName: user?.displayName || (isAr ? 'زائر' : 'Visitor'),
           authorUid: user?.uid,
+          moderationStatus: moderation.decision,
+          moderationReason: moderation.reason,
         });
         setVisitorMarkers(loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId));
         newId = saved.id;
@@ -1157,6 +1199,12 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       setDraftImageUrl('');
       setCaptchaInput('');
       setSelectedMarkerId(newId);
+      setModerationToast(
+        moderation.decision === 'pending_review'
+          ? t.moderationPendingNotice
+          : t.moderationVerifiedNotice,
+      );
+      setTimeout(() => setModerationToast(null), 5000);
     } catch (err) {
       setFormError(
         err instanceof Error
@@ -1353,6 +1401,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         themeTokens={effectiveTheme}
         platformLang={lang}
         onSelectPlatformLang={onSelectPlatformLang}
+        hasPortalTabs={hasPortalTabs}
         lang={lang === 'ar' ? 'ar' : 'en'}
         onQuickShowAll={() => {
           onQuickShowAll?.();
@@ -1426,7 +1475,11 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
 
       {/* Explore Ruler Banner */}
       {isRulerActive && (
-        <div className="absolute top-[68px] start-1/2 -translate-x-1/2 z-[900] bg-slate-950/92 border border-white/15 text-slate-100 text-xs font-mono px-3.5 py-2 rounded-xl shadow-2xl backdrop-blur-md flex items-center gap-2.5 max-w-[92vw]">
+        <div
+          className={`absolute ${
+            hasPortalTabs || !ui.showTopBar ? 'top-3' : 'top-[68px]'
+          } start-1/2 -translate-x-1/2 z-[900] bg-slate-950/92 border border-white/15 text-slate-100 text-xs font-mono px-3.5 py-2 rounded-xl shadow-2xl backdrop-blur-md flex items-center gap-2.5 max-w-[92vw]`}
+        >
           <Ruler className="w-4 h-4 shrink-0" style={{ color: effectiveTheme.accent }} />
           <span className="tabular-nums">
             {rulerPoints.length === 0 && t.qcRulerPromptFirst}
@@ -1463,7 +1516,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       {/* Collapsible Floating Filter, Routes & Explorer Leaderboard below GlassTopBar */}
       <div
         className={`absolute ${
-          ui.showTopBar ? 'top-[68px] sm:top-[72px]' : 'top-3 sm:top-4'
+          hasPortalTabs || !ui.showTopBar ? 'top-3 sm:top-4' : 'top-[68px] sm:top-[72px]'
         } inset-x-2.5 sm:inset-x-4 z-[800] flex flex-col items-start gap-2 pointer-events-none max-w-5xl mx-auto`}
       >
         {(ui.showFilterBar || isMyMarkersOnly) && (
@@ -1948,7 +2001,11 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                   </span>
                 </div>
                 <h3 className="text-base font-bold text-white break-words">
-                  {selectedMarker.title}
+                  {pickLocalizedText(
+                    selectedMarker.localizedTitle as LocalizedTextMap | undefined,
+                    lang,
+                    selectedMarker.title,
+                  )}
                 </h3>
               </div>
 
@@ -1981,9 +2038,13 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                 </div>
               )}
 
-            {selectedMarker.description && (
+            {(selectedMarker.description || selectedMarker.localizedDescription) && (
               <p className="text-xs sm:text-sm text-slate-300 leading-relaxed break-words">
-                {selectedMarker.description}
+                {pickLocalizedText(
+                  selectedMarker.localizedDescription as LocalizedTextMap | undefined,
+                  lang,
+                  selectedMarker.description,
+                )}
               </p>
             )}
 

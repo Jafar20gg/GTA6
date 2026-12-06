@@ -23,6 +23,8 @@ import {
   CommunityMarkerRecord,
   ExplorationRoute,
   MarkerTipRecord,
+  ModerationStatus,
+  PlatformLocale,
   VoteChoice,
 } from '../types/multigame';
 import { shouldAutoDeleteMarker } from './gameIsolation';
@@ -98,6 +100,13 @@ function sanitizeIdPart(raw: string): string {
 }
 
 function mapDocToMarkerRecord(id: string, d: Record<string, unknown>, fallbackGame = '', fallbackMap = ''): CommunityMarkerRecord {
+  const moderationStatus: ModerationStatus | undefined =
+    d.moderationStatus === 'verified' ||
+    d.moderationStatus === 'pending_review' ||
+    d.moderationStatus === 'rejected'
+      ? d.moderationStatus
+      : undefined;
+
   return {
     id,
     gameId: String(d.gameId || fallbackGame),
@@ -115,6 +124,16 @@ function mapDocToMarkerRecord(id: string, d: Record<string, unknown>, fallbackGa
     authorName: String(d.authorName || 'Explorer'),
     confirmCount: Number(d.confirmCount) || 0,
     rejectCount: Number(d.rejectCount) || 0,
+    ...(moderationStatus ? { moderationStatus } : {}),
+    ...(typeof d.moderationReason === 'string' && d.moderationReason
+      ? { moderationReason: d.moderationReason }
+      : {}),
+    ...(d.localizedTitle && typeof d.localizedTitle === 'object'
+      ? { localizedTitle: d.localizedTitle as Partial<Record<PlatformLocale, string>> }
+      : {}),
+    ...(d.localizedDescription && typeof d.localizedDescription === 'object'
+      ? { localizedDescription: d.localizedDescription as Partial<Record<PlatformLocale, string>> }
+      : {}),
     createdAtMs: toMillis(d.createdAt),
     updatedAtMs: toMillis(d.updatedAt),
     sourceScope: 'cloud',
@@ -186,6 +205,8 @@ export interface CreateCommunityMarkerInput {
   category: CommunityMarkerCategory;
   x: number;
   z: number;
+  moderationStatus?: ModerationStatus;
+  moderationReason?: string;
 }
 
 export async function createCommunityMarker(
@@ -219,6 +240,10 @@ export async function createCommunityMarker(
       authorName: cleanAuthor,
       confirmCount: 0,
       rejectCount: 0,
+      ...(input.moderationStatus ? { moderationStatus: input.moderationStatus } : {}),
+      ...(input.moderationReason
+        ? { moderationReason: input.moderationReason.trim().slice(0, 200) }
+        : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -372,6 +397,10 @@ export async function adminUpdateCommunityMarker(
     accessGuide?: string;
     pinned?: boolean;
     category?: CommunityMarkerCategory;
+    moderationStatus?: ModerationStatus;
+    moderationReason?: string;
+    localizedTitle?: Partial<Record<PlatformLocale, string>>;
+    localizedDescription?: Partial<Record<PlatformLocale, string>>;
   },
 ): Promise<void> {
   const path = `community_markers/${markerId}`;
@@ -384,11 +413,21 @@ export async function adminUpdateCommunityMarker(
     if (patch.accessGuide !== undefined) updatePayload.accessGuide = patch.accessGuide.trim().slice(0, 500);
     if (patch.pinned !== undefined) updatePayload.pinned = Boolean(patch.pinned);
     if (patch.category !== undefined) updatePayload.category = patch.category;
+    if (patch.moderationStatus !== undefined) updatePayload.moderationStatus = patch.moderationStatus;
+    if (patch.moderationReason !== undefined) {
+      updatePayload.moderationReason = patch.moderationReason.trim().slice(0, 200);
+    }
+    if (patch.localizedTitle !== undefined) updatePayload.localizedTitle = patch.localizedTitle;
+    if (patch.localizedDescription !== undefined) {
+      updatePayload.localizedDescription = patch.localizedDescription;
+    }
     await updateDoc(doc(db, 'community_markers', markerId), updatePayload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+export const updateMarkerModerationCloud = adminUpdateCommunityMarker;
 
 export function subscribeToMarkerTips(
   markerId: string,

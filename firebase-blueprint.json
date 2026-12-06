@@ -84,6 +84,25 @@
           "type": "integer",
           "description": "Count of player false-marker reports"
         },
+        "moderationStatus": {
+          "type": "string",
+          "enum": ["verified", "pending_review", "rejected"],
+          "description": "Hybrid AI/rule moderation status"
+        },
+        "moderationReason": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Human-readable moderation or audit reason"
+        },
+        "localizedTitle": {
+          "type": "object",
+          "description": "Optional 5-language title map (ar, en, fr, es, tr)"
+        },
+        "localizedDescription": {
+          "type": "object",
+          "description": "Optional 5-language description map (ar, en, fr, es, tr)"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -213,8 +232,28 @@
         },
         "themePreset": {
           "type": "string",
-          "enum": ["auto", "arma_tactical", "gta_vice", "rdr_frontier", "elden_gold"],
+          "enum": [
+            "auto",
+            "arma_tactical",
+            "gta_vice",
+            "rdr_frontier",
+            "elden_gold",
+            "witcher_steel",
+            "cyberpunk_amber",
+            "skyrim_nordic",
+            "zelda_zonai",
+            "survival_tactical"
+          ],
           "description": "Visual theme preset or auto-derived from accentColor"
+        },
+        "genre": {
+          "type": "string",
+          "enum": ["open_world", "action_rpg", "survival_classic"],
+          "description": "Game hub catalog genre classification"
+        },
+        "releaseYear": {
+          "type": "integer",
+          "description": "Optional release year of the game"
         },
         "sortOrder": {
           "type": "integer"
@@ -510,6 +549,50 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["items", "updatedBy", "updatedAt"]
+    },
+    "GameQuestion": {
+      "title": "GameQuestion",
+      "description": "Community Q&A question scoped to a specific gameId with appended verified or AI-assisted answers.",
+      "type": "object",
+      "properties": {
+        "gameId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "question": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 320
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "answers": {
+          "type": "array",
+          "description": "Up to 30 answer objects (id, text, authorUid, authorName, isVerified, isAiAssisted, createdAtMs)"
+        },
+        "helpfulCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["gameId", "question", "authorUid", "authorName", "answers", "helpfulCount", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -554,6 +637,12 @@
         "$ref": "#/entities/MapImageChunk"
       },
       "description": "Chunked image segments for uploaded maps."
+    },
+    "/game_questions/{questionId}": {
+      "schema": {
+        "$ref": "#/entities/GameQuestion"
+      },
+      "description": "Community Q&A questions and answers isolated by gameId."
     },
     "/platform_config/{configId}": {
       "schema": {

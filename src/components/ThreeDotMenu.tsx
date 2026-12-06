@@ -96,6 +96,7 @@ interface ThreeDotMenuProps {
   isExploreScoresOpen?: boolean;
   onToggleExploreScores?: () => void;
   isIframeWorkspace?: boolean;
+  hasPortalTabs?: boolean;
 }
 
 interface SwitchRowProps {
@@ -241,6 +242,7 @@ export const ThreeDotMenu: React.FC<ThreeDotMenuProps> = ({
   isExploreScoresOpen = false,
   onToggleExploreScores,
   isIframeWorkspace = false,
+  hasPortalTabs = false,
 }) => {
   const effectiveLocale: PlatformLocale = platformLang || lang;
   const pt = getPlatformText(effectiveLocale);
@@ -273,9 +275,16 @@ export const ThreeDotMenu: React.FC<ThreeDotMenuProps> = ({
     ? v?.menuButtonPosition || 'top-right'
     : exploreUi?.menuButtonPosition || 'top-right';
 
+  const exploreTopOffset =
+    !isArma && hasPortalTabs
+      ? exploreUi?.showTopBar !== false
+        ? 'top-[116px] sm:top-[120px]'
+        : 'top-[62px] sm:top-[66px]'
+      : 'top-[68px] sm:top-[72px]';
+
   const posClasses: Record<QuickMenuCorner, string> = {
-    'top-right': 'top-[68px] right-3 sm:top-[72px] sm:right-4',
-    'top-left': 'top-[68px] left-3 sm:top-[72px] sm:left-4',
+    'top-right': `${exploreTopOffset} right-3 sm:right-4`,
+    'top-left': `${exploreTopOffset} left-3 sm:left-4`,
     'bottom-right': isArma ? 'bottom-16 right-3 sm:bottom-4 sm:right-4' : 'bottom-20 right-3 sm:bottom-20 sm:right-4',
     'bottom-left': isArma ? 'bottom-16 left-3 sm:bottom-4 sm:left-4' : 'bottom-20 left-3 sm:bottom-20 sm:left-4',
   };

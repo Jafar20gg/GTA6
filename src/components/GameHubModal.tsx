@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   X,
@@ -11,6 +11,7 @@ import {
   Layers,
   Image as ImageIcon,
   ExternalLink,
+  Search,
 } from 'lucide-react';
 import { TERRAINS } from '../data/maps';
 import { TerrainId } from '../types';
@@ -18,6 +19,7 @@ import {
   AdsConfig,
   AdSlotItem,
   GameDefinition,
+  GameGenreCategory,
   GameId,
   GameNewsItem,
   PlatformLocale,
@@ -37,6 +39,7 @@ import {
 import { AdBannerBar } from './AdBannerBar';
 import { LanguageSelector } from './LanguageSelector';
 import { NewsFeedSection } from './NewsFeedSection';
+import { PWAInstallButton } from './PWAStatusBar';
 import type { AdminModalTab } from './PlatformAdminModal';
 
 interface GamePreviewSummary {
@@ -90,6 +93,22 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
   onSignOut,
 }) => {
   const [previewsByGame, setPreviewsByGame] = useState<Record<string, GamePreviewSummary>>({});
+  const [searchQuery, setSearchQuery] = useState('');
+  const [genreFilter, setGenreFilter] = useState<'all' | GameGenreCategory>('all');
+
+  const filteredGames = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return games.filter((g) => {
+      if (genreFilter !== 'all' && (g.genre || 'open_world') !== genreFilter) return false;
+      if (!q) return true;
+      return (
+        g.name.toLowerCase().includes(q) ||
+        g.nameAr.toLowerCase().includes(q) ||
+        g.shortName.toLowerCase().includes(q) ||
+        g.badgeText.toLowerCase().includes(q)
+      );
+    });
+  }, [games, searchQuery, genreFilter]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -203,6 +222,7 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
               </button>
             )}
 
+            <PWAInstallButton lang={lang} />
             <LanguageSelector locale={lang} onChange={onSelectLang} compact />
 
             <button
@@ -222,8 +242,49 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
             <AdBannerBar ads={adSlots} config={adsConfig} variant="game_hub" lang={lang} />
           )}
 
+          {/* Search & Genre Filters for 16+ Game Library */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="relative flex-1 max-w-xs">
+              <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t.topSearchPlaceholder}
+                className="w-full min-h-[38px] ps-9 pe-3 rounded-xl bg-slate-900 border border-white/10 text-xs text-white focus:outline-none focus:border-amber-400"
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {(
+                [
+                  { id: 'all', label: t.genreAll },
+                  { id: 'open_world', label: t.genreOpenWorld },
+                  { id: 'action_rpg', label: t.genreActionRpg },
+                  { id: 'survival_classic', label: t.genreSurvivalClassic },
+                ] as const
+              ).map((tab) => {
+                const active = genreFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setGenreFilter(tab.id)}
+                    className={`min-h-[34px] px-3 rounded-lg border text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-amber-400 text-slate-950 border-amber-300'
+                        : 'bg-slate-900 text-slate-300 border-white/10 hover:border-white/25'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {games.map((game) => {
+            {filteredGames.map((game) => {
               const isSelectedGame = game.id === activeGameId;
               const gTheme = resolveGameTheme(game);
               const gVars = getThemeCssVariables(gTheme);

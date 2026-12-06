@@ -57,6 +57,46 @@ export const GAME_THEME_PRESET_OPTIONS: Array<{
     previewSurface: '#09090b',
     previewRadius: '6px',
   },
+  {
+    id: 'witcher_steel',
+    labelEn: 'Witcher / Fantasy Steel',
+    labelAr: 'فولاذي ملحمي (Witcher / Skyrim)',
+    previewAccent: '#f97316',
+    previewSurface: '#0c0b0e',
+    previewRadius: '6px',
+  },
+  {
+    id: 'cyberpunk_amber',
+    labelEn: 'Urban Chrome & Amber',
+    labelAr: 'أطلس حضري متقدم',
+    previewAccent: '#06b6d4',
+    previewSurface: '#080e17',
+    previewRadius: '8px',
+  },
+  {
+    id: 'skyrim_nordic',
+    labelEn: 'Nordic Slate Silver',
+    labelAr: 'أردوازي شمالي (Skyrim)',
+    previewAccent: '#94a3b8',
+    previewSurface: '#090d13',
+    previewRadius: '6px',
+  },
+  {
+    id: 'zelda_zonai',
+    labelEn: 'Zonai Emerald & Gold',
+    labelAr: 'زمردي زوناي (Zelda)',
+    previewAccent: '#10b981',
+    previewSurface: '#07100d',
+    previewRadius: '8px',
+  },
+  {
+    id: 'survival_tactical',
+    labelEn: 'Survival Olive & Rust',
+    labelAr: 'بقاء تكتيكي (DayZ / Rust)',
+    previewAccent: '#84cc16',
+    previewSurface: '#090d08',
+    previewRadius: '4px',
+  },
 ];
 
 function parseHexRgb(hex: string): { r: number; g: number; b: number } | null {
@@ -87,7 +127,6 @@ function rgba(hex: string, alpha: number, fallbackRgba: string): string {
 function getContrastOnHex(hex: string): string {
   const rgb = parseHexRgb(hex);
   if (!rgb) return '#070b11';
-  // Relative sRGB luminance approximation for accessible button text contrast
   const lum = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
   return lum >= 0.54 ? '#070b11' : '#ffffff';
 }
@@ -110,9 +149,14 @@ export function resolveGameThemePreset(
   if (game?.id === 'arma_reforger' || game?.mode === 'tactical_fcs') {
     return 'arma_tactical';
   }
-  if (game?.id === 'gta6') return 'gta_vice';
+  if (game?.id === 'gta6' || game?.id === 'gtav' || game?.id === 'gta_sa') return 'gta_vice';
   if (game?.id === 'rdr2') return 'rdr_frontier';
-  if (game?.id === 'elden_ring') return 'elden_gold';
+  if (game?.id === 'elden_ring' || game?.id === 'assassins_creed') return 'elden_gold';
+  if (game?.id === 'witcher3' || game?.id === 'ghost_of_tsushima') return 'witcher_steel';
+  if (game?.id === 'cyberpunk2077' || game?.id === 'starfield') return 'cyberpunk_amber';
+  if (game?.id === 'skyrim') return 'skyrim_nordic';
+  if (game?.id === 'zelda_totk') return 'zelda_zonai';
+  if (game?.id === 'dayz' || game?.id === 'rust' || game?.id === 'minecraft') return 'survival_tactical';
   return 'auto';
 }
 
@@ -120,9 +164,11 @@ export function resolveGameTheme(
   game?: Pick<GameDefinition, 'id' | 'mode' | 'accentColor' | 'themePreset'> | null,
 ): GameThemeTokens {
   const preset = resolveGameThemePreset(game);
+  const customOrFallback = (fallbackHex: string) =>
+    game?.accentColor && parseHexRgb(game.accentColor) ? game.accentColor : fallbackHex;
 
   if (preset === 'arma_tactical') {
-    const accent = game?.accentColor && parseHexRgb(game.accentColor) ? game.accentColor : '#38bdf8';
+    const accent = customOrFallback('#38bdf8');
     return {
       preset,
       accent,
@@ -143,7 +189,7 @@ export function resolveGameTheme(
   }
 
   if (preset === 'gta_vice') {
-    const accent = game?.accentColor && parseHexRgb(game.accentColor) ? game.accentColor : '#fbbf24';
+    const accent = customOrFallback('#fbbf24');
     return {
       preset,
       accent,
@@ -164,7 +210,7 @@ export function resolveGameTheme(
   }
 
   if (preset === 'rdr_frontier') {
-    const accent = game?.accentColor && parseHexRgb(game.accentColor) ? game.accentColor : '#ef4444';
+    const accent = customOrFallback('#ef4444');
     return {
       preset,
       accent,
@@ -185,7 +231,7 @@ export function resolveGameTheme(
   }
 
   if (preset === 'elden_gold') {
-    const accent = game?.accentColor && parseHexRgb(game.accentColor) ? game.accentColor : '#eab308';
+    const accent = customOrFallback('#eab308');
     return {
       preset,
       accent,
@@ -205,9 +251,112 @@ export function resolveGameTheme(
     };
   }
 
-  // Auto-derived tokens for Admin-created custom games
-  const customAccent =
-    game?.accentColor && parseHexRgb(game.accentColor) ? game.accentColor : '#fbbf24';
+  if (preset === 'witcher_steel') {
+    const accent = customOrFallback('#f97316');
+    return {
+      preset,
+      accent,
+      accentSecondary: '#b91c1c',
+      accentContrast: getContrastOnHex(accent),
+      surface: '#0c0b0e',
+      surfaceElevated: '#161318',
+      surfaceTint: rgba(accent, 0.1, 'rgba(249, 115, 22, 0.10)'),
+      border: rgba(accent, 0.3, 'rgba(249, 115, 22, 0.30)'),
+      borderSubtle: 'rgba(255, 255, 255, 0.09)',
+      isDoubleFrame: true,
+      isTacticalGrid: false,
+      radiusCard: '6px',
+      radiusControl: '6px',
+      radiusDrawer: '10px',
+      cardShadow: '0 14px 34px rgba(0, 0, 0, 0.58)',
+    };
+  }
+
+  if (preset === 'cyberpunk_amber') {
+    const accent = customOrFallback('#06b6d4');
+    return {
+      preset,
+      accent,
+      accentSecondary: '#facc15',
+      accentContrast: getContrastOnHex(accent),
+      surface: '#080e17',
+      surfaceElevated: '#101928',
+      surfaceTint: rgba(accent, 0.1, 'rgba(6, 182, 212, 0.10)'),
+      border: rgba(accent, 0.32, 'rgba(6, 182, 212, 0.32)'),
+      borderSubtle: 'rgba(250, 204, 21, 0.18)',
+      isDoubleFrame: false,
+      isTacticalGrid: true,
+      radiusCard: '8px',
+      radiusControl: '6px',
+      radiusDrawer: '10px',
+      cardShadow: '0 14px 36px rgba(0, 0, 0, 0.58)',
+    };
+  }
+
+  if (preset === 'skyrim_nordic') {
+    const accent = customOrFallback('#94a3b8');
+    return {
+      preset,
+      accent,
+      accentSecondary: '#64748b',
+      accentContrast: '#070b11',
+      surface: '#090d13',
+      surfaceElevated: '#111822',
+      surfaceTint: rgba(accent, 0.11, 'rgba(148, 163, 184, 0.11)'),
+      border: 'rgba(148, 163, 184, 0.30)',
+      borderSubtle: 'rgba(148, 163, 184, 0.14)',
+      isDoubleFrame: false,
+      isTacticalGrid: false,
+      radiusCard: '6px',
+      radiusControl: '6px',
+      radiusDrawer: '10px',
+      cardShadow: '0 14px 34px rgba(0, 0, 0, 0.56)',
+    };
+  }
+
+  if (preset === 'zelda_zonai') {
+    const accent = customOrFallback('#10b981');
+    return {
+      preset,
+      accent,
+      accentSecondary: '#eab308',
+      accentContrast: getContrastOnHex(accent),
+      surface: '#07100d',
+      surfaceElevated: '#0f1c17',
+      surfaceTint: rgba(accent, 0.1, 'rgba(16, 185, 129, 0.10)'),
+      border: 'rgba(16, 185, 129, 0.32)',
+      borderSubtle: 'rgba(234, 179, 8, 0.18)',
+      isDoubleFrame: false,
+      isTacticalGrid: false,
+      radiusCard: '10px',
+      radiusControl: '8px',
+      radiusDrawer: '12px',
+      cardShadow: '0 14px 34px rgba(0, 0, 0, 0.55)',
+    };
+  }
+
+  if (preset === 'survival_tactical') {
+    const accent = customOrFallback('#84cc16');
+    return {
+      preset,
+      accent,
+      accentSecondary: '#ea580c',
+      accentContrast: '#070b11',
+      surface: '#090d08',
+      surfaceElevated: '#121810',
+      surfaceTint: rgba(accent, 0.1, 'rgba(132, 204, 22, 0.10)'),
+      border: 'rgba(132, 204, 22, 0.30)',
+      borderSubtle: 'rgba(234, 88, 12, 0.18)',
+      isDoubleFrame: false,
+      isTacticalGrid: true,
+      radiusCard: '4px',
+      radiusControl: '4px',
+      radiusDrawer: '6px',
+      cardShadow: '0 12px 30px rgba(0, 0, 0, 0.56)',
+    };
+  }
+
+  const customAccent = customOrFallback('#fbbf24');
   const customSecondary = shiftAccentSecondary(customAccent);
   return {
     preset: 'auto',
@@ -244,8 +393,6 @@ export function getThemeCssVariables(tokens: GameThemeTokens): React.CSSProperti
     '--game-shadow': tokens.cardShadow,
   } as React.CSSProperties;
 }
-
-// --- Isolated Explore & Iframe Quick Control UI Settings (Never touches arma_reforger_fcs_*) ---
 
 export const DEFAULT_EXPLORE_QUICK_UI: ExploreQuickUiSettings = {
   showTopBar: true,

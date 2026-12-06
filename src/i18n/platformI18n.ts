@@ -326,6 +326,58 @@ export interface PlatformStrings {
   qcRulerResultLabel: string;
   qcRulerClear: string;
   qcMyMarkersActiveBadge: string;
+  // Genres & Portal 5-Tabs
+  genreAll: string;
+  genreOpenWorld: string;
+  genreActionRpg: string;
+  genreSurvivalClassic: string;
+  portalTabMaps: string;
+  portalTabSecrets: string;
+  portalTabSettings: string;
+  portalTabNews: string;
+  portalTabQa: string;
+  // Secrets & Treasures Tab
+  secretsTitle: string;
+  secretsSubtitle: string;
+  secretsSearchPlaceholder: string;
+  secretsDifficultyAll: string;
+  secretsDifficultyEasy: string;
+  secretsDifficultyMedium: string;
+  secretsDifficultyHard: string;
+  secretsViewOnMap: string;
+  secretsUnlockSteps: string;
+  secretsEmpty: string;
+  secretsVerifiedTag: string;
+  // Settings & Optimization Tab
+  settingsTitle: string;
+  settingsSubtitle: string;
+  settingsPresetMaxFps: string;
+  settingsPresetBestVisuals: string;
+  settingsPresetConsole: string;
+  settingsPresetLowSpec: string;
+  settingsGroupGraphics: string;
+  settingsGroupSensitivity: string;
+  settingsGroupAudio: string;
+  settingsGroupControls: string;
+  settingsCopyBtn: string;
+  settingsCopiedLabel: string;
+  // Community Q&A Hub Tab
+  qaTitle: string;
+  qaSubtitle: string;
+  qaSearchPlaceholder: string;
+  qaAskPlaceholder: string;
+  qaAskBtn: string;
+  qaAnswerPlaceholder: string;
+  qaAnswerBtn: string;
+  qaHelpfulBtn: string;
+  qaVerifiedBadge: string;
+  qaAiBadge: string;
+  qaEmpty: string;
+  qaCooldownNotice: string;
+  // Zero-Error Failover & AI Moderation
+  failoverActiveNotice: string;
+  moderationPendingNotice: string;
+  moderationVerifiedNotice: string;
 }
 
 const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
@@ -476,6 +528,53 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     qcRulerResultLabel: 'المسافة المقاسة:',
     qcRulerClear: 'مسح المسطرة',
     qcMyMarkersActiveBadge: 'علاماتي المحفوظة فقط',
+    genreAll: 'كل الألعاب',
+    genreOpenWorld: 'عالم مفتوح',
+    genreActionRpg: 'أكشن RPG',
+    genreSurvivalClassic: 'بقاء وكلاسيك',
+    portalTabMaps: 'الخرائط',
+    portalTabSecrets: 'الأسرار والكنوز',
+    portalTabSettings: 'الإعدادات والأداء',
+    portalTabNews: 'أخبار اللعبة',
+    portalTabQa: 'الاستفسارات',
+    secretsTitle: 'دليل الأسرار والكنوز المكتشفة',
+    secretsSubtitle: 'شروحات الوصول والكنوز الموثقة مع زر عرض مباشر على الخريطة التفاعلية',
+    secretsSearchPlaceholder: 'ابحث عن سر، سلاح نادر، أو كنز...',
+    secretsDifficultyAll: 'الكل',
+    secretsDifficultyEasy: 'سهل',
+    secretsDifficultyMedium: 'متوسط',
+    secretsDifficultyHard: 'صعب',
+    secretsViewOnMap: 'عرض على الخريطة',
+    secretsUnlockSteps: 'خطوات الفتح والوصول',
+    secretsEmpty: 'لا توجد أسرار مطابقة لبحثك حالياً.',
+    secretsVerifiedTag: 'موثّق',
+    settingsTitle: 'أفضل إعدادات الأداء والحساسية',
+    settingsSubtitle: 'قوالب محسّنة لأعلى إطارات أو أفضل جودة أو أجهزة الكونسول والأجهزة الضعيفة',
+    settingsPresetMaxFps: 'أعلى إطارات (FPS)',
+    settingsPresetBestVisuals: 'أفضل جودة بصرية',
+    settingsPresetConsole: 'الكونسول (PS5 / Xbox)',
+    settingsPresetLowSpec: 'أجهزة ضعيفة',
+    settingsGroupGraphics: 'الرسوميات',
+    settingsGroupSensitivity: 'الحساسية والتصويب',
+    settingsGroupAudio: 'الصوت المحيطي',
+    settingsGroupControls: 'التحكم والواجهة',
+    settingsCopyBtn: 'نسخ',
+    settingsCopiedLabel: 'تم النسخ',
+    qaTitle: 'استفسارات وإجابات اللاعبين',
+    qaSubtitle: 'اطرح سؤالك حول الخريطة أو المهام السرية واحصل على إجابة من المجتمع والمشرفين',
+    qaSearchPlaceholder: 'ابحث في الأسئلة والإجابات...',
+    qaAskPlaceholder: 'اكتب استفسارك هنا (مثال: أين أجد أفضل سلاح في البداية؟)...',
+    qaAskBtn: 'نشر السؤال',
+    qaAnswerPlaceholder: 'أضف إجابتك أو نصيحتك...',
+    qaAnswerBtn: 'إرسال الرد',
+    qaHelpfulBtn: 'مفيد',
+    qaVerifiedBadge: 'إجابة موثّقة',
+    qaAiBadge: 'مدقق ذكي',
+    qaEmpty: 'لا توجد استفسارات بعد. كن أول من يطرح سؤالاً!',
+    qaCooldownNotice: 'انتظر بضع ثوانٍ قبل إرسال سؤال جديد.',
+    failoverActiveNotice: 'تم التبديل تلقائياً إلى الخريطة التفاعلية المحلية لضمان استقرار التشغيل.',
+    moderationPendingNotice: 'تم إرسال الموقع بنجاح ووُضع في قائمة المراجعة الذكية لكونه على الحافة أو مختصر الوصف.',
+    moderationVerifiedNotice: 'اجتاز الموقع فحص الجودة الآلي وهو ظاهر الآن على الخريطة.',
   },
   en: {
     brandTitle: 'Atlas Game Maps Platform',
@@ -624,6 +723,53 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     qcRulerResultLabel: 'Measured Distance:',
     qcRulerClear: 'Clear Ruler',
     qcMyMarkersActiveBadge: 'My Saved Pins Only',
+    genreAll: 'All Games',
+    genreOpenWorld: 'Open World',
+    genreActionRpg: 'Action RPG',
+    genreSurvivalClassic: 'Survival & Classic',
+    portalTabMaps: 'Interactive Maps',
+    portalTabSecrets: 'Secrets & Treasures',
+    portalTabSettings: 'Settings & Specs',
+    portalTabNews: 'Game News',
+    portalTabQa: 'Q&A Hub',
+    secretsTitle: 'Curated Secrets & Treasures',
+    secretsSubtitle: 'Verified unlock guides with one-click deep links straight onto the interactive map',
+    secretsSearchPlaceholder: 'Search secrets, rare vehicles, or treasures...',
+    secretsDifficultyAll: 'All',
+    secretsDifficultyEasy: 'Easy',
+    secretsDifficultyMedium: 'Medium',
+    secretsDifficultyHard: 'Hard',
+    secretsViewOnMap: 'View on Map',
+    secretsUnlockSteps: 'Unlock & Access Steps',
+    secretsEmpty: 'No secrets match your current filter.',
+    secretsVerifiedTag: 'Verified',
+    settingsTitle: 'Recommended Settings & Performance',
+    settingsSubtitle: 'Balanced configurations for competitive frame rates, best visuals, console, or low-spec PCs',
+    settingsPresetMaxFps: 'Max FPS',
+    settingsPresetBestVisuals: 'Best Visuals',
+    settingsPresetConsole: 'Console (PS5 / Xbox)',
+    settingsPresetLowSpec: 'Low-Spec PC',
+    settingsGroupGraphics: 'Graphics',
+    settingsGroupSensitivity: 'Sensitivity & Aim',
+    settingsGroupAudio: 'Spatial Audio',
+    settingsGroupControls: 'Controls & HUD',
+    settingsCopyBtn: 'Copy',
+    settingsCopiedLabel: 'Copied',
+    qaTitle: 'Community Q&A Hub',
+    qaSubtitle: 'Ask about hidden spots, routes, or build optimization and browse verified answers',
+    qaSearchPlaceholder: 'Search questions and answers...',
+    qaAskPlaceholder: 'Ask your question about this game...',
+    qaAskBtn: 'Post Question',
+    qaAnswerPlaceholder: 'Write a helpful answer...',
+    qaAnswerBtn: 'Reply',
+    qaHelpfulBtn: 'Helpful',
+    qaVerifiedBadge: 'Verified Answer',
+    qaAiBadge: 'AI Assisted',
+    qaEmpty: 'No questions yet for this game. Ask the first one!',
+    qaCooldownNotice: 'Please wait a few seconds before posting again.',
+    failoverActiveNotice: 'Auto-switched to high-res local interactive map to guarantee zero-404 stability.',
+    moderationPendingNotice: 'Location submitted and queued for smart review (map edge or brief description).',
+    moderationVerifiedNotice: 'Location passed automated quality checks and is now live on the map.',
   },
   fr: {
     brandTitle: 'Atlas des Cartes Tactiques & Exploration',
@@ -772,6 +918,53 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     qcRulerResultLabel: 'Distance mesurée :',
     qcRulerClear: 'Effacer',
     qcMyMarkersActiveBadge: 'Mes points uniquement',
+    genreAll: 'Tous les jeux',
+    genreOpenWorld: 'Monde ouvert',
+    genreActionRpg: 'Action RPG',
+    genreSurvivalClassic: 'Survie & Classiques',
+    portalTabMaps: 'Cartes',
+    portalTabSecrets: 'Secrets & Trésors',
+    portalTabSettings: 'Paramètres & Perf',
+    portalTabNews: 'Actualités',
+    portalTabQa: 'Questions & Réponses',
+    secretsTitle: 'Secrets & Trésors Vérifiés',
+    secretsSubtitle: 'Guides d’accès vérifiés avec ouverture directe sur la carte interactive',
+    secretsSearchPlaceholder: 'Chercher un secret, véhicule ou trésor...',
+    secretsDifficultyAll: 'Tout',
+    secretsDifficultyEasy: 'Facile',
+    secretsDifficultyMedium: 'Moyen',
+    secretsDifficultyHard: 'Difficile',
+    secretsViewOnMap: 'Voir sur la carte',
+    secretsUnlockSteps: 'Étapes d’accès',
+    secretsEmpty: 'Aucun secret trouvé pour ce filtre.',
+    secretsVerifiedTag: 'Vérifié',
+    settingsTitle: 'Paramètres Optimaux & Performance',
+    settingsSubtitle: 'Profils optimisés pour FPS max, graphismes ultra, console ou PC modeste',
+    settingsPresetMaxFps: 'FPS Max',
+    settingsPresetBestVisuals: 'Qualité Max',
+    settingsPresetConsole: 'Console',
+    settingsPresetLowSpec: 'PC Modeste',
+    settingsGroupGraphics: 'Graphismes',
+    settingsGroupSensitivity: 'Sensibilité',
+    settingsGroupAudio: 'Audio',
+    settingsGroupControls: 'Contrôles & HUD',
+    settingsCopyBtn: 'Copier',
+    settingsCopiedLabel: 'Copié',
+    qaTitle: 'Espace Questions & Réponses',
+    qaSubtitle: 'Posez vos questions sur les lieux cachés et consultez les réponses vérifiées',
+    qaSearchPlaceholder: 'Rechercher dans les questions...',
+    qaAskPlaceholder: 'Posez votre question ici...',
+    qaAskBtn: 'Publier',
+    qaAnswerPlaceholder: 'Votre réponse...',
+    qaAnswerBtn: 'Répondre',
+    qaHelpfulBtn: 'Utile',
+    qaVerifiedBadge: 'Vérifiée',
+    qaAiBadge: 'Assisté IA',
+    qaEmpty: 'Aucune question pour le moment. Soyez le premier !',
+    qaCooldownNotice: 'Veuillez patienter quelques secondes avant de publier.',
+    failoverActiveNotice: 'Bascule automatique vers la carte locale haute résolution pour éviter toute erreur 404.',
+    moderationPendingNotice: 'Lieu envoyé en file de révision intelligente (bord de carte ou description courte).',
+    moderationVerifiedNotice: 'Lieu validé par le contrôle automatique et affiché sur la carte.',
   },
   es: {
     brandTitle: 'Atlas de Mapas Tácticos y Exploración',
@@ -920,6 +1113,53 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     qcRulerResultLabel: 'Distancia medida:',
     qcRulerClear: 'Borrar regla',
     qcMyMarkersActiveBadge: 'Solo mis pines guardados',
+    genreAll: 'Todos',
+    genreOpenWorld: 'Mundo Abierto',
+    genreActionRpg: 'Acción RPG',
+    genreSurvivalClassic: 'Supervivencia y Clásicos',
+    portalTabMaps: 'Mapas',
+    portalTabSecrets: 'Secretos y Tesoros',
+    portalTabSettings: 'Ajustes y Rendimiento',
+    portalTabNews: 'Noticias',
+    portalTabQa: 'Preguntas y Respuestas',
+    secretsTitle: 'Secretos y Tesoros Verificados',
+    secretsSubtitle: 'Guías de desbloqueo con salto directo al punto exacto del mapa interactivo',
+    secretsSearchPlaceholder: 'Buscar secreto, vehículo o tesoro...',
+    secretsDifficultyAll: 'Todos',
+    secretsDifficultyEasy: 'Fácil',
+    secretsDifficultyMedium: 'Medio',
+    secretsDifficultyHard: 'Difícil',
+    secretsViewOnMap: 'Ver en mapa',
+    secretsUnlockSteps: 'Pasos para acceder',
+    secretsEmpty: 'No hay secretos que coincidan con el filtro.',
+    secretsVerifiedTag: 'Verificado',
+    settingsTitle: 'Ajustes Recomendados y Rendimiento',
+    settingsSubtitle: 'Perfiles optimizados para máximo FPS, mejor calidad visual, consola o PC básico',
+    settingsPresetMaxFps: 'Máximo FPS',
+    settingsPresetBestVisuals: 'Calidad Máxima',
+    settingsPresetConsole: 'Consola',
+    settingsPresetLowSpec: 'PC Básico',
+    settingsGroupGraphics: 'Gráficos',
+    settingsGroupSensitivity: 'Sensibilidad',
+    settingsGroupAudio: 'Audio',
+    settingsGroupControls: 'Controles y HUD',
+    settingsCopyBtn: 'Copiar',
+    settingsCopiedLabel: 'Copiado',
+    qaTitle: 'Preguntas y Respuestas',
+    qaSubtitle: 'Pregunta sobre lugares secretos o ajustes y consulta respuestas verificadas',
+    qaSearchPlaceholder: 'Buscar preguntas y respuestas...',
+    qaAskPlaceholder: 'Escribe tu pregunta aquí...',
+    qaAskBtn: 'Publicar pregunta',
+    qaAnswerPlaceholder: 'Escribe una respuesta útil...',
+    qaAnswerBtn: 'Responder',
+    qaHelpfulBtn: 'Útil',
+    qaVerifiedBadge: 'Verificada',
+    qaAiBadge: 'Asistido por IA',
+    qaEmpty: 'Aún no hay preguntas para este juego. ¡Sé el primero!',
+    qaCooldownNotice: 'Espera unos segundos antes de volver a publicar.',
+    failoverActiveNotice: 'Cambio automático a mapa interactivo local para garantizar cero errores 404.',
+    moderationPendingNotice: 'Ubicación enviada a revisión inteligente (borde del mapa o descripción breve).',
+    moderationVerifiedNotice: 'La ubicación pasó el control automático y ya es visible en el mapa.',
   },
   tr: {
     brandTitle: 'Atlas Taktik ve Keşif Haritaları',
@@ -1068,6 +1308,53 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     qcRulerResultLabel: 'Ölçülen Mesafe:',
     qcRulerClear: 'Cetveli Temizle',
     qcMyMarkersActiveBadge: 'Yalnızca Kayıtlı İşaretlerim',
+    genreAll: 'Tüm Oyunlar',
+    genreOpenWorld: 'Açık Dünya',
+    genreActionRpg: 'Aksiyon RPG',
+    genreSurvivalClassic: 'Hayatta Kalma & Klasik',
+    portalTabMaps: 'Haritalar',
+    portalTabSecrets: 'Sırlar ve Hazineler',
+    portalTabSettings: 'Ayarlar ve Performans',
+    portalTabNews: 'Oyun Haberleri',
+    portalTabQa: 'Soru & Cevap',
+    secretsTitle: 'Doğrulanmış Sırlar ve Hazineler',
+    secretsSubtitle: 'Doğrudan etkileşimli harita koordinatına odaklanan erişim rehberleri',
+    secretsSearchPlaceholder: 'Sır, nadir araç veya hazine ara...',
+    secretsDifficultyAll: 'Tümü',
+    secretsDifficultyEasy: 'Kolay',
+    secretsDifficultyMedium: 'Orta',
+    secretsDifficultyHard: 'Zor',
+    secretsViewOnMap: 'Haritada Gör',
+    secretsUnlockSteps: 'Erişim Adımları',
+    secretsEmpty: 'Mevcut filtreye uyan sır bulunamadı.',
+    secretsVerifiedTag: 'Doğrulandı',
+    settingsTitle: 'Önerilen Ayarlar ve Performans',
+    settingsSubtitle: 'Maksimum FPS, en yüksek görsel kalite, konsol veya düşük sistem için hazır profiller',
+    settingsPresetMaxFps: 'Maksimum FPS',
+    settingsPresetBestVisuals: 'En İyi Görsel',
+    settingsPresetConsole: 'Konsol',
+    settingsPresetLowSpec: 'Düşük Sistem',
+    settingsGroupGraphics: 'Grafikler',
+    settingsGroupSensitivity: 'Hassasiyet ve Nişan',
+    settingsGroupAudio: 'Ses',
+    settingsGroupControls: 'Kontroller ve HUD',
+    settingsCopyBtn: 'Kopyala',
+    settingsCopiedLabel: 'Kopyalandı',
+    qaTitle: 'Topluluk Soru & Cevap Merkezi',
+    qaSubtitle: 'Gizli noktalar veya ayarlar hakkında soru sorun ve doğrulanmış yanıtları inceleyin',
+    qaSearchPlaceholder: 'Soru ve cevaplarda ara...',
+    qaAskPlaceholder: 'Bu oyun hakkında sorunuzu yazın...',
+    qaAskBtn: 'Soru Gönder',
+    qaAnswerPlaceholder: 'Faydalı bir yanıt yazın...',
+    qaAnswerBtn: 'Yanıtla',
+    qaHelpfulBtn: 'Faydalı',
+    qaVerifiedBadge: 'Doğrulanmış Yanıt',
+    qaAiBadge: 'YZ Destekli',
+    qaEmpty: 'Bu oyun için henüz soru yok. İlk soruyu siz sorun!',
+    qaCooldownNotice: 'Yeni soru göndermeden önce birkaç saniye bekleyin.',
+    failoverActiveNotice: '404 hatasını önlemek için yüksek çözünürlüklü yerel etkileşimli haritaya geçildi.',
+    moderationPendingNotice: 'Nokta akıllı inceleme kuyruğuna alındı (harita kenarı veya kısa açıklama).',
+    moderationVerifiedNotice: 'Nokta otomatik kalite kontrolünden geçti ve haritada yayında.',
   },
 };
 

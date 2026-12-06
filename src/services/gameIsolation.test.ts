@@ -16,12 +16,23 @@ import { grantStorage } from './storageConsent';
 import { GAMES_REGISTRY } from '../data/games';
 import {
   computeNormalizedBounds,
+  probeIframeSource,
   resolveBestMapSourceWithFallback,
   sanitizeBackupSources,
   validateExternalMapUrl,
   validateIframeEmbedUrl,
   validateMarkerImageUrl,
 } from './mapImageService';
+import {
+  checkBrowserSubmissionRateLimit,
+  evaluateMarkerSubmissionRules,
+} from './aiModeratorService';
+import {
+  buildAtlasDriveSnapshot,
+  DEFAULT_MEDIA_CDN_SETTINGS,
+  loadOwnerMediaCdnSettings,
+  saveOwnerMediaCdnSettings,
+} from './storageMeshService';
 import {
   buildMarkersExportJson,
   buildStaticGamesCatalogJson,
@@ -30,7 +41,9 @@ import {
   parseImportedMarkersJson,
 } from './platformCatalogService';
 import {
+  addAnswerToLocalQuestion,
   addVisitorMarker,
+  addVisitorQuestion,
   addVisitorRoute,
   addVisitorTip,
   adsConfigToSlotList,
@@ -40,6 +53,7 @@ import {
   generateMathCaptcha,
   getStaticMapJsonPath,
   loadLocalAdSlots,
+  loadLocalGameQuestions,
   loadOwnerGeminiKey,
   loadOwnerGitHubToken,
   loadVisitorMarkers,
@@ -47,6 +61,7 @@ import {
   loadVisitorTips,
   loadVisitorVotes,
   mergeExplorationRoutes,
+  mergeGameQuestions,
   mergeMapMarkers,
   mergeNewsItems,
   normalizeNewsItem,
@@ -529,9 +544,23 @@ describe('Multi-Game Strict Isolation', () => {
     expect(roundTrip[0].placement).toBe('bottom_strip');
   });
 
-  it('verifies built-in registry order and 6-region GTA 6 Leonida seed data', () => {
+  it('verifies 16-game built-in registry, genres/guides coverage, and 6-region GTA 6 Leonida seed data', () => {
+    expect(GAMES_REGISTRY.length).toBeGreaterThanOrEqual(16);
     expect(GAMES_REGISTRY[0].id).toBe('arma_reforger');
-    expect(GAMES_REGISTRY.map((g) => g.id)).toEqual(['arma_reforger', 'gta6', 'rdr2', 'elden_ring']);
+    expect(GAMES_REGISTRY[0].mode).toBe('tactical_fcs');
+
+    const genres = new Set(GAMES_REGISTRY.map((g) => g.genre));
+    expect(genres.has('open_world')).toBe(true);
+    expect(genres.has('action_rpg')).toBe(true);
+    expect(genres.has('survival_classic')).toBe(true);
+
+    const exploreBuiltIns = GAMES_REGISTRY.filter((g) => g.mode === 'community_explore');
+    expect(exploreBuiltIns.length).toBeGreaterThanOrEqual(15);
+    for (const game of exploreBuiltIns) {
+      expect(game.maps?.length || 0).toBeGreaterThanOrEqual(1);
+      expect(game.secrets?.length || 0).toBeGreaterThanOrEqual(1);
+      expect(game.settingsGuide?.length || 0).toBeGreaterThanOrEqual(1);
+    }
 
     const leonidaJsonPath = path.resolve(process.cwd(), 'public/data/maps/gta6_leonida.json');
     const raw = JSON.parse(fs.readFileSync(leonidaJsonPath, 'utf-8'));
@@ -817,5 +846,159 @@ describe('Multi-Game Strict Isolation', () => {
     expect(loadExploreQuickUi('gta6')).toEqual(DEFAULT_EXPLORE_QUICK_UI);
     expect(StorageService.loadMarkers()).toHaveLength(1);
     expect(StorageService.loadMarkers()[0].id).toBe('arma-quick-safe');
+  });
+
+  it('rejects HTTP 404 iframe embeds and fails over silently to local interactive backup', async () => {
+    const origFetch = globalThis.fetch;
+    const origImage = globalThis.Image;
+
+    globalThis.fetch = vi.fn(async () => new Response('Not Found', { status: 404 })) as typeof fetch;
+
+    class MockOkImage {
+      referrerPolicy = '';
+      naturalWidth = 0;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_val: string) {
+        setTimeout(() => {
+          this.naturalWidth = 4096;
+          this.onload?.();
+        }, 0);
+      }
+    }
+    globalThis.Image = MockOkImage as unknown as typeof Image;
+
+    try {
+      const iframeOk = await probeIframeSource('https://mapgenie.io/red-dead-redemption-2/maps/world');
+      expect(iframeOk).toBe(false);
+
+      const resolved = await resolveBestMapSourceWithFallback(
+        {
+          gameId: 'rdr2',
+          mapId: 'world',
+          name: 'RDR2 World',
+          nameAr: 'خريطة RDR2',
+          sourceType: 'iframe_embed',
+          sourceUrl: 'https://mapgenie.io/red-dead-redemption-2/maps/world',
+          imageUrl: 'https://mapgenie.io/red-dead-redemption-2/maps/world',
+          backupSources: [
+            { sourceType: 'image_url', sourceUrl: './assets/maps/rdr2_world.jpg' },
+          ],
+          coordWidth: 8000,
+          coordHeight: 6000,
+          description: '',
+          descriptionAr: '',
+        },
+        resolveRelativeAssetUrl,
+      );
+      expect(resolved).not.toBeNull();
+      expect(resolved?.sourceType).toBe('image_url');
+      expect(resolved?.usedBackupIndex).toBe(0);
+      expect(resolved?.sourceUrl).toMatch(/rdr2_world\.jpg$/);
+    } finally {
+      globalThis.fetch = origFetch;
+      globalThis.Image = origImage;
+    }
+  });
+
+  it('enforces hybrid AI rule moderator (bounds, spam, duplicates, rate limit), storage mesh snapshot, and Q&A hub', () => {
+    const mapCfg = { coordWidth: 8000, coordHeight: 6000 };
+    const existing = [
+      {
+        id: 'mk_1',
+        gameId: 'rdr2',
+        mapId: 'world',
+        title: 'Limphany Gold Bar',
+        description: 'Under the sheriff desk',
+        category: 'treasure' as const,
+        x: 3200,
+        z: 2800,
+        authorUid: 'u1',
+        authorName: 'Arthur',
+        confirmCount: 4,
+        rejectCount: 0,
+        createdAtMs: 100,
+        updatedAtMs: 100,
+      },
+    ];
+
+    expect(
+      evaluateMarkerSubmissionRules(
+        { title: 'Out of Bounds', description: 'Invalid spot', x: 9500, z: 100, category: 'secret' },
+        existing,
+        mapCfg,
+      ).decision,
+    ).toBe('rejected');
+
+    expect(
+      evaluateMarkerSubmissionRules(
+        { title: 'Free Coins', description: 'Join https://t.me/spam now', x: 1000, z: 1000, category: 'secret' },
+        existing,
+        mapCfg,
+      ).decision,
+    ).toBe('rejected');
+
+    expect(
+      evaluateMarkerSubmissionRules(
+        { title: 'Limphany Gold Bar', description: 'Sheriff desk gold', x: 3220, z: 2810, category: 'treasure' },
+        existing,
+        mapCfg,
+      ).decision,
+    ).toBe('rejected');
+
+    expect(
+      evaluateMarkerSubmissionRules(
+        { title: 'Border Edge Clue', description: 'Check behind the rocks', x: 40, z: 3000, category: 'mystery' },
+        existing,
+        mapCfg,
+      ).decision,
+    ).toBe('pending_review');
+
+    expect(
+      evaluateMarkerSubmissionRules(
+        { title: 'Mount Shann Sundial', description: 'Panoramic stone circle on summit ridge', x: 1800, z: 2200, category: 'mystery' },
+        existing,
+        mapCfg,
+      ).decision,
+    ).toBe('verified');
+
+    // Rate limiter allows 4 in window and rejects 5th
+    expect(checkBrowserSubmissionRateLimit(4, 60_000).allowed).toBe(true);
+    expect(checkBrowserSubmissionRateLimit(4, 60_000).allowed).toBe(true);
+    expect(checkBrowserSubmissionRateLimit(4, 60_000).allowed).toBe(true);
+    expect(checkBrowserSubmissionRateLimit(4, 60_000).allowed).toBe(true);
+    expect(checkBrowserSubmissionRateLimit(4, 60_000).allowed).toBe(false);
+
+    // Scoped Q&A Hub stays isolated per game
+    const q = addVisitorQuestion({ gameId: 'elden_ring', question: 'Where is the somber smithing stone bell bearing 1?' });
+    const updatedQ = addAnswerToLocalQuestion({
+      gameId: 'elden_ring',
+      questionId: q.id,
+      text: 'Inside Raya Lucaria Crystal Tunnel in Liurnia.',
+      isVerified: false,
+    });
+    expect(loadLocalGameQuestions('elden_ring')).toHaveLength(1);
+    expect(loadLocalGameQuestions('gta6')).toHaveLength(0);
+    const mergedQ = mergeGameQuestions([], [], updatedQ);
+    expect(mergedQ[0].answers).toHaveLength(1);
+
+    // Media CDN & Google Drive Snapshot builder
+    saveOwnerMediaCdnSettings({
+      ...DEFAULT_MEDIA_CDN_SETTINGS,
+      provider: 'imgbb',
+      imgbbApiKey: 'test_imgbb_key',
+    });
+    expect(loadOwnerMediaCdnSettings().provider).toBe('imgbb');
+
+    const snapshot = buildAtlasDriveSnapshot({
+      games: GAMES_REGISTRY,
+      newsItems: [],
+      markers: existing,
+      questions: mergedQ,
+    });
+    expect(snapshot.schemaVersion).toBe(1);
+    expect(snapshot.games.length).toBeGreaterThanOrEqual(16);
+    expect(snapshot.markers).toHaveLength(1);
+    expect(snapshot.questions).toHaveLength(1);
   });
 });

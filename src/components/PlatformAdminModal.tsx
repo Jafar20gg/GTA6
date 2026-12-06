@@ -35,6 +35,9 @@ import {
   KeyRound,
   RefreshCw,
   Send,
+  Cloud,
+  Database,
+  MessageSquare,
 } from 'lucide-react';
 import {
   AdBannerMode,
@@ -42,17 +45,27 @@ import {
   AdsConfig,
   AdSlotItem,
   CommunityMarkerRecord,
+  DriveBackupFileEntry,
   ExploreMapConfig,
   GameDefinition,
+  GameGenreCategory,
   GameNewsItem,
+  GameQuestionRecord,
   GameThemePreset,
   GeminiSuggestionResult,
   GitHubSyncSettings,
   MapBackupSource,
+  MediaCdnProvider,
+  MediaCdnSettings,
+  ModerationStatus,
   NewsCategory,
   PlatformLocale,
 } from '../types/multigame';
-import { signInAdminWithEmail } from '../firebase';
+import {
+  authorizeGoogleDriveAccess,
+  getInMemoryDriveAccessToken,
+  signInAdminWithEmail,
+} from '../firebase';
 import { BACKEND_CONFIG, isOwnerAdminEmail } from '../config/backendConfig';
 import {
   formatNewsDate,
@@ -74,6 +87,7 @@ import {
   validateMarkerImageUrl,
 } from '../services/mapImageService';
 import {
+  addCloudGameAnswer,
   buildMarkersExportJson,
   buildStaticGamesCatalogJson,
   buildStaticMapFileJson,
@@ -94,8 +108,10 @@ import {
   deleteOwnCommunityMarker,
   fetchAllCloudMarkersForAnalytics,
   importCommunityMarkersBatch,
+  updateMarkerModerationCloud,
 } from '../services/communityMarkersService';
 import {
+  addAnswerToLocalQuestion,
   adsConfigToSlotList,
   adSlotsToAdsConfig,
   buildStaticNewsJson,
@@ -111,6 +127,7 @@ import {
   loadOwnerGeminiKey,
   loadOwnerGitHubConfig,
   loadOwnerGitHubToken,
+  loadVisitorMarkers,
   mergeNewsItems,
   normalizeNewsItem,
   parseImportedMarkersCsv,
@@ -122,13 +139,28 @@ import {
   saveOwnerGeminiKey,
   saveOwnerGitHubConfig,
   saveOwnerGitHubToken,
+  saveVisitorMarkers,
   setStaticMarkerPinnedOverride,
   updateVisitorMarker,
 } from '../services/staticDataService';
+import { saveScopedJson } from '../services/gameIsolation';
 import {
   generateGameNewsWithGemini,
   suggestMarkersAndSourcesWithGemini,
 } from '../services/geminiAdminService';
+import {
+  auditMarkersWithGemini,
+  draftQuestionAnswerWithGemini,
+  generateGamePortalWithGemini,
+} from '../services/aiModeratorService';
+import {
+  buildAtlasDriveSnapshot,
+  downloadDriveSnapshot,
+  exportSnapshotToGoogleDrive,
+  listDriveBackupSnapshots,
+  loadOwnerMediaCdnSettings,
+  saveOwnerMediaCdnSettings,
+} from '../services/storageMeshService';
 import {
   GitHubPublishResult,
   syncPlatformBundleToGitHub,
@@ -164,6 +196,7 @@ interface PlatformAdminModalProps {
   onSelectExploreMap: (gameId: string, mapId: string) => void;
   onOrderChanged: (newOrder: string[]) => void;
   onLocalCatalogChange?: () => void;
+  questions?: GameQuestionRecord[];
 }
 
 const ACCENT_SWATCHES = ['#fbbf24', '#38bdf8', '#10b981', '#a855f7', '#ec4899', '#f97316'];
@@ -244,6 +277,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   onSelectExploreMap,
   onOrderChanged,
   onLocalCatalogChange,
+  questions = [],
 }) => {
   const isAr = lang === 'ar';
   const isRtl = isRtlLocale(lang);
@@ -278,6 +312,9 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   const [gameDesc, setGameDesc] = useState('');
   const [gameAccent, setGameAccent] = useState('#fbbf24');
   const [gameThemePreset, setGameThemePreset] = useState<GameThemePreset>('auto');
+  const [gameGenre, setGameGenre] = useState<GameGenreCategory>('open_world');
+  const [gameReleaseYear, setGameReleaseYear] = useState<string>('');
+  const [aiGameTitleInput, setAiGameTitleInput] = useState('');
 
   // --- Maps Manager State ---
   const exploreGames = useMemo(
@@ -361,12 +398,19 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   const [manualNewsLinkUrl, setManualNewsLinkUrl] = useState('');
   const [manualNewsPinned, setManualNewsPinned] = useState(false);
 
-  // --- Owner-Only GitHub Auto-Sync & Push State (PAT kept strictly in owner browser localStorage) ---
+  // --- Owner-Only GitHub Auto-Sync, Google Drive Backup & Media CDN State ---
   const [githubCfg, setGithubCfg] = useState<GitHubSyncSettings>(() => loadOwnerGitHubConfig());
   const [githubTokenInput, setGithubTokenInput] = useState(() => loadOwnerGitHubToken());
   const [showGitHubToken, setShowGitHubToken] = useState(false);
   const [githubSyncBusy, setGithubSyncBusy] = useState(false);
   const [lastSyncResult, setLastSyncResult] = useState<GitHubPublishResult | null>(null);
+  const [driveConnected, setDriveConnected] = useState(() => Boolean(getInMemoryDriveAccessToken()));
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [driveBackups, setDriveBackups] = useState<DriveBackupFileEntry[]>([]);
+  const [pendingDriveRestore, setPendingDriveRestore] = useState<DriveBackupFileEntry | null>(null);
+  const [mediaCdnCfg, setMediaCdnCfg] = useState<MediaCdnSettings>(() => loadOwnerMediaCdnSettings());
+  const [showMediaCdnKey, setShowMediaCdnKey] = useState(false);
+  const [qaAiBusyId, setQaAiBusyId] = useState<string | null>(null);
 
   // Sync modal props, draft ads, and owner vault secrets on open
   useEffect(() => {
@@ -378,6 +422,9 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       setGeminiKeyInput(loadOwnerGeminiKey());
       setGithubCfg(loadOwnerGitHubConfig());
       setGithubTokenInput(loadOwnerGitHubToken());
+      setMediaCdnCfg(loadOwnerMediaCdnSettings());
+      setDriveConnected(Boolean(getInMemoryDriveAccessToken()));
+      setPendingDriveRestore(null);
       if (initialGameId && initialGameId !== 'arma_reforger') {
         setMapTargetGameId(initialGameId);
         setAiTargetGameId(initialGameId);
@@ -598,6 +645,153 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
     }
   };
 
+  const handleSetMarkerModerationStatus = async (
+    m: CommunityMarkerRecord,
+    status: ModerationStatus,
+    reason?: string,
+  ) => {
+    setBusy(true);
+    setNotice(null);
+    const cleanReason =
+      reason ||
+      (status === 'verified'
+        ? isAr
+          ? 'اعتماد يدوي من المشرف'
+          : 'Approved by moderator'
+        : isAr
+        ? 'تم الرفض من المشرف'
+        : 'Rejected by moderator');
+    try {
+      if (m.sourceScope === 'cloud') {
+        await updateMarkerModerationCloud(m.id, {
+          moderationStatus: status,
+          moderationReason: cleanReason,
+        });
+        setCloudAnalyticsMarkers((prev) =>
+          prev.map((item) =>
+            item.id === m.id
+              ? { ...item, moderationStatus: status, moderationReason: cleanReason }
+              : item,
+          ),
+        );
+      } else if (m.sourceScope === 'local') {
+        updateVisitorMarker(m.gameId, m.mapId, m.id, {
+          moderationStatus: status,
+          moderationReason: cleanReason,
+        });
+        onLocalCatalogChange?.();
+      }
+      setNotice({
+        type: 'ok',
+        text:
+          status === 'verified'
+            ? isAr
+              ? `تم اعتماد "${m.title}".`
+              : `Approved "${m.title}".`
+            : isAr
+            ? `تم رفض "${m.title}".`
+            : `Marked "${m.title}" as rejected.`,
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Moderation update failed.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBatchGeminiAuditMarkers = async () => {
+    const key = geminiKeyInput.trim();
+    if (!key) {
+      setNotice({
+        type: 'err',
+        text: isAr
+          ? 'أدخل مفتاح Gemini API في تبويب الذكاء الاصطناعي أولاً.'
+          : 'Save your Gemini API key in the AI & News tab first.',
+      });
+      return;
+    }
+    const pending = moderationList.filter(
+      (m) => m.sourceScope !== 'static' && m.moderationStatus === 'pending_review',
+    );
+    const targets = (
+      pending.length > 0
+        ? pending
+        : moderationList.filter((m) => m.sourceScope !== 'static' && !m.localizedTitle)
+    ).slice(0, 12);
+
+    if (targets.length === 0) {
+      setNotice({
+        type: 'ok',
+        text: isAr
+          ? 'لا توجد علامات معلّقة أو غير مترجمة للمراجعة حالياً.'
+          : 'No pending or unlocalized community markers need Gemini audit right now.',
+      });
+      return;
+    }
+
+    setAiBusy(true);
+    setNotice(null);
+    try {
+      const targetGame = games.find((g) => g.id === targets[0].gameId);
+      const results = await auditMarkersWithGemini({
+        apiKey: key,
+        gameName: targetGame?.name || targets[0].gameId,
+        coordWidth: activeExploreMap?.coordWidth || 8000,
+        coordHeight: activeExploreMap?.coordHeight || 8000,
+        markers: targets,
+      });
+
+      let applied = 0;
+      for (const res of results) {
+        const orig = targets.find((item) => item.id === res.id);
+        if (!orig) continue;
+        if (orig.sourceScope === 'cloud') {
+          await updateMarkerModerationCloud(orig.id, {
+            moderationStatus: res.status,
+            moderationReason: res.reason,
+            category: res.category,
+            localizedTitle: res.localizedTitle,
+            localizedDescription: res.localizedDescription,
+          });
+        } else if (orig.sourceScope === 'local') {
+          updateVisitorMarker(orig.gameId, orig.mapId, orig.id, {
+            moderationStatus: res.status,
+            moderationReason: res.reason,
+            category: res.category,
+            localizedTitle: res.localizedTitle,
+            localizedDescription: res.localizedDescription,
+          });
+        }
+        applied += 1;
+      }
+
+      if (targets.some((t) => t.sourceScope === 'local')) {
+        onLocalCatalogChange?.();
+      }
+      if (targets.some((t) => t.sourceScope === 'cloud')) {
+        const refreshed = await fetchAllCloudMarkersForAnalytics();
+        setCloudAnalyticsMarkers(refreshed);
+      }
+
+      setNotice({
+        type: 'ok',
+        text: isAr
+          ? `اكتملت مراجعة Gemini لـ ${applied} علامة مع ترجمة 5 لغات.`
+          : `Gemini audited and translated ${applied} markers across 5 languages.`,
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gemini batch audit failed.',
+      });
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
   // --- Owner Secrets & GitHub Sync Handlers ---
   const triggerGitHubPublish = async (options: {
     manual: boolean;
@@ -781,8 +975,14 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
     if (!gameName.trim()) return;
     setBusy(true);
     setNotice(null);
+    const parsedYear = gameReleaseYear.trim() ? Number(gameReleaseYear.trim()) : undefined;
+    const validYear =
+      parsedYear && Number.isFinite(parsedYear) && parsedYear >= 1995 && parsedYear <= 2035
+        ? Math.round(parsedYear)
+        : undefined;
     try {
       let savedId = editingGameId || slugifyId(gameName, 'game');
+      const prevExisting = games.find((g) => g.id === savedId);
       const nextGameSnapshot: GameDefinition = {
         id: savedId,
         name: gameName.trim().slice(0, 80),
@@ -793,12 +993,16 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
         descriptionAr: gameDesc.trim().slice(0, 300),
         accentColor: gameAccent,
         themePreset: gameThemePreset,
+        genre: gameGenre,
+        ...(validYear ? { releaseYear: validYear } : {}),
         sortOrder: games.length,
         isBuiltIn: false,
         authorUid: user ? user.uid : 'local',
         mode: 'community_explore',
         storageNamespace: `game_${savedId}`,
-        maps: games.find((g) => g.id === savedId)?.maps || [],
+        maps: prevExisting?.maps || [],
+        ...(prevExisting?.secrets ? { secrets: prevExisting.secrets } : {}),
+        ...(prevExisting?.settingsGuide ? { settingsGuide: prevExisting.settingsGuide } : {}),
       };
 
       if (user) {
@@ -813,6 +1017,8 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
             descriptionAr: gameDesc,
             accentColor: gameAccent,
             themePreset: gameThemePreset,
+            genre: gameGenre,
+            ...(validYear ? { releaseYear: validYear } : {}),
             sortOrder: games.length,
           },
           user,
@@ -839,6 +1045,8 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       setGameBadge('');
       setGameDesc('');
       setGameThemePreset('auto');
+      setGameGenre('open_world');
+      setGameReleaseYear('');
       setMapTargetGameId(savedId);
       setNotice({
         type: 'ok',
@@ -856,6 +1064,108 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to save game.' });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleGenerateGamePortalWithAi = async () => {
+    const title = aiGameTitleInput.trim();
+    const key = geminiKeyInput.trim();
+    if (!title) return;
+    if (!key) {
+      setNotice({
+        type: 'err',
+        text: isAr
+          ? 'أدخل مفتاح Gemini API في تبويب الذكاء الاصطناعي أولاً.'
+          : 'Enter and save your Gemini API key in the AI & News tab first.',
+      });
+      return;
+    }
+
+    setAiBusy(true);
+    setNotice(null);
+    try {
+      const generated = await generateGamePortalWithGemini({
+        apiKey: key,
+        gameTitle: title,
+      });
+      const portalGame: GameDefinition = {
+        ...generated.game,
+        sortOrder: games.length,
+        isBuiltIn: false,
+        authorUid: user ? user.uid : 'local',
+      };
+
+      if (user) {
+        const cloudGameId = await saveCustomGame(
+          {
+            name: portalGame.name,
+            nameAr: portalGame.nameAr,
+            shortName: portalGame.shortName,
+            badgeText: portalGame.badgeText,
+            description: portalGame.description || '',
+            descriptionAr: portalGame.descriptionAr || '',
+            accentColor: portalGame.accentColor || '#fbbf24',
+            themePreset: portalGame.themePreset || 'auto',
+            genre: portalGame.genre || 'open_world',
+            sortOrder: games.length,
+          },
+          user,
+        );
+        portalGame.id = cloudGameId;
+        portalGame.storageNamespace = `game_${cloudGameId}`;
+        if (portalGame.maps?.[0]) {
+          const starterMap = portalGame.maps[0];
+          const cloudMapId = await createExternalCustomMap(
+            {
+              gameId: cloudGameId,
+              name: starterMap.name,
+              nameAr: starterMap.nameAr,
+              description: starterMap.description,
+              descriptionAr: starterMap.descriptionAr,
+              sourceType: 'image_url',
+              sourceUrl: starterMap.sourceUrl || starterMap.imageUrl,
+              coordWidth: starterMap.coordWidth,
+              coordHeight: starterMap.coordHeight,
+              minZoom: -3,
+              maxNativeZoom: 4,
+              maxZoom: 6,
+              tileSize: 256,
+            },
+            user,
+          );
+          starterMap.gameId = cloudGameId;
+          starterMap.mapId = cloudMapId;
+        }
+      }
+
+      saveLocalCustomGame(portalGame);
+      if (portalGame.maps?.[0]) {
+        saveLocalCustomMap(portalGame.maps[0]);
+      }
+      onLocalCatalogChange?.();
+
+      const nextGamesList = [...games.filter((g) => g.id !== portalGame.id), portalGame];
+      await triggerGitHubPublish({
+        manual: false,
+        commitMessage: `AI generate game portal: ${portalGame.name}`,
+        overrides: { games: nextGamesList },
+      });
+
+      setAiGameTitleInput('');
+      setMapTargetGameId(portalGame.id);
+      setNotice({
+        type: 'ok',
+        text: isAr
+          ? `تم توليد بوابة "${portalGame.name}" بالأسرار والإعدادات والخريطة بضغطة واحدة!`
+          : `Generated "${portalGame.name}" portal with starter map, secrets, and optimization guide!`,
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'AI game portal generation failed.',
+      });
+    } finally {
+      setAiBusy(false);
     }
   };
 
@@ -1628,6 +1938,238 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
     }
   };
 
+  // --- Google Drive API v3 OAuth Backup & Restore Handlers (In-Memory Token Only) ---
+  const handleConnectGoogleDrive = async () => {
+    setDriveBusy(true);
+    setNotice(null);
+    try {
+      const { accessToken: token } = await authorizeGoogleDriveAccess();
+      setDriveConnected(true);
+      const files = await listDriveBackupSnapshots(token);
+      setDriveBackups(files);
+      setNotice({
+        type: 'ok',
+        text: isAr
+          ? `تم ربط Google Drive بنجاح (${files.length} نسخة احتياطية متوفرة).`
+          : `Google Drive connected (${files.length} backup snapshots found).`,
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Could not authorize Google Drive.',
+      });
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
+  const handleRefreshDriveBackups = async () => {
+    setDriveBusy(true);
+    setNotice(null);
+    try {
+      const token =
+        getInMemoryDriveAccessToken() || (await authorizeGoogleDriveAccess()).accessToken;
+      setDriveConnected(true);
+      const files = await listDriveBackupSnapshots(token);
+      setDriveBackups(files);
+      setNotice({
+        type: 'ok',
+        text: isAr
+          ? `تم تحديث قائمة نسخ Drive (${files.length}).`
+          : `Refreshed Google Drive backups (${files.length}).`,
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to list Drive backups.',
+      });
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
+  const handleBackupToGoogleDrive = async () => {
+    setDriveBusy(true);
+    setNotice(null);
+    try {
+      const token =
+        getInMemoryDriveAccessToken() || (await authorizeGoogleDriveAccess()).accessToken;
+      setDriveConnected(true);
+      const snapshot = buildAtlasDriveSnapshot({
+        games,
+        newsItems,
+        markers: analyticsDataset.all,
+        questions,
+      });
+      const uploaded = await exportSnapshotToGoogleDrive(token, snapshot);
+      const files = await listDriveBackupSnapshots(token);
+      setDriveBackups(files);
+      setNotice({
+        type: 'ok',
+        text: isAr
+          ? `تم رفع النسخة الاحتياطية إلى Google Drive: ${uploaded.name}`
+          : `Saved snapshot to Google Drive: ${uploaded.name}`,
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Google Drive backup failed.',
+      });
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
+  const handleConfirmDriveRestore = async () => {
+    if (!pendingDriveRestore) return;
+    setDriveBusy(true);
+    setNotice(null);
+    try {
+      const token =
+        getInMemoryDriveAccessToken() || (await authorizeGoogleDriveAccess()).accessToken;
+      setDriveConnected(true);
+      const snapshot = await downloadDriveSnapshot(token, pendingDriveRestore.id);
+
+      let restoredGames = 0;
+      for (const g of snapshot.games) {
+        if (!g.isBuiltIn) {
+          saveLocalCustomGame(g);
+          restoredGames += 1;
+        }
+        if (Array.isArray(g.maps)) {
+          for (const m of g.maps) {
+            if (m.isCustom) {
+              saveLocalCustomMap(m);
+            }
+          }
+        }
+      }
+
+      if (snapshot.newsItems.length > 0) {
+        saveLocalNewsItems(snapshot.newsItems);
+        onNewsItemsChange?.(snapshot.newsItems);
+      }
+
+      const markersByScope = new Map<string, CommunityMarkerRecord[]>();
+      for (const mk of snapshot.markers) {
+        if (mk.sourceScope === 'static') continue;
+        const key = `${mk.gameId}::${mk.mapId}`;
+        const list = markersByScope.get(key) || [];
+        list.push({ ...mk, sourceScope: 'local' });
+        markersByScope.set(key, list);
+      }
+      markersByScope.forEach((list, scopeKey) => {
+        const [gId, mId] = scopeKey.split('::');
+        if (gId && mId) {
+          const prevLocal = loadVisitorMarkers(gId, mId);
+          const mergedById = new Map<string, CommunityMarkerRecord>();
+          prevLocal.forEach((p) => mergedById.set(p.id, p));
+          list.forEach((item) => mergedById.set(item.id, item));
+          saveVisitorMarkers(gId, mId, Array.from(mergedById.values()));
+        }
+      });
+
+      const questionsByGame = new Map<string, GameQuestionRecord[]>();
+      for (const q of snapshot.questions) {
+        const list = questionsByGame.get(q.gameId) || [];
+        list.push(q);
+        questionsByGame.set(q.gameId, list);
+      }
+      questionsByGame.forEach((qList, gId) => {
+        saveScopedJson(gId, 'portal', 'questions', qList.slice(0, 80));
+      });
+
+      onLocalCatalogChange?.();
+      setPendingDriveRestore(null);
+      setNotice({
+        type: 'ok',
+        text: isAr
+          ? `تم استرداد النسخة (${restoredGames} لعبة مخصصة، ${snapshot.markers.length} علامة، ${snapshot.newsItems.length} خبر).`
+          : `Restored Drive snapshot (${restoredGames} custom games, ${snapshot.markers.length} markers, ${snapshot.newsItems.length} news).`,
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Drive snapshot restore failed.',
+      });
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
+  // --- Free Media CDN Settings Handler ---
+  const handleSaveMediaCdn = () => {
+    const saved = saveOwnerMediaCdnSettings(mediaCdnCfg);
+    setMediaCdnCfg(saved);
+    setNotice({
+      type: 'ok',
+      text:
+        saved.provider === 'none'
+          ? isAr
+            ? 'سيتم ضغط صور الزوار تلقائياً بصيغة WebP محلياً دون مزود خارجي.'
+            : 'Visitor images will compress cleanly to WebP locally without an external CDN.'
+          : isAr
+          ? `تم حفظ إعدادات مزوّد الصور (${saved.provider.toUpperCase()}) محلياً بأمان.`
+          : `Saved ${saved.provider.toUpperCase()} media CDN settings in browser vault.`,
+    });
+  };
+
+  // --- Gemini AI Q&A Verified Answer Generator ---
+  const handleAiAnswerQuestion = async (q: GameQuestionRecord) => {
+    const key = geminiKeyInput.trim();
+    if (!key) {
+      setNotice({
+        type: 'err',
+        text: isAr
+          ? 'أدخل مفتاح Gemini API أولاً لتوليد إجابات ذكية.'
+          : 'Enter and save your Gemini API key first.',
+      });
+      return;
+    }
+    setQaAiBusyId(q.id);
+    setNotice(null);
+    try {
+      const targetGame = games.find((g) => g.id === q.gameId);
+      const answerText = await draftQuestionAnswerWithGemini({
+        apiKey: key,
+        gameName: targetGame?.name || q.gameId,
+        question: q.question,
+        locale: lang,
+      });
+
+      if (user && q.sourceScope === 'cloud') {
+        await addCloudGameAnswer(q.id, answerText, user, {
+          isVerified: true,
+          isAiAssisted: true,
+        });
+      } else {
+        addAnswerToLocalQuestion({
+          gameId: q.gameId,
+          questionId: q.id,
+          text: answerText,
+          authorName: isAr ? 'المساعد التكتيكي (Gemini)' : 'Atlas AI Moderator',
+          authorUid: user?.uid || 'owner_ai',
+          isVerified: true,
+          isAiAssisted: true,
+        });
+        onLocalCatalogChange?.();
+      }
+      setNotice({
+        type: 'ok',
+        text: isAr
+          ? 'تم توليد ونشر إجابة AI موثقة على سؤال اللاعب.'
+          : 'Generated and published a verified AI answer to the player question.',
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Could not draft AI answer.',
+      });
+    } finally {
+      setQaAiBusyId(null);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-[1090] bg-slate-950/85 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -1892,22 +2434,41 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                       <div>
                         <h3 className="text-sm font-bold text-white">
                           {isAr
-                            ? `إدارة علامات الخريطة (${moderationList.length})`
-                            : `Marker Moderation (${moderationList.length})`}
+                            ? `إدارة علامات الخريطة وتدقيق الذكاء الاصطناعي (${moderationList.length})`
+                            : `Marker Moderation & AI Audit (${moderationList.length})`}
                         </h3>
                         <p className="text-[11px] text-slate-400">
                           {isAr
-                            ? 'تثبيت العلامات المهمة لحمايتها من الحذف التلقائي أو تعديلها وحذفها'
-                            : 'Pin important markers to protect them from auto-delete, edit details, or delete'}
+                            ? 'مراجعة واعتماد العلامات المعلقة وترجمتها بـ Gemini أو تثبيتها وحمايتها من الحذف التلقائي'
+                            : 'Approve/reject queued spots, run Gemini 5-language audit, or pin spots against auto-delete'}
                         </p>
                       </div>
-                      <input
-                        type="search"
-                        value={markerSearch}
-                        onChange={(e) => setMarkerSearch(e.target.value)}
-                        placeholder={isAr ? 'بحث في العلامات...' : 'Filter markers...'}
-                        className="min-h-[38px] px-3 rounded-xl bg-slate-950 border border-white/10 text-xs text-white w-full sm:w-56"
-                      />
+                      <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                        <button
+                          type="button"
+                          disabled={aiBusy || busy}
+                          onClick={() => void handleBatchGeminiAuditMarkers()}
+                          className="min-h-[38px] px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {aiBusy
+                              ? isAr
+                                ? 'جارٍ تدقيق Gemini...'
+                                : 'Auditing...'
+                              : isAr
+                              ? `تدقيق Gemini (${moderationList.filter((x) => x.sourceScope !== 'static' && x.moderationStatus === 'pending_review').length} معلّق)`
+                              : `Gemini Audit (${moderationList.filter((x) => x.sourceScope !== 'static' && x.moderationStatus === 'pending_review').length} pending)`}
+                          </span>
+                        </button>
+                        <input
+                          type="search"
+                          value={markerSearch}
+                          onChange={(e) => setMarkerSearch(e.target.value)}
+                          placeholder={isAr ? 'بحث في العلامات...' : 'Filter markers...'}
+                          className="min-h-[38px] px-3 rounded-xl bg-slate-950 border border-white/10 text-xs text-white flex-1 sm:w-48"
+                        />
+                      </div>
                     </div>
 
                     {moderationList.length === 0 ? (
@@ -1925,7 +2486,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                             >
                               <div className="flex items-start justify-between gap-3">
                                 <div className="min-w-0">
-                                  <div className="flex items-center gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
                                     <span className="text-xs sm:text-sm font-bold text-white truncate">
                                       {m.title}
                                     </span>
@@ -1934,19 +2495,70 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                                         {isAr ? '· مثبت' : '· Pinned'}
                                       </span>
                                     )}
+                                    {m.moderationStatus && (
+                                      <span
+                                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                                          m.moderationStatus === 'verified'
+                                            ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-300'
+                                            : m.moderationStatus === 'rejected'
+                                            ? 'bg-rose-500/15 border-rose-400/30 text-rose-300'
+                                            : 'bg-amber-500/15 border-amber-400/30 text-amber-300'
+                                        }`}
+                                      >
+                                        {m.moderationStatus === 'verified'
+                                          ? isAr
+                                            ? 'معتمد'
+                                            : 'Verified'
+                                          : m.moderationStatus === 'rejected'
+                                          ? isAr
+                                            ? 'مرفوض'
+                                            : 'Rejected'
+                                          : isAr
+                                          ? 'قيد المراجعة'
+                                          : 'Pending Review'}
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="text-[11px] text-slate-400 font-mono tabular-nums">
                                     {m.gameId}/{m.mapId} · ✅ {m.confirmCount} · ❌ {m.rejectCount} · {m.authorName}
                                   </div>
+                                  {m.moderationReason && (
+                                    <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                                      {m.moderationReason}
+                                    </div>
+                                  )}
                                 </div>
 
                                 <div className="flex items-center gap-1.5 shrink-0">
+                                  {m.sourceScope !== 'static' && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={busy || m.moderationStatus === 'verified'}
+                                        onClick={() => void handleSetMarkerModerationStatus(m, 'verified')}
+                                        title={isAr ? 'اعتماد العلامة' : 'Approve marker'}
+                                        className="min-w-[34px] min-h-[34px] rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 flex items-center justify-center cursor-pointer disabled:opacity-40"
+                                      >
+                                        <Check className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={busy || m.moderationStatus === 'rejected'}
+                                        onClick={() => void handleSetMarkerModerationStatus(m, 'rejected')}
+                                        title={isAr ? 'رفض العلامة' : 'Reject marker'}
+                                        className="min-w-[34px] min-h-[34px] rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 flex items-center justify-center cursor-pointer disabled:opacity-40"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    </>
+                                  )}
+
                                   <button
                                     type="button"
                                     disabled={busy}
                                     onClick={() => void handleTogglePinMarker(m)}
                                     title={m.pinned ? (isAr ? 'إلغاء التثبيت' : 'Unpin') : isAr ? 'تثبيت' : 'Pin'}
-                                    className={`min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center cursor-pointer ${
+                                    className={`min-w-[34px] min-h-[34px] rounded-lg flex items-center justify-center cursor-pointer ${
                                       m.pinned
                                         ? 'bg-sky-500/20 text-sky-300 border border-sky-400/40'
                                         : 'bg-white/5 hover:bg-white/10 text-slate-300'
@@ -1968,7 +2580,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                                         }
                                       }}
                                       title={isAr ? 'تعديل' : 'Edit'}
-                                      className="min-w-[36px] min-h-[36px] rounded-lg bg-white/5 hover:bg-white/10 text-amber-300 flex items-center justify-center cursor-pointer"
+                                      className="min-w-[34px] min-h-[34px] rounded-lg bg-white/5 hover:bg-white/10 text-amber-300 flex items-center justify-center cursor-pointer"
                                     >
                                       <Edit3 className="w-3.5 h-3.5" />
                                     </button>
@@ -1979,7 +2591,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                                     disabled={busy}
                                     onClick={() => void handleAdminDeleteMarker(m)}
                                     title={isAr ? 'حذف' : 'Delete'}
-                                    className="min-w-[36px] min-h-[36px] rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 flex items-center justify-center cursor-pointer"
+                                    className="min-w-[34px] min-h-[34px] rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 flex items-center justify-center cursor-pointer"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
@@ -2421,168 +3033,242 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
 
               {/* TAB 3: GAMES & ORDER MANAGER */}
               {tab === 'games' && (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                  <form
-                    onSubmit={handleSaveGameSubmit}
-                    className="lg:col-span-6 space-y-4 bg-slate-900/50 border border-white/10 rounded-2xl p-4"
-                  >
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-bold text-white">
-                        {editingGameId
-                          ? isAr
-                            ? 'تعديل اللعبة'
-                            : 'Edit Custom Game'
-                          : isAr
-                          ? 'إضافة لعبة جديدة'
-                          : 'Add New Game'}
-                      </h3>
-                      {editingGameId && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingGameId(undefined);
-                            setGameName('');
-                            setGameNameAr('');
-                            setGameBadge('');
-                            setGameDesc('');
-                            setGameThemePreset('auto');
-                          }}
-                          className="text-xs text-slate-400 hover:text-white cursor-pointer"
-                        >
-                          {isAr ? 'إلغاء التعديل' : 'Cancel Edit'}
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="text-xs font-semibold text-slate-300 block mb-1">
-                          {isAr ? 'اسم اللعبة (English)' : 'Game Name (EN)'}
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          maxLength={80}
-                          value={gameName}
-                          onChange={(e) => setGameName(e.target.value)}
-                          placeholder="Red Dead Redemption 2"
-                          className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs font-semibold text-slate-300 block mb-1">
-                          {isAr ? 'اسم اللعبة (العربية)' : 'Game Name (AR)'}
-                        </label>
-                        <input
-                          type="text"
-                          maxLength={80}
-                          value={gameNameAr}
-                          onChange={(e) => setGameNameAr(e.target.value)}
-                          className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="text-xs font-semibold text-slate-300 block mb-1">
-                          {isAr ? 'اختصار / شارة جانبية' : 'Short Tag'}
-                        </label>
-                        <input
-                          type="text"
-                          maxLength={24}
-                          value={gameBadge}
-                          onChange={(e) => setGameBadge(e.target.value)}
-                          className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs font-semibold text-slate-300 block mb-1">
-                          {isAr ? 'اللون المميز' : 'Accent Color'}
-                        </label>
-                        <div className="flex items-center gap-2 min-h-[44px]">
-                          {ACCENT_SWATCHES.map((hex) => (
-                            <button
-                              key={hex}
-                              type="button"
-                              onClick={() => setGameAccent(hex)}
-                              className={`w-7 h-7 rounded-full border-2 transition-transform cursor-pointer ${
-                                gameAccent === hex ? 'border-white scale-110' : 'border-transparent'
-                              }`}
-                              style={{ backgroundColor: hex }}
-                            />
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="text-xs font-semibold text-slate-300 block mb-1">
-                        {isAr ? 'وصف مختصر' : 'Description'}
+                <div className="space-y-5">
+                  {/* 1-Click Gemini Game Portal Generator */}
+                  <div className="rounded-2xl border border-amber-400/25 bg-amber-500/5 p-4 flex flex-col sm:flex-row items-stretch sm:items-end gap-3">
+                    <div className="flex-1 space-y-1">
+                      <label className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>
+                          {isAr
+                            ? 'توليد بوابة لعبة جديدة تلقائياً بـ Gemini (خريطة + أسرار + إعدادات)'
+                            : '1-Click Gemini Game Portal Generator (Map + Secrets + Settings)'}
+                        </span>
                       </label>
                       <input
                         type="text"
-                        maxLength={300}
-                        value={gameDesc}
-                        onChange={(e) => setGameDesc(e.target.value)}
-                        className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
+                        maxLength={80}
+                        value={aiGameTitleInput}
+                        onChange={(e) => setAiGameTitleInput(e.target.value)}
+                        placeholder={isAr ? 'اكتب اسم أي لعبة مثل: Cyberpunk 2077 أو GTA San Andreas' : 'Enter any game title e.g. Cyberpunk 2077 or GTA IV'}
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-sm"
                       />
                     </div>
-
-                    <div>
-                      <label className="text-xs font-semibold text-slate-300 block mb-1">
-                        {isAr ? 'قالب الهوية البصرية للعبة' : 'Game Visual Theme Preset'}
-                      </label>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                        {GAME_THEME_PRESET_OPTIONS.map((opt) => {
-                          const selected = gameThemePreset === opt.id;
-                          const preview = resolveGameTheme({
-                            id: 'preview',
-                            mode: 'community_explore',
-                            accentColor: gameAccent,
-                            themePreset: opt.id,
-                          });
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => setGameThemePreset(opt.id)}
-                              style={{
-                                borderRadius: preview.radiusControl,
-                                borderColor: selected ? preview.accent : 'rgba(255,255,255,0.1)',
-                              }}
-                              className={`min-h-[40px] px-3 py-1.5 border text-start text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                                selected ? 'bg-slate-900 text-white' : 'bg-slate-950/75 text-slate-300 hover:bg-slate-900'
-                              }`}
-                            >
-                              <span className="truncate">{isAr ? opt.labelAr : opt.labelEn}</span>
-                              <span
-                                className="w-3 h-3 rounded-full shrink-0"
-                                style={{ backgroundColor: preview.accent }}
-                              />
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
                     <button
-                      type="submit"
-                      disabled={busy}
-                      className="w-full min-h-[44px] rounded-xl bg-white hover:bg-slate-200 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                      type="button"
+                      disabled={aiBusy || !aiGameTitleInput.trim()}
+                      onClick={() => void handleGenerateGamePortalWithAi()}
+                      className="min-h-[42px] px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
                     >
-                      <Plus className="w-4 h-4" />
+                      <Sparkles className="w-3.5 h-3.5" />
                       <span>
-                        {editingGameId
+                        {aiBusy
                           ? isAr
-                            ? 'تحديث اللعبة'
-                            : 'Update Game'
+                            ? 'جارٍ الإنشاء...'
+                            : 'Generating...'
                           : isAr
-                          ? 'إضافة اللعبة سحابياً'
-                          : 'Create Cloud Game'}
+                          ? 'توليد وإضافة فورية'
+                          : 'Generate & Add Game'}
                       </span>
                     </button>
-                  </form>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                    <form
+                      onSubmit={handleSaveGameSubmit}
+                      className="lg:col-span-6 space-y-4 bg-slate-900/50 border border-white/10 rounded-2xl p-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-bold text-white">
+                          {editingGameId
+                            ? isAr
+                              ? 'تعديل اللعبة'
+                              : 'Edit Custom Game'
+                            : isAr
+                            ? 'إضافة لعبة جديدة'
+                            : 'Add New Game'}
+                        </h3>
+                        {editingGameId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingGameId(undefined);
+                              setGameName('');
+                              setGameNameAr('');
+                              setGameBadge('');
+                              setGameDesc('');
+                              setGameThemePreset('auto');
+                              setGameGenre('open_world');
+                              setGameReleaseYear('');
+                            }}
+                            className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                          >
+                            {isAr ? 'إلغاء التعديل' : 'Cancel Edit'}
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="text-xs font-semibold text-slate-300 block mb-1">
+                            {isAr ? 'اسم اللعبة (English)' : 'Game Name (EN)'}
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            maxLength={80}
+                            value={gameName}
+                            onChange={(e) => setGameName(e.target.value)}
+                            placeholder="Red Dead Redemption 2"
+                            className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs font-semibold text-slate-300 block mb-1">
+                            {isAr ? 'اسم اللعبة (العربية)' : 'Game Name (AR)'}
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={80}
+                            value={gameNameAr}
+                            onChange={(e) => setGameNameAr(e.target.value)}
+                            className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="text-xs font-semibold text-slate-300 block mb-1">
+                            {isAr ? 'تصنيف اللعبة' : 'Game Genre'}
+                          </label>
+                          <select
+                            value={gameGenre}
+                            onChange={(e) => setGameGenre(e.target.value as GameGenreCategory)}
+                            className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs sm:text-sm"
+                          >
+                            <option value="open_world">{isAr ? 'عالم مفتوح' : 'Open World'}</option>
+                            <option value="action_rpg">{isAr ? 'أكشن RPG' : 'Action RPG'}</option>
+                            <option value="survival_classic">{isAr ? 'بقاء وكلاسيكيات' : 'Survival & Classic'}</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="text-xs font-semibold text-slate-300 block mb-1">
+                            {isAr ? 'سنة الإصدار (اختياري)' : 'Release Year (Optional)'}
+                          </label>
+                          <input
+                            type="number"
+                            min={1995}
+                            max={2035}
+                            value={gameReleaseYear}
+                            onChange={(e) => setGameReleaseYear(e.target.value)}
+                            placeholder="2025"
+                            dir="ltr"
+                            className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-sm font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="text-xs font-semibold text-slate-300 block mb-1">
+                            {isAr ? 'اختصار / شارة جانبية' : 'Short Tag'}
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={24}
+                            value={gameBadge}
+                            onChange={(e) => setGameBadge(e.target.value)}
+                            className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs font-semibold text-slate-300 block mb-1">
+                            {isAr ? 'اللون المميز' : 'Accent Color'}
+                          </label>
+                          <div className="flex items-center gap-2 min-h-[44px]">
+                            {ACCENT_SWATCHES.map((hex) => (
+                              <button
+                                key={hex}
+                                type="button"
+                                onClick={() => setGameAccent(hex)}
+                                className={`w-7 h-7 rounded-full border-2 transition-transform cursor-pointer ${
+                                  gameAccent === hex ? 'border-white scale-110' : 'border-transparent'
+                                }`}
+                                style={{ backgroundColor: hex }}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">
+                          {isAr ? 'وصف مختصر' : 'Description'}
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={300}
+                          value={gameDesc}
+                          onChange={(e) => setGameDesc(e.target.value)}
+                          className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-base sm:text-sm"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">
+                          {isAr ? 'قالب الهوية البصرية للعبة' : 'Game Visual Theme Preset'}
+                        </label>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {GAME_THEME_PRESET_OPTIONS.map((opt) => {
+                            const selected = gameThemePreset === opt.id;
+                            const preview = resolveGameTheme({
+                              id: 'preview',
+                              mode: 'community_explore',
+                              accentColor: gameAccent,
+                              themePreset: opt.id,
+                            });
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setGameThemePreset(opt.id)}
+                                style={{
+                                  borderRadius: preview.radiusControl,
+                                  borderColor: selected ? preview.accent : 'rgba(255,255,255,0.1)',
+                                }}
+                                className={`min-h-[40px] px-3 py-1.5 border text-start text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                                  selected ? 'bg-slate-900 text-white' : 'bg-slate-950/75 text-slate-300 hover:bg-slate-900'
+                                }`}
+                              >
+                                <span className="truncate">{isAr ? opt.labelAr : opt.labelEn}</span>
+                                <span
+                                  className="w-3 h-3 rounded-full shrink-0"
+                                  style={{ backgroundColor: preview.accent }}
+                                />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="w-full min-h-[44px] rounded-xl bg-white hover:bg-slate-200 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>
+                          {editingGameId
+                            ? isAr
+                              ? 'تحديث اللعبة'
+                              : 'Update Game'
+                            : isAr
+                            ? 'إضافة اللعبة سحابياً'
+                            : 'Create Cloud Game'}
+                        </span>
+                      </button>
+                    </form>
 
                   <div className="lg:col-span-6 space-y-2.5">
                     <h3 className="text-sm font-bold text-white">
@@ -2642,6 +3328,8 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                                     setGameDesc(g.description || '');
                                     setGameAccent(g.accentColor || '#fbbf24');
                                     setGameThemePreset(g.themePreset || 'auto');
+                                    setGameGenre(g.genre || 'open_world');
+                                    setGameReleaseYear(g.releaseYear ? String(g.releaseYear) : '');
                                   }}
                                   aria-label="Edit game"
                                   className="min-w-[38px] min-h-[38px] rounded-lg bg-white/5 hover:bg-white/15 text-sky-400 flex items-center justify-center cursor-pointer"
@@ -2662,6 +3350,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                         </div>
                       );
                     })}
+                  </div>
                   </div>
                 </div>
               )}
@@ -3318,6 +4007,58 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                           </div>
                         )}
                       </div>
+
+                      {/* Community Q&A AI Answer Generator */}
+                      <div className="rounded-2xl border border-sky-400/20 bg-sky-500/5 p-4 space-y-3">
+                        <div className="flex items-center gap-2">
+                          <MessageSquare className="w-4 h-4 text-sky-300 shrink-0" />
+                          <h3 className="text-sm font-bold text-white">
+                            {isAr ? `إجابات الاستفسارات بالذكاء الاصطناعي (${questions.length})` : `Q&A AI Answer Generator (${questions.length})`}
+                          </h3>
+                        </div>
+                        {questions.length === 0 ? (
+                          <p className="text-xs text-slate-400">
+                            {isAr
+                              ? 'لا توجد استفسارات نشطة في اللعبة المحددة حالياً.'
+                              : 'No player questions in the currently active game portal yet.'}
+                          </p>
+                        ) : (
+                          <div className="space-y-2 max-h-[240px] overflow-y-auto pe-1">
+                            {questions.slice(0, 10).map((q) => (
+                              <div
+                                key={q.id}
+                                className="rounded-xl bg-slate-950/80 border border-white/10 p-3 space-y-2"
+                              >
+                                <div className="text-xs font-semibold text-white">
+                                  {q.question}
+                                </div>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-[11px] text-slate-400">
+                                    {q.authorName} · {q.answers.length} {isAr ? 'إجابات' : 'answers'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={qaAiBusyId === q.id || aiBusy}
+                                    onClick={() => void handleAiAnswerQuestion(q)}
+                                    className="min-h-[32px] px-3 rounded-lg bg-sky-400/15 hover:bg-sky-400/25 border border-sky-400/35 text-sky-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Sparkles className="w-3 h-3" />
+                                    <span>
+                                      {qaAiBusyId === q.id
+                                        ? isAr
+                                          ? 'جارٍ التوليد...'
+                                          : 'Drafting...'
+                                        : isAr
+                                        ? 'توليد ونشر إجابة AI'
+                                        : 'Draft & Publish AI Answer'}
+                                    </span>
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -3460,6 +4201,232 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                         </a>
                       </div>
                     )}
+                  </div>
+
+                  {/* Multi-Storage Mesh: Google Drive OAuth Backup & Free Media CDN */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {/* Google Drive Backup & Restore */}
+                    <div className="rounded-2xl border border-sky-400/25 bg-sky-500/5 p-5 space-y-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
+                          <Cloud className="w-5 h-5 text-sky-300 shrink-0" />
+                          <div>
+                            <h3 className="text-sm font-bold text-white">
+                              {isAr ? 'النسخ الاحتياطي والاسترداد عبر Google Drive' : 'Google Drive Backup & Restore (OAuth)'}
+                            </h3>
+                            <p className="text-[11px] text-slate-400">
+                              {isAr
+                                ? 'يُخزن الأرشيف في مجلد GameAtlas_Backups الخاص بك ولا يُحفظ رمز الوصول على القرص.'
+                                : 'Archives full games, news, markers & Q&A to GameAtlas_Backups; OAuth token stays strictly in memory.'}
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-1 rounded-md border shrink-0 ${
+                            driveConnected
+                              ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-300'
+                              : 'bg-white/5 border-white/10 text-slate-400'
+                          }`}
+                        >
+                          {driveConnected ? (isAr ? 'متصل' : 'Connected') : isAr ? 'غير متصل' : 'Not Connected'}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={driveBusy}
+                          onClick={() => void handleConnectGoogleDrive()}
+                          className="min-h-[38px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {driveConnected
+                            ? isAr
+                              ? 'تجديد جلسة Drive'
+                              : 'Reconnect Drive'
+                            : isAr
+                            ? 'ربط Google Drive'
+                            : 'Connect Google Drive'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={driveBusy}
+                          onClick={() => void handleBackupToGoogleDrive()}
+                          className="min-h-[38px] px-4 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>{isAr ? 'نسخ احتياطي الآن إلى Drive' : 'Backup Now to Drive'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={driveBusy}
+                          onClick={() => void handleRefreshDriveBackups()}
+                          className="min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${driveBusy ? 'animate-spin' : ''}`} />
+                          <span>{isAr ? 'تحديث القائمة' : 'Refresh'}</span>
+                        </button>
+                      </div>
+
+                      {pendingDriveRestore && (
+                        <div className="rounded-xl bg-amber-500/10 border border-amber-400/35 p-3 space-y-2">
+                          <p className="text-xs text-amber-200 font-semibold">
+                            {isAr
+                              ? `تأكيد استرداد النسخة "${pendingDriveRestore.name}"؟ سيتم دمج الألعاب والعلامات والأخبار محلياً.`
+                              : `Confirm restore of "${pendingDriveRestore.name}"? This merges custom games, markers, news & Q&A locally.`}
+                          </p>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={driveBusy}
+                              onClick={() => void handleConfirmDriveRestore()}
+                              className="min-h-[34px] px-3.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              {isAr ? 'نعم، استرداد الآن' : 'Confirm Restore'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={driveBusy}
+                              onClick={() => setPendingDriveRestore(null)}
+                              className="min-h-[34px] px-3 rounded-lg bg-white/10 text-slate-200 text-xs font-semibold cursor-pointer"
+                            >
+                              {isAr ? 'إلغاء' : 'Cancel'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {driveBackups.length > 0 && (
+                        <div className="space-y-1.5 max-h-40 overflow-y-auto pe-1">
+                          {driveBackups.map((f) => (
+                            <div
+                              key={f.id}
+                              className="rounded-xl bg-slate-950/75 border border-white/10 px-3 py-2 flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-mono text-white truncate" dir="ltr">
+                                  {f.name}
+                                </div>
+                                <div className="text-[10px] text-slate-400">
+                                  {Math.max(1, Math.round(f.sizeBytes / 1024))} KB · {f.modifiedTime ? f.modifiedTime.slice(0, 16).replace('T', ' ') : ''}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={driveBusy}
+                                onClick={() => setPendingDriveRestore(f)}
+                                className="min-h-[32px] px-3 rounded-lg bg-sky-400/15 hover:bg-sky-400/25 border border-sky-400/30 text-sky-200 text-[11px] font-bold shrink-0 cursor-pointer"
+                              >
+                                {isAr ? 'استرداد' : 'Restore'}
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Free Media CDN Router (ImgBB / Cloudinary) */}
+                    <div className="rounded-2xl border border-indigo-400/25 bg-indigo-500/5 p-5 space-y-4">
+                      <div className="flex items-center gap-2.5">
+                        <Database className="w-5 h-5 text-indigo-300 shrink-0" />
+                        <div>
+                          <h3 className="text-sm font-bold text-white">
+                            {isAr ? 'تخزين الصور الخارجي المجاني (WebP CDN)' : 'Free Image CDN Storage (ImgBB / Cloudinary)'}
+                          </h3>
+                          <p className="text-[11px] text-slate-400">
+                            {isAr
+                              ? 'تُضغط صور الزوار تلقائياً إلى WebP وتُرفع بصمت إلى المزود المختار أو محلياً دون إثقال GitHub.'
+                              : 'Compresses player uploads to WebP and uploads silently to ImgBB/Cloudinary with automatic local fallback.'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="space-y-3">
+                        <div>
+                          <label className="text-[11px] text-slate-400 block mb-1">
+                            {isAr ? 'مزوّد تخزين الصور' : 'Media CDN Provider'}
+                          </label>
+                          <select
+                            value={mediaCdnCfg.provider}
+                            onChange={(e) =>
+                              setMediaCdnCfg((p) => ({
+                                ...p,
+                                provider: e.target.value as MediaCdnProvider,
+                              }))
+                            }
+                            className="w-full min-h-[40px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs"
+                          >
+                            <option value="none">{isAr ? 'ضغط WebP مضغوط محلي فقط (افتراضي)' : 'Compact Local WebP Fallback Only (Default)'}</option>
+                            <option value="imgbb">ImgBB Free API</option>
+                            <option value="cloudinary">Cloudinary Unsigned Upload</option>
+                          </select>
+                        </div>
+
+                        {mediaCdnCfg.provider === 'imgbb' && (
+                          <div>
+                            <label className="text-[11px] text-slate-400 block mb-1">ImgBB API Key (Browser Vault)</label>
+                            <div className="relative">
+                              <input
+                                type={showMediaCdnKey ? 'text' : 'password'}
+                                dir="ltr"
+                                value={mediaCdnCfg.imgbbApiKey}
+                                onChange={(e) =>
+                                  setMediaCdnCfg((p) => ({ ...p, imgbbApiKey: e.target.value }))
+                                }
+                                placeholder="32-char ImgBB key..."
+                                className="w-full min-h-[40px] ps-3 pe-9 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-mono"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowMediaCdnKey((v) => !v)}
+                                className="absolute inset-y-0 end-2 flex items-center text-slate-400 hover:text-white cursor-pointer"
+                              >
+                                {showMediaCdnKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {mediaCdnCfg.provider === 'cloudinary' && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div>
+                              <label className="text-[11px] text-slate-400 block mb-1">Cloud Name</label>
+                              <input
+                                type="text"
+                                dir="ltr"
+                                value={mediaCdnCfg.cloudinaryCloudName}
+                                onChange={(e) =>
+                                  setMediaCdnCfg((p) => ({ ...p, cloudinaryCloudName: e.target.value }))
+                                }
+                                placeholder="my-cloud"
+                                className="w-full min-h-[40px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[11px] text-slate-400 block mb-1">Unsigned Upload Preset</label>
+                              <input
+                                type="text"
+                                dir="ltr"
+                                value={mediaCdnCfg.cloudinaryUploadPreset}
+                                onChange={(e) =>
+                                  setMediaCdnCfg((p) => ({ ...p, cloudinaryUploadPreset: e.target.value }))
+                                }
+                                placeholder="atlas_unsigned"
+                                className="w-full min-h-[40px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-mono"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={handleSaveMediaCdn}
+                          className="min-h-[38px] px-4 rounded-xl bg-indigo-400 hover:bg-indigo-300 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>{isAr ? 'حفظ إعدادات مزوّد الصور' : 'Save Media CDN Settings'}</span>
+                        </button>
+                      </div>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

@@ -10,6 +10,7 @@ import {
   ExploreMapConfig,
   GameDefinition,
   GameNewsItem,
+  GameQuestionRecord,
   GitHubSyncSettings,
   LocalizedTextMap,
   MarkerTipRecord,
@@ -25,6 +26,7 @@ import {
   saveScopedJson,
   shouldAutoDeleteMarker,
 } from './gameIsolation';
+import { readMeshCache, writeMeshCache } from './storageMeshService';
 
 const LOCAL_CUSTOM_GAMES_KEY = 'multigame_local_custom_games_v1';
 const LOCAL_CUSTOM_MAPS_KEY = 'multigame_local_custom_maps_v1';
@@ -108,15 +110,21 @@ export function resolveRelativeAssetUrl(pathOrUrl: string): string {
 }
 
 export async function fetchStaticGamesCatalog(): Promise<StaticGamesCatalogFile | null> {
-  if (typeof fetch !== 'function') return null;
+  if (typeof fetch !== 'function') {
+    return readMeshCache<StaticGamesCatalogFile>('static_games_catalog');
+  }
   try {
     const res = await fetch(resolveRelativeAssetUrl(BACKEND_CONFIG.staticCatalogPath), {
       cache: 'no-cache',
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      return readMeshCache<StaticGamesCatalogFile>('static_games_catalog');
+    }
     const json = (await res.json()) as Partial<StaticGamesCatalogFile>;
-    if (!json || !Array.isArray(json.games)) return null;
-    return {
+    if (!json || !Array.isArray(json.games)) {
+      return readMeshCache<StaticGamesCatalogFile>('static_games_catalog');
+    }
+    const normalized: StaticGamesCatalogFile = {
       schemaVersion: 1,
       gameOrder: Array.isArray(json.gameOrder)
         ? json.gameOrder.filter((x): x is string => typeof x === 'string')
@@ -125,8 +133,10 @@ export async function fetchStaticGamesCatalog(): Promise<StaticGamesCatalogFile 
       ...(json.adsConfig ? { adsConfig: json.adsConfig } : {}),
       ...(Array.isArray(json.ads) ? { ads: normalizeAdSlots(json.ads) } : {}),
     };
+    void writeMeshCache('static_games_catalog', normalized);
+    return normalized;
   } catch {
-    return null;
+    return readMeshCache<StaticGamesCatalogFile>('static_games_catalog');
   }
 }
 
@@ -220,11 +230,22 @@ export async function fetchMultiSourceMapFeeds(
     });
   });
 
-  return {
+  const output = {
     markers: Array.from(markerById.values()),
     routes: Array.from(routeById.values()),
     loadedFeedsCount,
   };
+  const cacheKey = `map_feeds_${gameId}_${mapId}`;
+  if (loadedFeedsCount > 0) {
+    void writeMeshCache(cacheKey, output);
+    return output;
+  }
+  const cached = await readMeshCache<{
+    markers: CommunityMarkerRecord[];
+    routes: ExplorationRoute[];
+    loadedFeedsCount: number;
+  }>(cacheKey);
+  return cached || output;
 }
 
 // --- Session Visit Counter ---
@@ -390,6 +411,8 @@ export function addVisitorMarker(
     z: number;
     authorName?: string;
     authorUid?: string;
+    moderationStatus?: CommunityMarkerRecord['moderationStatus'];
+    moderationReason?: string;
   },
 ): CommunityMarkerRecord {
   const uid = input.authorUid || getOrCreateVisitorUid();
@@ -411,6 +434,8 @@ export function addVisitorMarker(
     authorName: (input.authorName || 'Visitor').trim().slice(0, 80) || 'Visitor',
     confirmCount: 0,
     rejectCount: 0,
+    ...(input.moderationStatus ? { moderationStatus: input.moderationStatus } : {}),
+    ...(input.moderationReason ? { moderationReason: input.moderationReason.slice(0, 200) } : {}),
     createdAtMs: now,
     updatedAtMs: now,
     sourceScope: 'local',
@@ -428,7 +453,17 @@ export function updateVisitorMarker(
   patch: Partial<
     Pick<
       CommunityMarkerRecord,
-      'title' | 'description' | 'accessGuide' | 'imageUrl' | 'pinned' | 'category' | 'tipsCount'
+      | 'title'
+      | 'description'
+      | 'accessGuide'
+      | 'imageUrl'
+      | 'pinned'
+      | 'category'
+      | 'tipsCount'
+      | 'moderationStatus'
+      | 'moderationReason'
+      | 'localizedTitle'
+      | 'localizedDescription'
     >
   >,
 ): CommunityMarkerRecord[] {
@@ -1198,17 +1233,25 @@ export function normalizeNewsItem(raw: Partial<GameNewsItem>, idx = 0): GameNews
 }
 
 export async function fetchStaticNewsFeed(): Promise<GameNewsItem[]> {
-  if (typeof fetch !== 'function') return [];
+  if (typeof fetch !== 'function') {
+    return (await readMeshCache<GameNewsItem[]>('static_news_feed')) || [];
+  }
   try {
     const res = await fetch(resolveRelativeAssetUrl('./data/news.json'), { cache: 'no-cache' });
-    if (!res.ok) return [];
+    if (!res.ok) {
+      return (await readMeshCache<GameNewsItem[]>('static_news_feed')) || [];
+    }
     const json = (await res.json()) as Partial<StaticNewsFile>;
-    if (!json || !Array.isArray(json.items)) return [];
-    return json.items
+    if (!json || !Array.isArray(json.items)) {
+      return (await readMeshCache<GameNewsItem[]>('static_news_feed')) || [];
+    }
+    const items = json.items
       .map((item, idx) => normalizeNewsItem({ ...item, sourceScope: 'static' }, idx))
       .filter((x): x is GameNewsItem => Boolean(x));
+    void writeMeshCache('static_news_feed', items);
+    return items;
   } catch {
-    return [];
+    return (await readMeshCache<GameNewsItem[]>('static_news_feed')) || [];
   }
 }
 
@@ -1369,4 +1412,89 @@ export function clearOwnerSecrets(): void {
     // ignore
   }
 }
+
+// --- Scoped Community Q&A Hub Persistence (Isolated per Game) ---
+
+export function loadLocalGameQuestions(gameId: string): GameQuestionRecord[] {
+  const list = loadScopedJson<GameQuestionRecord[]>(gameId, 'portal', 'questions', []);
+  return Array.isArray(list) ? list : [];
+}
+
+export function addVisitorQuestion(params: {
+  gameId: string;
+  question: string;
+  authorName?: string;
+  authorUid?: string;
+}): GameQuestionRecord {
+  const existing = loadLocalGameQuestions(params.gameId);
+  const now = Date.now();
+  const entry: GameQuestionRecord = {
+    id: `q_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    gameId: params.gameId,
+    question: params.question.trim().slice(0, 320),
+    authorUid: params.authorUid || getOrCreateVisitorUid(),
+    authorName: (params.authorName || '').trim().slice(0, 40) || 'Explorer',
+    answers: [],
+    helpfulCount: 0,
+    createdAtMs: now,
+    updatedAtMs: now,
+    sourceScope: 'local',
+  };
+  saveScopedJson(params.gameId, 'portal', 'questions', [entry, ...existing].slice(0, 80));
+  return entry;
+}
+
+export function addAnswerToLocalQuestion(params: {
+  gameId: string;
+  questionId: string;
+  text: string;
+  authorName?: string;
+  authorUid?: string;
+  isVerified?: boolean;
+  isAiAssisted?: boolean;
+}): GameQuestionRecord[] {
+  const existing = loadLocalGameQuestions(params.gameId);
+  const now = Date.now();
+  const next = existing.map((q) => {
+    if (q.id !== params.questionId) return q;
+    return {
+      ...q,
+      updatedAtMs: now,
+      answers: [
+        ...q.answers,
+        {
+          id: `ans_${now.toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+          text: params.text.trim().slice(0, 900),
+          authorUid: params.authorUid || getOrCreateVisitorUid(),
+          authorName: (params.authorName || '').trim().slice(0, 40) || 'Explorer',
+          isVerified: Boolean(params.isVerified),
+          isAiAssisted: Boolean(params.isAiAssisted),
+          createdAtMs: now,
+        },
+      ],
+    };
+  });
+  saveScopedJson(params.gameId, 'portal', 'questions', next);
+  return next;
+}
+
+export function mergeGameQuestions(
+  staticQuestions: GameQuestionRecord[],
+  cloudQuestions: GameQuestionRecord[],
+  localQuestions: GameQuestionRecord[],
+): GameQuestionRecord[] {
+  const map = new Map<string, GameQuestionRecord>();
+  staticQuestions.forEach((q) => map.set(q.id, { ...q, sourceScope: 'static' }));
+  cloudQuestions.forEach((q) => map.set(q.id, { ...q, sourceScope: 'cloud' }));
+  localQuestions.forEach((q) => {
+    const prev = map.get(q.id);
+    if (!prev) {
+      map.set(q.id, { ...q, sourceScope: 'local' });
+    } else if (q.answers.length > prev.answers.length) {
+      map.set(q.id, { ...prev, answers: q.answers, updatedAtMs: Math.max(prev.updatedAtMs, q.updatedAtMs) });
+    }
+  });
+  return Array.from(map.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+}
+
 

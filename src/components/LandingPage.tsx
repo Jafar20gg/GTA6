@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   ArrowLeft,
@@ -11,13 +11,20 @@ import {
   Route,
   ShieldCheck,
 } from 'lucide-react';
-import { AdSlotItem, GameDefinition, GameNewsItem, PlatformLocale } from '../types/multigame';
+import {
+  AdSlotItem,
+  GameDefinition,
+  GameGenreCategory,
+  GameNewsItem,
+  PlatformLocale,
+} from '../types/multigame';
 import { getPlatformText, isRtlLocale } from '../i18n/platformI18n';
 import { getThemeCssVariables, resolveGameTheme } from '../services/gameThemeService';
 import { resolveRelativeAssetUrl } from '../services/staticDataService';
 import { AdBannerBar } from './AdBannerBar';
 import { LanguageSelector } from './LanguageSelector';
 import { NewsFeedSection } from './NewsFeedSection';
+import { PWAInstallButton } from './PWAStatusBar';
 
 interface LandingPageProps {
   lang: PlatformLocale;
@@ -89,7 +96,22 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     },
   ];
 
-  const featuredGames = games.slice(0, 4);
+  const [genreFilter, setGenreFilter] = useState<'all' | GameGenreCategory>('all');
+  const featuredGames = games.slice(0, 6);
+  const filteredCatalogGames = useMemo(
+    () =>
+      genreFilter === 'all'
+        ? games
+        : games.filter((g) => (g.genre || 'open_world') === genreFilter),
+    [games, genreFilter],
+  );
+
+  const genreTabs: Array<{ id: 'all' | GameGenreCategory; label: string }> = [
+    { id: 'all', label: t.genreAll },
+    { id: 'open_world', label: t.genreOpenWorld },
+    { id: 'action_rpg', label: t.genreActionRpg },
+    { id: 'survival_classic', label: t.genreSurvivalClassic },
+  ];
 
   return (
     <div
@@ -114,6 +136,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton lang={lang} accentColor={lastAccentColor} />
             <LanguageSelector locale={lang} onChange={onSelectLang} />
 
             <button
@@ -219,47 +242,70 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </section>
 
-        {/* Per-Game Themed Quick-Launch Cards */}
-        {featuredGames.length > 0 && (
-          <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-            {featuredGames.map((g) => {
-              const gTheme = resolveGameTheme(g);
-              const gVars = getThemeCssVariables(gTheme);
-              const isArma = g.mode === 'tactical_fcs';
-              const mapsCount = isArma ? 3 : g.maps?.length || 0;
-              return (
-                <button
-                  key={g.id}
-                  type="button"
-                  onClick={() => onQuickJumpGame(g.id)}
-                  data-double-frame={gTheme.isDoubleFrame ? 'true' : 'false'}
-                  data-tactical-grid={gTheme.isTacticalGrid ? 'true' : 'false'}
-                  style={{
-                    ...gVars,
-                    borderRadius: gTheme.radiusCard,
-                    borderColor: gTheme.border,
-                    backgroundColor: gTheme.surface,
-                  }}
-                  className="game-theme-card p-4 text-start hover:brightness-110 transition-all cursor-pointer flex flex-col justify-between gap-3"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className="text-sm font-bold text-white truncate"
-                      style={{ color: gTheme.accent }}
-                    >
-                      {isRtl ? g.nameAr : g.name}
-                    </span>
-                    <EnterArrow className="w-3.5 h-3.5 shrink-0 text-slate-400" />
-                  </div>
-                  <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
-                    {isRtl ? g.descriptionAr || g.description : g.description}
-                  </p>
-                  <div className="text-[11px] font-mono text-slate-400 tabular-nums">
-                    {isArma ? t.hubArmaMeta : `${mapsCount} ${t.hubExploreMapsUnit}`}
-                  </div>
-                </button>
-              );
-            })}
+        {/* Per-Game Themed Quick-Launch Catalog with Genre Filters */}
+        {games.length > 0 && (
+          <section className="space-y-4">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+              {genreTabs.map((tab) => {
+                const active = genreFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setGenreFilter(tab.id)}
+                    className={`min-h-[34px] px-3 rounded-lg border text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-amber-400 text-slate-950 border-amber-300'
+                        : 'bg-slate-900/75 text-slate-300 border-white/10 hover:border-white/25'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              {filteredCatalogGames.map((g) => {
+                const gTheme = resolveGameTheme(g);
+                const gVars = getThemeCssVariables(gTheme);
+                const isArma = g.mode === 'tactical_fcs';
+                const mapsCount = isArma ? 3 : g.maps?.length || 0;
+                return (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => onQuickJumpGame(g.id)}
+                    data-double-frame={gTheme.isDoubleFrame ? 'true' : 'false'}
+                    data-tactical-grid={gTheme.isTacticalGrid ? 'true' : 'false'}
+                    style={{
+                      ...gVars,
+                      borderRadius: gTheme.radiusCard,
+                      borderColor: gTheme.border,
+                      backgroundColor: gTheme.surface,
+                    }}
+                    className="game-theme-card p-4 text-start hover:brightness-110 transition-all cursor-pointer flex flex-col justify-between gap-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className="text-sm font-bold text-white truncate"
+                        style={{ color: gTheme.accent }}
+                      >
+                        {isRtl ? g.nameAr : g.name}
+                      </span>
+                      <EnterArrow className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                    </div>
+                    <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
+                      {isRtl ? g.descriptionAr || g.description : g.description}
+                    </p>
+                    <div className="text-[11px] font-mono text-slate-400 tabular-nums flex items-center justify-between gap-2">
+                      <span>{isArma ? t.hubArmaMeta : `${mapsCount} ${t.hubExploreMapsUnit}`}</span>
+                      {g.releaseYear && <span>{g.releaseYear}</span>}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </section>
         )}
 
