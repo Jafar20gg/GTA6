@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-07T21:18:15.641Z",
+  "updatedAt": "2026-12-07T21:19:18.521Z",
   "items": [
     {
       "id": "news_gta6_leonida_6regions",
@@ -84,6 +84,96 @@
         "fr": "Repérez chaque coffre immergé et récif caché à travers les Keys.",
         "es": "Ubica cada cofre sumergido y ruta de arrecife secreta en los Cayos.",
         "tr": "Keys bölgesindeki tüm batık sandıkları ve gizli resif rotalarını bulun."
+      },
+      "publishedAt": "2026-12-07",
+      "aiGenerated": true
+    },
+    {
+      "id": "hl_mxdrvyp8_0",
+      "gameId": "gta6",
+      "category": "secret",
+      "title": {
+        "en": "Secret weapon cache discovered in the city center",
+        "ar": "اكتشاف مخبأ أسلحة سري جديد في وسط المدينة"
+      },
+      "summary": {
+        "en": "Secret weapon cache discovered in the city center",
+        "ar": "اكتشاف مخبأ أسلحة سري جديد في وسط المدينة"
+      },
+      "publishedAt": "2026-12-07",
+      "aiGenerated": true
+    },
+    {
+      "id": "hl_mxdrvyp8_1",
+      "gameId": "rdr2",
+      "category": "promo",
+      "title": {
+        "en": "Rare armored stagecoach added to the western map region",
+        "ar": "إضافة عربة مدرعة نادرة إلى منطقة الخريطة الغربية"
+      },
+      "summary": {
+        "en": "Rare armored stagecoach added to the western map region",
+        "ar": "إضافة عربة مدرعة نادرة إلى منطقة الخريطة الغربية"
+      },
+      "publishedAt": "2026-12-07",
+      "aiGenerated": true
+    },
+    {
+      "id": "hl_mxdrvyp8_2",
+      "gameId": "elden_ring",
+      "category": "guide",
+      "title": {
+        "en": "Map update to fix boss arena terrain glitches",
+        "ar": "تحديث الخريطة لإصلاح ثغرات مناطق الزعماء"
+      },
+      "summary": {
+        "en": "Map update to fix boss arena terrain glitches",
+        "ar": "تحديث الخريطة لإصلاح ثغرات مناطق الزعماء"
+      },
+      "publishedAt": "2026-12-07",
+      "aiGenerated": true
+    },
+    {
+      "id": "hl_mxdrvyp8_3",
+      "gameId": "cyberpunk2077",
+      "category": "promo",
+      "title": {
+        "en": "New combat vehicle spotted in the Night City district",
+        "ar": "ظهور مركبة قتالية جديدة في حي نايت سيتي"
+      },
+      "summary": {
+        "en": "New combat vehicle spotted in the Night City district",
+        "ar": "ظهور مركبة قتالية جديدة في حي نايت سيتي"
+      },
+      "publishedAt": "2026-12-07",
+      "aiGenerated": true
+    },
+    {
+      "id": "hl_mxdrvyp8_4",
+      "gameId": "zelda_totk",
+      "category": "secret",
+      "title": {
+        "en": "Hidden cave discovered containing legendary treasures",
+        "ar": "اكتشاف كهف مخفي يحتوي على كنوز أسطورية"
+      },
+      "summary": {
+        "en": "Hidden cave discovered containing legendary treasures",
+        "ar": "اكتشاف كهف مخفي يحتوي على كنوز أسطورية"
+      },
+      "publishedAt": "2026-12-07",
+      "aiGenerated": true
+    },
+    {
+      "id": "hl_mxdrvyp8_5",
+      "gameId": "dayz",
+      "category": "guide",
+      "title": {
+        "en": "Patching camping zones and resource distribution balance",
+        "ar": "إصلاح مناطق التخييم وتوازن توزيع الموارد"
+      },
+      "summary": {
+        "en": "Patching camping zones and resource distribution balance",
+        "ar": "إصلاح مناطق التخييم وتوازن توزيع الموارد"
       },
       "publishedAt": "2026-12-07",
       "aiGenerated": true
