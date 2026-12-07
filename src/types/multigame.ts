@@ -39,6 +39,7 @@ export interface GameSecretGuide {
   descriptionAr: string;
   unlockSteps: string;
   unlockStepsAr: string;
+  imageUrl?: string;
   difficulty: 'easy' | 'medium' | 'hard';
   category: CommunityMarkerCategory;
   mapId: string;
@@ -329,6 +330,34 @@ export interface GitHubSyncSettings {
   repo: string;
   branch: string;
   autoSyncOnSave: boolean;
+}
+
+export interface GitHubSyncStatusRecord {
+  status: 'idle' | 'success' | 'error';
+  triggerMode: 'auto' | 'manual';
+  timestampMs: number;
+  lastSuccessTimestampMs?: number;
+  commitSha?: string;
+  commitUrl?: string;
+  filesCount?: number;
+  commitMessage?: string;
+  repoFullName?: string;
+  branch?: string;
+  error?: string;
+}
+
+export type GitHubSyncHealthState =
+  | 'syncing'
+  | 'synced'
+  | 'pending'
+  | 'error'
+  | 'unconfigured';
+
+export interface GitHubSyncHealth {
+  state: GitHubSyncHealthState;
+  hasUnsyncedChanges: boolean;
+  lastPushMs: number | null;
+  lastSuccessMs: number | null;
 }
 
 export type MediaCdnProvider = 'none' | 'imgbb' | 'cloudinary';

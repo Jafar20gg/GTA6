@@ -38,8 +38,22 @@ import {
   buildStaticGamesCatalogJson,
   buildStaticMapFileJson,
   parseAdSenseSnippet,
+  parseBulkSecretsAndTreasuresJson,
   parseImportedMarkersJson,
 } from './platformCatalogService';
+import {
+  GameMapPackage,
+  importAndMergeGameSecrets,
+  resolveWorkingMapSource,
+  secretMarkerToCommunityMarker,
+  secretMarkerToSecretGuide,
+} from './silentMapImporter';
+import {
+  autoPushToGitHub,
+  autoVerifyPlayerMarker,
+  shortHeadlinesToGameNewsItems,
+  validateAndNormalizeGitHubPat,
+} from './aiCuratorAndSync';
 import {
   addAnswerToLocalQuestion,
   addVisitorMarker,
@@ -47,21 +61,31 @@ import {
   addVisitorRoute,
   addVisitorTip,
   adsConfigToSlotList,
+  buildSampleSecretsTreasuresJson,
   buildStaticNewsJson,
   computeExplorerLeaderboard,
+  computeGitHubSyncHealth,
   fetchMultiSourceMapFeeds,
   generateMathCaptcha,
   getStaticMapJsonPath,
+  importLocalGameSecretsBatch,
+  importVisitorMarkersBatch,
+  importVisitorRoutesBatch,
+  loadLastLocalMutationAtMs,
   loadLocalAdSlots,
   loadLocalGameQuestions,
+  loadLocalGameSecrets,
   loadOwnerGeminiKey,
+  loadOwnerGitHubSyncStatus,
   loadOwnerGitHubToken,
   loadVisitorMarkers,
   loadVisitorRoutes,
   loadVisitorTips,
   loadVisitorVotes,
+  markLocalCatalogMutation,
   mergeExplorationRoutes,
   mergeGameQuestions,
+  mergeGameSecretGuides,
   mergeMapMarkers,
   mergeNewsItems,
   normalizeNewsItem,
@@ -70,6 +94,7 @@ import {
   resolveRelativeAssetUrl,
   saveLocalAdSlots,
   saveOwnerGeminiKey,
+  saveOwnerGitHubSyncStatus,
   saveOwnerGitHubToken,
   toggleVisitorVote,
 } from './staticDataService';
@@ -95,12 +120,23 @@ import {
   resolveGameTheme,
   saveExploreQuickUi,
 } from './gameThemeService';
+import {
+  DEFAULT_CIRCUIT_CONFIG,
+  FailoverSwitchEvent,
+  getCircuitRecord,
+  isSourceAllowedByCircuit,
+  recordProviderFailure,
+  recordProviderSuccess,
+  resetAllCircuitBreakers,
+  subscribeCircuitFailover,
+} from './multiSourceService';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 describe('Multi-Game Strict Isolation', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetAllCircuitBreakers();
   });
 
   it('defaults active game to arma_reforger and remembers last selected game', () => {
@@ -1000,5 +1036,576 @@ describe('Multi-Game Strict Isolation', () => {
     expect(snapshot.games.length).toBeGreaterThanOrEqual(16);
     expect(snapshot.markers).toHaveLength(1);
     expect(snapshot.questions).toHaveLength(1);
+  });
+
+  it('transitions circuit breaker states (CLOSED -> OPEN -> HALF_OPEN -> CLOSED) and emits failover toast events', async () => {
+    resetAllCircuitBreakers();
+    const brokenUrl = 'https://broken-primary.example.com/map.jpg';
+    const backupUrl = './assets/leonida_map_web.jpg';
+    const events: FailoverSwitchEvent[] = [];
+    const unsub = subscribeCircuitFailover((evt) => events.push(evt));
+
+    const cfg = { ...DEFAULT_CIRCUIT_CONFIG, failureThreshold: 2, cooldownMs: 5000 };
+    const t0 = 1_000_000;
+
+    expect(getCircuitRecord(brokenUrl, t0, cfg).state).toBe('CLOSED');
+    expect(isSourceAllowedByCircuit(brokenUrl, t0, cfg)).toBe(true);
+
+    const f1 = recordProviderFailure(brokenUrl, t0, cfg);
+    expect(f1.tripped).toBe(false);
+    expect(f1.record.state).toBe('CLOSED');
+
+    const f2 = recordProviderFailure(brokenUrl, t0 + 100, cfg);
+    expect(f2.tripped).toBe(true);
+    expect(f2.record.state).toBe('OPEN');
+    expect(isSourceAllowedByCircuit(brokenUrl, t0 + 500, cfg)).toBe(false);
+
+    // After cooldown elapsed, source enters HALF_OPEN and is allowed to probe
+    expect(getCircuitRecord(brokenUrl, t0 + 5200, cfg).state).toBe('HALF_OPEN');
+    expect(isSourceAllowedByCircuit(brokenUrl, t0 + 5200, cfg)).toBe(true);
+
+    // Recovery on success returns state to CLOSED
+    const rec = recordProviderSuccess(brokenUrl);
+    expect(rec.state).toBe('CLOSED');
+    expect(rec.failureCount).toBe(0);
+
+    // Silent failover skips OPEN source and switches to healthy backup emitting event
+    const now = Date.now();
+    recordProviderFailure(brokenUrl, now, DEFAULT_CIRCUIT_CONFIG);
+    recordProviderFailure(brokenUrl, now + 10, DEFAULT_CIRCUIT_CONFIG);
+    expect(isSourceAllowedByCircuit(brokenUrl, now + 20, DEFAULT_CIRCUIT_CONFIG)).toBe(false);
+
+    const probedUrls: string[] = [];
+    const origImage = globalThis.Image;
+    class MockBackupImage {
+      referrerPolicy = '';
+      naturalWidth = 0;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(val: string) {
+        probedUrls.push(val);
+        setTimeout(() => {
+          if (val.includes('broken-primary')) {
+            this.onerror?.();
+          } else {
+            this.naturalWidth = 2048;
+            this.onload?.();
+          }
+        }, 0);
+      }
+    }
+    globalThis.Image = MockBackupImage as unknown as typeof Image;
+
+    try {
+      const resolved = await resolveBestMapSourceWithFallback(
+        {
+          gameId: 'gta6',
+          mapId: 'leonida',
+          name: 'Leonida',
+          nameAr: 'ليونيدا',
+          sourceType: 'image_url',
+          imageUrl: brokenUrl,
+          sourceUrl: brokenUrl,
+          backupSources: [{ sourceType: 'image_url', sourceUrl: backupUrl, label: 'Healthy Mirror' }],
+          coordWidth: 5775,
+          coordHeight: 7900,
+          description: '',
+          descriptionAr: '',
+        },
+        resolveRelativeAssetUrl,
+      );
+      expect(probedUrls).not.toContain(brokenUrl);
+      expect(resolved?.usedBackupIndex).toBe(0);
+      expect(resolved?.sourceUrl).toMatch(/leonida_map_web\.jpg$/);
+      expect(events.length).toBeGreaterThanOrEqual(1);
+      expect(events[0].toLabel).toBe('Healthy Mirror');
+    } finally {
+      globalThis.Image = origImage;
+      unsub();
+      resetAllCircuitBreakers();
+    }
+  });
+
+  it('ships complete curated data packs, >=3 backupSources, and custom item visuals for all 15 non-Arma worlds with zero outbound player redirects', () => {
+    const arma = GAMES_REGISTRY.find((g) => g.id === 'arma_reforger');
+    expect(arma?.mode).toBe('tactical_fcs');
+    expect(arma?.storageNamespace).toBe('arma_reforger_fcs');
+
+    const exploreGames = GAMES_REGISTRY.filter((g) => g.mode === 'community_explore');
+    expect(exploreGames).toHaveLength(15);
+
+    for (const game of exploreGames) {
+      expect((game.secrets || []).length).toBeGreaterThanOrEqual(3);
+      for (const secret of game.secrets || []) {
+        expect(secret.imageUrl).toBeTruthy();
+        expect(secret.unlockSteps.length).toBeGreaterThan(5);
+      }
+      for (const map of game.maps || []) {
+        expect((map.backupSources || []).length).toBeGreaterThanOrEqual(3);
+        expect(map.dataFile).toBeTruthy();
+        const jsonRel = String(map.dataFile).replace(/^\.\//, 'public/');
+        const absPath = path.resolve(process.cwd(), jsonRel);
+        expect(fs.existsSync(absPath)).toBe(true);
+        const parsed = JSON.parse(fs.readFileSync(absPath, 'utf-8'));
+        expect(Array.isArray(parsed.markers)).toBe(true);
+        expect(parsed.markers.length).toBeGreaterThanOrEqual(3);
+        for (const mk of parsed.markers) {
+          expect(mk.imageUrl).toBeTruthy();
+          expect(mk.accessGuide).toBeTruthy();
+        }
+      }
+    }
+
+    // Verify changedMaps multi-map GitHub publish deduplicates files cleanly
+    const gta6Map = exploreGames.find((g) => g.id === 'gta6')!.maps![0];
+    const cyberMap = exploreGames.find((g) => g.id === 'cyberpunk2077')!.maps![0];
+    const publishFiles = buildPlatformPublishFiles({
+      games: GAMES_REGISTRY,
+      catalogOrder: GAMES_REGISTRY.map((g) => g.id),
+      newsItems: [],
+      changedMap: { mapConfig: gta6Map, markers: [] },
+      changedMaps: [
+        { mapConfig: gta6Map, markers: [] },
+        { mapConfig: cyberMap, markers: [] },
+      ],
+    });
+    expect(publishFiles.map((f) => f.path)).toEqual([
+      'public/data/games.json',
+      'public/data/news.json',
+      'public/data/maps/gta6_leonida.json',
+      'public/data/maps/cyberpunk2077_night_city.json',
+    ]);
+
+    // Verify player-facing UI components contain zero outbound target="_blank" redirects
+    for (const rel of [
+      'src/components/NewsFeedSection.tsx',
+      'src/components/NewsHeadlinesTicker.tsx',
+      'src/components/IframeMapWorkspace.tsx',
+      'src/components/AdBannerBar.tsx',
+    ]) {
+      const code = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf-8');
+      expect(code).not.toContain('target="_blank"');
+    }
+  });
+
+  it('tracks GitHub push status, timestamps, and pending local edits accurately', () => {
+    // 1. Initial unconfigured state with no token and no local edits
+    expect(loadOwnerGitHubSyncStatus()).toBeNull();
+    expect(
+      computeGitHubSyncHealth({
+        syncStatus: null,
+        lastMutationMs: 0,
+        isSyncing: false,
+        hasToken: false,
+      }),
+    ).toEqual({
+      state: 'unconfigured',
+      hasUnsyncedChanges: false,
+      lastPushMs: null,
+      lastSuccessMs: null,
+    });
+
+    // 2. Local edit occurs before push -> pending state
+    const tMut1 = markLocalCatalogMutation(1_700_000_001_000);
+    expect(loadLastLocalMutationAtMs()).toBe(tMut1);
+    expect(
+      computeGitHubSyncHealth({
+        syncStatus: null,
+        lastMutationMs: tMut1,
+        isSyncing: false,
+        hasToken: true,
+      }).state,
+    ).toBe('pending');
+
+    // 3. Auto push succeeds after local edit -> synced state with commit metadata
+    const savedOk = saveOwnerGitHubSyncStatus({
+      status: 'success',
+      triggerMode: 'auto',
+      timestampMs: 1_700_000_005_000,
+      commitSha: 'abc1234deadbeef',
+      commitUrl: 'https://github.com/Jafar20gg/GTA6/commit/abc1234deadbeef',
+      filesCount: 3,
+      repoFullName: 'Jafar20gg/GTA6',
+      branch: 'main',
+    });
+    expect(loadOwnerGitHubSyncStatus()?.commitSha).toBe('abc1234deadbeef');
+    expect(
+      computeGitHubSyncHealth({
+        syncStatus: savedOk,
+        lastMutationMs: tMut1,
+        isSyncing: false,
+        hasToken: true,
+      }),
+    ).toEqual({
+      state: 'synced',
+      hasUnsyncedChanges: false,
+      lastPushMs: 1_700_000_005_000,
+      lastSuccessMs: 1_700_000_005_000,
+    });
+
+    // 4. Subsequent local edit marks repo as pending push again
+    const tMut2 = markLocalCatalogMutation(1_700_000_010_000);
+    expect(
+      computeGitHubSyncHealth({
+        syncStatus: loadOwnerGitHubSyncStatus(),
+        lastMutationMs: tMut2,
+        isSyncing: false,
+        hasToken: true,
+      }),
+    ).toEqual({
+      state: 'pending',
+      hasUnsyncedChanges: true,
+      lastPushMs: 1_700_000_005_000,
+      lastSuccessMs: 1_700_000_005_000,
+    });
+
+    // 5. Failed push records error & preserves lastSuccessTimestampMs
+    const savedErr = saveOwnerGitHubSyncStatus({
+      status: 'error',
+      triggerMode: 'auto',
+      timestampMs: 1_700_000_012_000,
+      error: 'GitHub authentication failed (401).',
+      repoFullName: 'Jafar20gg/GTA6',
+      branch: 'main',
+    });
+    expect(savedErr.lastSuccessTimestampMs).toBe(1_700_000_005_000);
+    expect(
+      computeGitHubSyncHealth({
+        syncStatus: savedErr,
+        lastMutationMs: tMut2,
+        isSyncing: false,
+        hasToken: true,
+      }),
+    ).toEqual({
+      state: 'error',
+      hasUnsyncedChanges: true,
+      lastPushMs: 1_700_000_012_000,
+      lastSuccessMs: 1_700_000_005_000,
+    });
+
+    // 6. Active push takes precedence with syncing state
+    expect(
+      computeGitHubSyncHealth({
+        syncStatus: savedErr,
+        lastMutationMs: tMut2,
+        isSyncing: true,
+        hasToken: true,
+      }).state,
+    ).toBe('syncing');
+  });
+
+  it('parses bulk Secrets & Treasures JSON bundles, generates local map/guide/route state, dedupes, and protects Arma isolation', () => {
+    const bundleJson = JSON.stringify({
+      gameId: 'gta6',
+      mapId: 'leonida',
+      secrets: [
+        {
+          name: 'Secret Keys Tunnel',
+          titleAr: 'نفق المفاتيح السري',
+          coords: { x: 2450, y: 3180 },
+          whatsHere: 'Subterranean smuggling tunnel beneath the marina.',
+          unlockSteps: 'Enter storm drain behind Pier 4.',
+          imageUrl: './assets/items/item_secret_bunker.jpg',
+          difficulty: 'hard',
+          verified: true,
+        },
+        {
+          title: 'Malicious Script Image Secret',
+          x: 100,
+          z: 100,
+          imageUrl: 'javascript:alert(1)',
+          description: 'Safe description kept, unsafe image stripped.',
+        },
+      ],
+      treasures: [
+        {
+          title: 'Cartel Gold Vault',
+          titleAr: 'خزنة ذهب الكارتل',
+          type: 'gold_vault',
+          xPct: 50,
+          zPct: 25,
+          description: 'Four gold ingots and rare blueprint.',
+          howToGet: 'Crack keypad using code from lighthouse desk.',
+          imageUrl: 'https://cdn.example.com/vault.jpg',
+        },
+      ],
+      vehicles: [
+        {
+          title: 'Prototype Vice Supercar',
+          position: [4100, 5200],
+          description: 'Spawns near midnight outside Ocean View garage.',
+        },
+      ],
+      routes: [
+        {
+          title: 'Southern Treasures Loop',
+          description: 'Covers tunnel and cartel vault.',
+          markerIds: ['m1', 'm2'],
+        },
+      ],
+    });
+
+    const parsed = parseBulkSecretsAndTreasuresJson(bundleJson, {
+      defaultGameId: 'gta6',
+      defaultMapId: 'leonida',
+      coordWidth: 8000,
+      coordHeight: 6000,
+      nowMs: 1_700_000_000_000,
+    });
+
+    expect(parsed.gameId).toBe('gta6');
+    expect(parsed.mapId).toBe('leonida');
+    expect(parsed.breakdown.secretsCount).toBe(2);
+    expect(parsed.breakdown.treasuresCount).toBe(1);
+    expect(parsed.breakdown.vehiclesCount).toBe(1);
+    expect(parsed.breakdown.routesCount).toBe(1);
+    expect(parsed.markers).toHaveLength(4);
+    expect(parsed.secretGuides).toHaveLength(4);
+    expect(parsed.routes).toHaveLength(1);
+
+    // Percent coordinates normalized accurately against 8000x6000
+    const vaultMarker = parsed.markers.find((m) => m.title === 'Cartel Gold Vault')!;
+    expect(vaultMarker.category).toBe('treasure');
+    expect(vaultMarker.x).toBe(4000);
+    expect(vaultMarker.z).toBe(1500);
+    expect(vaultMarker.accessGuide).toContain('lighthouse');
+
+    // Unsafe image stripped while keeping valid item
+    const strippedMarker = parsed.markers.find((m) => m.title === 'Malicious Script Image Secret')!;
+    expect(strippedMarker.imageUrl).toBeUndefined();
+
+    // Generate local state structures and ensure repeat imports deduplicate cleanly
+    grantStorage();
+    importVisitorMarkersBatch('gta6', 'leonida', parsed.markers, 'Atlas Importer', { mode: 'merge' });
+    importVisitorMarkersBatch('gta6', 'leonida', parsed.markers, 'Atlas Importer', { mode: 'merge' });
+    expect(loadVisitorMarkers('gta6', 'leonida')).toHaveLength(4);
+
+    const secImport1 = importLocalGameSecretsBatch('gta6', parsed.secretGuides, 'merge');
+    expect(secImport1.addedCount).toBe(4);
+    const secImport2 = importLocalGameSecretsBatch('gta6', parsed.secretGuides, 'merge');
+    expect(secImport2.addedCount).toBe(0);
+    expect(secImport2.updatedCount).toBe(4);
+    expect(loadLocalGameSecrets('gta6')).toHaveLength(4);
+
+    const mergedGuides = mergeGameSecretGuides(
+      GAMES_REGISTRY.find((g) => g.id === 'gta6')?.secrets,
+      loadLocalGameSecrets('gta6'),
+    );
+    expect(mergedGuides.some((s) => s.title === 'Cartel Gold Vault')).toBe(true);
+
+    importVisitorRoutesBatch('gta6', 'leonida', parsed.routes, 'merge');
+    expect(loadVisitorRoutes('gta6', 'leonida')).toHaveLength(1);
+
+    // Sample template parses cleanly without errors
+    const sample = buildSampleSecretsTreasuresJson('rdr2', 'frontier', 6000, 6000);
+    const sampleParsed = parseBulkSecretsAndTreasuresJson(sample, {
+      defaultGameId: 'rdr2',
+      defaultMapId: 'frontier',
+    });
+    expect(sampleParsed.breakdown.secretsCount).toBe(1);
+    expect(sampleParsed.breakdown.treasuresCount).toBe(1);
+
+    // Arma Reforger isolation guard
+    expect(() =>
+      parseBulkSecretsAndTreasuresJson(JSON.stringify({ gameId: 'arma_reforger', secrets: [{ title: 'Test', x: 1, z: 1 }] }), {
+        defaultGameId: 'gta6',
+        defaultMapId: 'leonida',
+      }),
+    ).toThrow(/isolated/i);
+    expect(importLocalGameSecretsBatch('arma_reforger', parsed.secretGuides)).toEqual({
+      guides: [],
+      addedCount: 0,
+      updatedCount: 0,
+    });
+    expect(importVisitorMarkersBatch('arma_reforger', 'everon', parsed.markers)).toEqual([]);
+  });
+
+  it('silently resolves working map sources, dedupes secretDataFeeds, normalizes GitHub PATs, and validates all unified GameMapPackage JSON packs', async () => {
+    resetAllCircuitBreakers();
+
+    // 1. Silent map source failover via silentMapImporter
+    const origImage = globalThis.Image;
+    class FailingPrimaryImage {
+      referrerPolicy = '';
+      naturalWidth = 0;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(val: string) {
+        setTimeout(() => {
+          if (val.includes('broken-xyz')) {
+            this.onerror?.();
+          } else {
+            this.naturalWidth = 1024;
+            this.onload?.();
+          }
+        }, 0);
+      }
+    }
+    globalThis.Image = FailingPrimaryImage as unknown as typeof Image;
+
+    try {
+      const winner = await resolveWorkingMapSource(
+        [
+          {
+            id: 'broken-primary',
+            type: 'xyz_tiles',
+            url: 'https://broken-xyz.example.com/{z}/{x}/{y}.webp',
+            bounds: [[0, 0], [8000, 8000]],
+          },
+          {
+            id: 'local-hd-fallback',
+            type: 'image_overlay',
+            url: './assets/leonida_map_web.jpg',
+            bounds: [[0, 0], [8000, 8000]],
+          },
+        ],
+        { gameId: 'gta6', mapId: 'leonida', timeoutMs: 300 },
+      );
+      expect(winner?.id).toBe('local-hd-fallback');
+    } finally {
+      globalThis.Image = origImage;
+      resetAllCircuitBreakers();
+    }
+
+    // 2. importAndMergeGameSecrets merges inline + external feeds without duplicate IDs or coordinates
+    const origFetch = globalThis.fetch;
+    const gtaPkgPath = path.resolve(process.cwd(), 'public/data/games/gta6.json');
+    const gtaPkg = JSON.parse(fs.readFileSync(gtaPkgPath, 'utf-8')) as GameMapPackage;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const rawUrl = String(input);
+      if (rawUrl.includes('gta6-secrets.json')) {
+        return new Response(
+          fs.readFileSync(path.resolve(process.cwd(), 'public/data/secrets/gta6-secrets.json'), 'utf-8'),
+          { status: 200 },
+        );
+      }
+      if (rawUrl.includes('gta6-vehicles.json')) {
+        return new Response(
+          fs.readFileSync(path.resolve(process.cwd(), 'public/data/secrets/gta6-vehicles.json'), 'utf-8'),
+          { status: 200 },
+        );
+      }
+      if (rawUrl.includes('gta6-treasures.json')) {
+        return new Response(
+          fs.readFileSync(path.resolve(process.cwd(), 'public/data/secrets/gta6-treasures.json'), 'utf-8'),
+          { status: 200 },
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    try {
+      const mergedSecrets = await importAndMergeGameSecrets(gtaPkg);
+      expect(mergedSecrets.length).toBeGreaterThanOrEqual(7);
+      const firstConverted = secretMarkerToCommunityMarker(mergedSecrets[0], 'gta6', 'leonida');
+      expect(firstConverted.z).toBe(mergedSecrets[0].y);
+      expect(firstConverted.localizedTitle?.ar).toBeTruthy();
+      const firstGuide = secretMarkerToSecretGuide(mergedSecrets[0], 'leonida');
+      expect(firstGuide.x).toBe(mergedSecrets[0].x);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    // 3. PAT format normalizer catches uppercase `Ghp_` typo safely without hardcoding tokens
+    const patTypo = validateAndNormalizeGitHubPat('Ghp_exampleTokenValueForTesting123456 ');
+    expect(patTypo.valid).toBe(true);
+    expect(patTypo.wasNormalizedFromCaseTypo).toBe(true);
+    expect(patTypo.normalized.startsWith('ghp_')).toBe(true);
+    expect(validateAndNormalizeGitHubPat('ghp_bad token spaces').valid).toBe(false);
+
+    // 4. Duplicate proximity rejection (< 25u same category) + headline-only conversion (no outbound linkUrl)
+    const dupCheck = await autoVerifyPlayerMarker(
+      '',
+      gtaPkg.markers[0],
+      gtaPkg.markers,
+    );
+    expect(dupCheck.approved).toBe(false);
+    expect(dupCheck.reason).toContain('Duplicate');
+
+    const headlineNews = shortHeadlinesToGameNewsItems([
+      {
+        id: 'hl_1',
+        gameId: 'gta6',
+        headlineAr: 'مخبأ جديد في المستنقعات',
+        headlineEn: 'New Swamp Vault Spotted',
+        publishedAt: '2026-12-07',
+        category: 'secret_found',
+      },
+    ]);
+    expect(headlineNews).toHaveLength(1);
+    expect(headlineNews[0].linkUrl).toBeFalsy();
+
+    // 5. Atomic autoPushToGitHub commit sequence
+    const fetchCalls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const urlStr = String(input);
+      fetchCalls.push(urlStr);
+      if (urlStr.includes('/git/ref/heads/')) {
+        return new Response(JSON.stringify({ object: { sha: 'commit_base' } }), { status: 200 });
+      }
+      if (urlStr.includes('/git/commits/commit_base')) {
+        return new Response(JSON.stringify({ tree: { sha: 'tree_base' } }), { status: 200 });
+      }
+      if (urlStr.includes('/git/blobs')) {
+        return new Response(JSON.stringify({ sha: 'blob_1' }), { status: 200 });
+      }
+      if (urlStr.includes('/git/trees')) {
+        return new Response(JSON.stringify({ sha: 'tree_next' }), { status: 200 });
+      }
+      if (urlStr.endsWith('/git/commits')) {
+        return new Response(
+          JSON.stringify({ sha: 'commit_next', html_url: 'https://github.com/Jafar20gg/GTA6/commit/commit_next' }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    try {
+      const pushRes = await autoPushToGitHub({
+        owner: 'Jafar20gg',
+        repo: 'GTA6',
+        branch: 'main',
+        token: 'Ghp_exampleTokenValueForTesting123456',
+        filePath: 'public/data/games/gta6.json',
+        content: JSON.stringify(gtaPkg),
+        commitMessage: 'Sync GTA 6 unified pack',
+      });
+      expect(pushRes.ok).toBe(true);
+      expect(pushRes.commitSha).toBe('commit_next');
+      expect(fetchCalls.length).toBe(6);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    // 6. Verify bulk importer parses GameMapPackage directly (localized title/desc objects + y->z + specialty)
+    const pkgBulk = parseBulkSecretsAndTreasuresJson(JSON.stringify(gtaPkg), {
+      defaultGameId: 'gta6',
+      defaultMapId: 'leonida',
+    });
+    expect(pkgBulk.markers).toHaveLength(3);
+    expect(pkgBulk.markers[0].localizedTitle?.ar).toBe('مختبر المستنقع السري');
+    expect(pkgBulk.markers[0].accessGuide).toContain('ليونيدا');
+
+    // 7. Verify all unified game JSON packs exist with valid local ./assets paths and zero Arma file
+    expect(fs.existsSync(path.resolve(process.cwd(), 'public/data/games/arma_reforger.json'))).toBe(false);
+    for (const packName of ['gta6.json', 'rdr2.json', 'elden_ring.json', 'cyberpunk2077.json']) {
+      const fullPath = path.resolve(process.cwd(), 'public/data/games', packName);
+      expect(fs.existsSync(fullPath)).toBe(true);
+      const pack = JSON.parse(fs.readFileSync(fullPath, 'utf-8')) as GameMapPackage;
+      expect(pack.mapSources.length).toBeGreaterThanOrEqual(2);
+      expect(pack.markers.length).toBeGreaterThanOrEqual(2);
+      for (const src of pack.mapSources) {
+        if (src.url.startsWith('./assets/')) {
+          expect(fs.existsSync(path.resolve(process.cwd(), src.url.replace(/^\.\//, 'public/')))).toBe(true);
+        }
+      }
+      for (const mk of pack.markers) {
+        if (mk.imageUrl && mk.imageUrl.startsWith('./assets/')) {
+          expect(fs.existsSync(path.resolve(process.cwd(), mk.imageUrl.replace(/^\.\//, 'public/')))).toBe(true);
+        }
+      }
+    }
   });
 });

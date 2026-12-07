@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ExternalLink, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { AdBannerPlacement, AdsConfig, AdSlotItem, PlatformLocale } from '../types/multigame';
 import { getPlatformText, isRtlLocale } from '../i18n/platformI18n';
 import { validateMarkerImageUrl } from '../services/mapImageService';
@@ -19,16 +19,6 @@ interface AdBannerBarProps {
   dismissed?: boolean;
   dismissedIds?: string[];
   onDismiss?: (adId?: string) => void;
-}
-
-function isSafeTargetHref(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (/^\.\/[a-zA-Z0-9_\-./?=&#%]+$/.test(trimmed) && !trimmed.includes('..')) {
-    return resolveRelativeAssetUrl(trimmed);
-  }
-  return null;
 }
 
 const SingleAdRow: React.FC<{
@@ -54,8 +44,6 @@ const SingleAdRow: React.FC<{
       ? resolveRelativeAssetUrl(check.normalized)
       : check.normalized;
   }, [slot.imageUrl]);
-
-  const safeHref = React.useMemo(() => isSafeTargetHref(slot.linkUrl), [slot.linkUrl]);
 
   useEffect(() => {
     setImgFailed(false);
@@ -124,23 +112,9 @@ const SingleAdRow: React.FC<{
               />
             )}
             <div className="min-w-0 flex-1">
-              {safeHref ? (
-                <a
-                  href={safeHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-xs font-semibold text-slate-100 hover:text-amber-300 inline-flex items-center gap-1.5 truncate max-w-full"
-                >
-                  <span className="truncate">
-                    {slot.title || t.adSponsoredDefault}
-                  </span>
-                  <ExternalLink className="w-3.5 h-3.5 shrink-0 text-amber-400" />
-                </a>
-              ) : (
-                <span className="text-xs font-semibold text-slate-200 truncate block">
-                  {slot.title || t.adSponsoredDefault}
-                </span>
-              )}
+              <span className="text-xs font-semibold text-slate-200 truncate block">
+                {slot.title || t.adSponsoredDefault}
+              </span>
             </div>
           </div>
         )}

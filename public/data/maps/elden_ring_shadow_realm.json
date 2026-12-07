@@ -8,13 +8,19 @@
     "name": "Shadow Realm (DLC)",
     "nameAr": "أرض الظلال (DLC)",
     "dataFile": "./data/maps/elden_ring_shadow_realm.json",
-    "sourceType": "iframe_embed",
-    "imageUrl": "https://mapgenie.io/elden-ring/maps/the-shadow-realm?embed=light",
-    "sourceUrl": "https://mapgenie.io/elden-ring/maps/the-shadow-realm?embed=light",
+    "dataFiles": ["./data/maps/elden_ring_shadow_realm.json"],
+    "sourceType": "image_url",
+    "imageUrl": "./assets/maps/elden_shadow_realm.jpg",
+    "sourceUrl": "./assets/maps/elden_shadow_realm.jpg",
+    "backupSources": [
+      { "sourceType": "image_url", "sourceUrl": "./assets/maps/elden_lands_between.jpg", "label": "Lands Between Fallback" },
+      { "sourceType": "image_url", "sourceUrl": "./assets/maps/medieval_continent.jpg", "label": "Atlas Continent Backup" },
+      { "sourceType": "image_url", "sourceUrl": "./assets/items/item_mystery_anomaly.jpg", "label": "Shadow Realm Rune Backup" }
+    ],
     "coordWidth": 8000,
     "coordHeight": 8000,
-    "description": "Shadow of the Erdtree Realm of Shadow interactive map with Scadutree Fragments and boss notes.",
-    "descriptionAr": "خريطة توسعة Shadow of the Erdtree لشظايا السكادوتري والزعماء والأسرار."
+    "description": "Shadow of the Erdtree interactive map with Scadutree Fragments, secret crosses & vaults.",
+    "descriptionAr": "خريطة توسعة Shadow of the Erdtree لشظايا السكادوتري والممرات السرية والزعماء."
   },
   "markers": [
     {
@@ -22,8 +28,9 @@
       "gameId": "elden_ring",
       "mapId": "shadow_realm",
       "title": "Church of Consolation Scadutree Fragments",
-      "description": "شظيتان من Scadutree لرفع الضرر والدفاع فور دخول أرض الظلال.",
-      "accessGuide": "توجه شرق نقطة البداية Gravesite Plain إلى أطلال الكنيسة أمام تمثال Marika.",
+      "description": "الموجود هنا: شظيتان من Scadutree Blessing لرفع القوة والدفاع فور دخول توسعة أرض الظلال.",
+      "accessGuide": "كيف تحصله: اتجه شرق نقطة البداية Gravesite Plain إلى الكنيسة المهدمة أمام تمثال Marika وتجنب الفارس الأسود.",
+      "imageUrl": "./assets/items/item_treasure_vault.jpg",
       "pinned": true,
       "tipsCount": 2,
       "category": "treasure",
@@ -31,7 +38,7 @@
       "z": 2400,
       "authorUid": "seed_tarnished",
       "authorName": "Tarnished Guide",
-      "confirmCount": 6,
+      "confirmCount": 7,
       "rejectCount": 0,
       "createdAtMs": 1764803400000,
       "updatedAtMs": 1764803400000,
@@ -42,21 +49,56 @@
       "gameId": "elden_ring",
       "mapId": "shadow_realm",
       "title": "Belurat Tower Hidden Vault & Miquella Cross",
-      "description": "موقع صليب Miquella وممر خفي يقود لدرع وشظايا ترقية في برج بيلورات.",
-      "accessGuide": "بعد البوابة الرئيسية لـ Belurat انعطف يساراً أسفل القوس الحجري المنهار.",
+      "description": "الموجود هنا: موقع صليب Miquella وممر سري يقود لدرع وشظايا ترقية في برج بيلورات.",
+      "accessGuide": "كيف تحصله: بعد عبور البوابة الرئيسية في Belurat انعطف يساراً أسفل القوس الحجري المنهار.",
+      "imageUrl": "./assets/items/item_secret_bunker.jpg",
       "pinned": false,
-      "tipsCount": 1,
+      "tipsCount": 2,
       "category": "secret",
       "x": 2850,
       "z": 3150,
       "authorUid": "seed_elden_scholar",
       "authorName": "Lore Seeker",
-      "confirmCount": 5,
+      "confirmCount": 6,
       "rejectCount": 0,
       "createdAtMs": 1764803500000,
       "updatedAtMs": 1764803500000,
       "sourceScope": "static"
+    },
+    {
+      "id": "er_dlc_shadow_keep_back",
+      "gameId": "elden_ring",
+      "mapId": "shadow_realm",
+      "title": "Shadow Keep Secret Flooded Lift",
+      "description": "الموجود هنا: ممر مخفي يقود لتجفيف المياه في قلعة Shadow Keep وكشف منطقة Scaduview السرية.",
+      "accessGuide": "كيف تحصله: افتح البوابة الجانبية شرق Church District واقفز عبر أسطح الكنائس المغمورة نحو رافعة التصريف.",
+      "imageUrl": "./assets/items/item_mystery_anomaly.jpg",
+      "pinned": true,
+      "tipsCount": 1,
+      "category": "mystery",
+      "x": 4720,
+      "z": 4650,
+      "authorUid": "seed_elden_scholar",
+      "authorName": "Lore Seeker",
+      "confirmCount": 5,
+      "rejectCount": 0,
+      "createdAtMs": 1764803550000,
+      "updatedAtMs": 1764803550000,
+      "sourceScope": "static"
     }
   ],
-  "routes": []
+  "routes": [
+    {
+      "id": "rt_er_dlc_blessings",
+      "gameId": "elden_ring",
+      "mapId": "shadow_realm",
+      "title": "مسار شظايا السكادوتري المبكر",
+      "description": "جمع شظايا الترقية الأولى في أرض الظلال قبل مواجهة الرؤساء الكبار.",
+      "markerIds": ["er_dlc_first_scadu", "er_dlc_belurat_cross", "er_dlc_shadow_keep_back"],
+      "authorUid": "seed_tarnished",
+      "authorName": "Tarnished Guide",
+      "createdAtMs": 1764803600000,
+      "sourceScope": "static"
+    }
+  ]
 }

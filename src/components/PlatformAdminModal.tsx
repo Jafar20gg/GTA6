@@ -38,6 +38,8 @@ import {
   Cloud,
   Database,
   MessageSquare,
+  Clock,
+  Compass,
 } from 'lucide-react';
 import {
   AdBannerMode,
@@ -54,6 +56,7 @@ import {
   GameThemePreset,
   GeminiSuggestionResult,
   GitHubSyncSettings,
+  GitHubSyncStatusRecord,
   MapBackupSource,
   MediaCdnProvider,
   MediaCdnSettings,
@@ -91,12 +94,14 @@ import {
   buildMarkersExportJson,
   buildStaticGamesCatalogJson,
   buildStaticMapFileJson,
+  BulkImportCategoryMode,
+  BulkSecretsTreasuresImportResult,
   createExternalCustomMap,
   createUploadedCustomMap,
   deleteCustomGame,
   deleteCustomMap,
   parseAdSenseSnippet,
-  parseImportedMarkersJson,
+  parseBulkSecretsAndTreasuresJson,
   saveAdSlotsToCloud,
   saveCatalogGameOrder,
   saveCustomGame,
@@ -114,20 +119,30 @@ import {
   addAnswerToLocalQuestion,
   adsConfigToSlotList,
   adSlotsToAdsConfig,
+  buildSampleSecretsTreasuresJson,
   buildStaticNewsJson,
   clearOwnerSecrets,
+  computeGitHubSyncHealth,
   deleteLocalCustomGame,
   deleteLocalCustomMap,
   deleteVisitorMarker,
+  fetchAllStaticAndLocalMapSnapshot,
   getStaticMapJsonPath,
   hideStaticMarker,
+  importLocalGameSecretsBatch,
   importVisitorMarkersBatch,
+  importVisitorRoutesBatch,
+  loadLastLocalMutationAtMs,
   loadLocalAutoDeletedCount,
+  loadLocalGameSecrets,
   loadLocalNewsItems,
   loadOwnerGeminiKey,
   loadOwnerGitHubConfig,
+  loadOwnerGitHubSyncStatus,
   loadOwnerGitHubToken,
   loadVisitorMarkers,
+  markLocalCatalogMutation,
+  mergeGameSecretGuides,
   mergeNewsItems,
   normalizeNewsItem,
   parseImportedMarkersCsv,
@@ -138,6 +153,7 @@ import {
   saveLocalNewsItems,
   saveOwnerGeminiKey,
   saveOwnerGitHubConfig,
+  saveOwnerGitHubSyncStatus,
   saveOwnerGitHubToken,
   saveVisitorMarkers,
   setStaticMarkerPinnedOverride,
@@ -148,6 +164,11 @@ import {
   generateGameNewsWithGemini,
   suggestMarkersAndSourcesWithGemini,
 } from '../services/geminiAdminService';
+import {
+  fetchShortNewsHeadlines,
+  shortHeadlinesToGameNewsItems,
+  validateAndNormalizeGitHubPat,
+} from '../services/aiCuratorAndSync';
 import {
   auditMarkersWithGemini,
   draftQuestionAnswerWithGemini,
@@ -361,9 +382,12 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   });
   const [adSenseSnippet, setAdSenseSnippet] = useState('');
 
-  // --- Import/Export State (Supports JSON & CSV across any selected game/map) ---
+  // --- Bulk Secrets & Treasures JSON + CSV Importer State ---
   const importInputRef = useRef<HTMLInputElement | null>(null);
-  const [pendingImport, setPendingImport] = useState<ReturnType<typeof parseImportedMarkersJson> | null>(null);
+  const [pendingBulkImport, setPendingBulkImport] = useState<BulkSecretsTreasuresImportResult | null>(null);
+  const [importJsonText, setImportJsonText] = useState<string>('');
+  const [importCategoryMode, setImportCategoryMode] = useState<BulkImportCategoryMode>('auto');
+  const [importMergeMode, setImportMergeMode] = useState<'merge' | 'replace'>('merge');
   const [importTargetGameId, setImportTargetGameId] = useState<string>(
     activeGameId !== 'arma_reforger' ? activeGameId : exploreGames[0]?.id || 'gta6',
   );
@@ -372,6 +396,14 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       ? activeMapId
       : exploreGames[0]?.maps?.[0]?.mapId || 'leonida',
   );
+  const [lastImportedTarget, setLastImportedTarget] = useState<{
+    gameId: string;
+    mapId: string;
+    markersCount: number;
+    guidesCount: number;
+    ghSynced?: boolean;
+    ghError?: string;
+  } | null>(null);
 
   // --- Gemini AI Assistant & News Feed State (Owner-Browser Key Only) ---
   const [geminiKeyInput, setGeminiKeyInput] = useState(() => loadOwnerGeminiKey());
@@ -404,6 +436,10 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   const [showGitHubToken, setShowGitHubToken] = useState(false);
   const [githubSyncBusy, setGithubSyncBusy] = useState(false);
   const [lastSyncResult, setLastSyncResult] = useState<GitHubPublishResult | null>(null);
+  const [syncStatusRecord, setSyncStatusRecord] = useState<GitHubSyncStatusRecord | null>(() =>
+    loadOwnerGitHubSyncStatus(),
+  );
+  const [lastMutationMs, setLastMutationMs] = useState<number>(() => loadLastLocalMutationAtMs());
   const [driveConnected, setDriveConnected] = useState(() => Boolean(getInMemoryDriveAccessToken()));
   const [driveBusy, setDriveBusy] = useState(false);
   const [driveBackups, setDriveBackups] = useState<DriveBackupFileEntry[]>([]);
@@ -411,6 +447,46 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   const [mediaCdnCfg, setMediaCdnCfg] = useState<MediaCdnSettings>(() => loadOwnerMediaCdnSettings());
   const [showMediaCdnKey, setShowMediaCdnKey] = useState(false);
   const [qaAiBusyId, setQaAiBusyId] = useState<string | null>(null);
+
+  const patCheck = useMemo(
+    () => validateAndNormalizeGitHubPat(githubTokenInput),
+    [githubTokenInput],
+  );
+
+  const syncHealth = useMemo(
+    () =>
+      computeGitHubSyncHealth({
+        syncStatus: syncStatusRecord,
+        lastMutationMs,
+        isSyncing: githubSyncBusy,
+        hasToken: Boolean(patCheck.normalized),
+      }),
+    [syncStatusRecord, lastMutationMs, githubSyncBusy, patCheck.normalized],
+  );
+
+  const refreshLocalSyncClock = (markChanged = false) => {
+    if (markChanged) {
+      const ts = markLocalCatalogMutation();
+      setLastMutationMs(ts);
+    } else {
+      setLastMutationMs(loadLastLocalMutationAtMs());
+    }
+  };
+
+  const formatSyncDateTime = (tsMs: number | null | undefined): string => {
+    if (!tsMs) return '';
+    try {
+      return new Intl.DateTimeFormat(isAr ? 'ar-EG' : 'en-US', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }).format(new Date(tsMs));
+    } catch {
+      return new Date(tsMs).toISOString().slice(0, 19).replace('T', ' ');
+    }
+  };
 
   // Sync modal props, draft ads, and owner vault secrets on open
   useEffect(() => {
@@ -422,6 +498,8 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       setGeminiKeyInput(loadOwnerGeminiKey());
       setGithubCfg(loadOwnerGitHubConfig());
       setGithubTokenInput(loadOwnerGitHubToken());
+      setSyncStatusRecord(loadOwnerGitHubSyncStatus());
+      setLastMutationMs(loadLastLocalMutationAtMs());
       setMediaCdnCfg(loadOwnerMediaCdnSettings());
       setDriveConnected(Boolean(getInMemoryDriveAccessToken()));
       setPendingDriveRestore(null);
@@ -804,10 +882,12 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       changedMap?: {
         mapConfig: ExploreMapConfig;
         markers: CommunityMarkerRecord[];
+        routes?: import('../types/multigame').ExplorationRoute[];
       } | null;
     };
   }): Promise<GitHubPublishResult | null> => {
-    const token = githubTokenInput.trim();
+    const tokenCheck = validateAndNormalizeGitHubPat(githubTokenInput);
+    const token = tokenCheck.normalized;
     if (!options.manual && (!githubCfg.autoSyncOnSave || !token)) {
       return null;
     }
@@ -817,6 +897,13 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
         text: isAr
           ? 'أدخل رمز GitHub (PAT) واحفظه أولاً في تبويب النشر والمزامنة.'
           : 'Enter and save your GitHub Personal Access Token first in the GitHub Sync tab.',
+      });
+      return null;
+    }
+    if (!tokenCheck.valid) {
+      setNotice({
+        type: 'err',
+        text: tokenCheck.error || (isAr ? 'صيغة رمز GitHub غير صالحة.' : 'GitHub PAT format invalid.'),
       });
       return null;
     }
@@ -830,10 +917,21 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
           ? { mapConfig: activeExploreMap, markers: activeMapMarkers }
           : null;
 
+      const baseGames = options.overrides?.games ?? games;
+      const gamesWithLocalSecrets = baseGames.map((g) => {
+        if (g.mode === 'tactical_fcs') return g;
+        const localSec = loadLocalGameSecrets(g.id);
+        if (localSec.length === 0) return g;
+        return {
+          ...g,
+          secrets: mergeGameSecretGuides(g.secrets, localSec),
+        };
+      });
+
       const res = await syncPlatformBundleToGitHub({
         settings: githubCfg,
         token,
-        games: options.overrides?.games ?? games,
+        games: gamesWithLocalSecrets,
         catalogOrder: options.overrides?.catalogOrder ?? catalogOrder,
         adSlots: options.overrides?.adSlots ?? draftAdSlots,
         newsItems: options.overrides?.newsItems ?? newsItems,
@@ -841,6 +939,21 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
         commitMessage: options.commitMessage,
       });
       setLastSyncResult(res);
+      const completedAtMs = Math.max(Date.now(), loadLastLocalMutationAtMs());
+      const persisted = saveOwnerGitHubSyncStatus({
+        status: res.ok ? 'success' : 'error',
+        triggerMode: options.manual ? 'manual' : 'auto',
+        timestampMs: completedAtMs,
+        commitSha: res.commitSha,
+        commitUrl: res.commitUrl,
+        filesCount: res.filesCount,
+        commitMessage: options.commitMessage,
+        repoFullName: `${githubCfg.owner.trim() || 'Jafar20gg'}/${githubCfg.repo.trim() || 'GTA6'}`,
+        branch: githubCfg.branch.trim() || 'main',
+        ...(res.ok ? {} : { error: res.error || 'GitHub publish failed.' }),
+      });
+      setSyncStatusRecord(persisted);
+      setLastMutationMs(loadLastLocalMutationAtMs());
       if (options.manual) {
         if (res.ok) {
           setNotice({
@@ -871,20 +984,59 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
     };
     setGithubCfg(cleanedCfg);
     saveOwnerGitHubConfig(cleanedCfg);
-    saveOwnerGitHubToken(githubTokenInput);
+
+    if (!githubTokenInput.trim()) {
+      saveOwnerGitHubToken('');
+      setGithubTokenInput('');
+      setNotice({
+        type: 'ok',
+        text: isAr ? 'تم حفظ إعدادات المستودع ومسح رمز GitHub.' : 'Repo settings saved (GitHub PAT cleared).',
+      });
+      return;
+    }
+
+    const check = validateAndNormalizeGitHubPat(githubTokenInput);
+    if (!check.valid) {
+      setNotice({
+        type: 'err',
+        text:
+          check.error ||
+          (isAr ? 'صيغة رمز GitHub (PAT) غير صالحة.' : 'GitHub PAT format looks invalid.'),
+      });
+      return;
+    }
+
+    setGithubTokenInput(check.normalized);
+    saveOwnerGitHubToken(check.normalized);
     setNotice({
       type: 'ok',
-      text: isAr
+      text: check.wasNormalizedFromCaseTypo
+        ? isAr
+          ? 'تم تصحيح البادئة (Ghp_ → ghp_) وحفظ رمز GitHub محلياً في متصفحك بأمان.'
+          : 'Normalized prefix typo (Ghp_ → ghp_) and saved GitHub PAT securely in your browser.'
+        : isAr
         ? 'تم حفظ إعدادات ورمز GitHub محلياً في متصفحك فقط بأمان.'
         : 'GitHub repo settings & PAT saved securely in your browser only.',
     });
   };
 
   const handleTestGitHubConnection = async () => {
+    const check = validateAndNormalizeGitHubPat(githubTokenInput);
+    if (!check.valid) {
+      setNotice({
+        type: 'err',
+        text: check.error || (isAr ? 'أدخل رمز GitHub صالح أولاً.' : 'Enter a valid GitHub PAT first.'),
+      });
+      return;
+    }
+    if (check.wasNormalizedFromCaseTypo) {
+      setGithubTokenInput(check.normalized);
+      saveOwnerGitHubToken(check.normalized);
+    }
     setGithubSyncBusy(true);
     setNotice(null);
     try {
-      const res = await testGitHubConnection(githubCfg, githubTokenInput);
+      const res = await testGitHubConnection(githubCfg, check.normalized);
       if (res.ok) {
         setNotice({
           type: 'ok',
@@ -939,6 +1091,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
     onOrderChanged(ids);
     try {
       const res = await saveCatalogGameOrder(ids, user);
+      refreshLocalSyncClock(true);
       const ghRes = await triggerGitHubPublish({
         manual: false,
         commitMessage: 'Reorder platform games catalog',
@@ -1033,6 +1186,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       const nextGamesList = games.some((g) => g.id === savedId)
         ? games.map((g) => (g.id === savedId ? { ...g, ...nextGameSnapshot } : g))
         : [...games, nextGameSnapshot];
+      refreshLocalSyncClock(true);
       const ghRes = await triggerGitHubPublish({
         manual: false,
         commitMessage: `Save game: ${nextGameSnapshot.name}`,
@@ -1145,6 +1299,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       onLocalCatalogChange?.();
 
       const nextGamesList = [...games.filter((g) => g.id !== portalGame.id), portalGame];
+      refreshLocalSyncClock(true);
       await triggerGitHubPublish({
         manual: false,
         commitMessage: `AI generate game portal: ${portalGame.name}`,
@@ -1180,6 +1335,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
         await deleteCustomGame(gameId);
       }
       const nextGames = games.filter((g) => g.id !== gameId);
+      refreshLocalSyncClock(true);
       const ghRes = await triggerGitHubPublish({
         manual: false,
         commitMessage: `Delete game: ${gameId}`,
@@ -1391,6 +1547,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
             }
           : g,
       );
+      refreshLocalSyncClock(true);
       const ghRes = await triggerGitHubPublish({
         manual: false,
         commitMessage: `Add map ${savedMapConfig.name} (${savedMapConfig.gameId})`,
@@ -1444,6 +1601,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
           ? { ...g, maps: (g.maps || []).filter((item) => item.mapId !== m.mapId) }
           : g,
       );
+      refreshLocalSyncClock(true);
       const ghRes = await triggerGitHubPublish({
         manual: false,
         commitMessage: `Delete map ${m.gameId}/${m.mapId}`,
@@ -1513,6 +1671,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       onAdSlotsChange?.(savedLocal);
       const res = await saveAdSlotsToCloud(savedLocal, user);
       onAdsConfigChange(res.config);
+      refreshLocalSyncClock(true);
       const ghRes = await triggerGitHubPublish({
         manual: false,
         commitMessage: 'Update platform ad slots in games.json',
@@ -1603,6 +1762,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
     } catch {
       // keep local + GitHub fallback resilient
     }
+    refreshLocalSyncClock(true);
     const ghRes = await triggerGitHubPublish({
       manual: false,
       commitMessage: commitMsg,
@@ -1658,6 +1818,44 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       setNotice({
         type: 'err',
         text: err instanceof Error ? err.message : 'Gemini news generation failed.',
+      });
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleGenerateBriefHeadlines = async () => {
+    const key = geminiKeyInput.trim();
+    if (!key) {
+      setNotice({
+        type: 'err',
+        text: isAr
+          ? 'أدخل مفتاح Gemini API المجاني واحفظه أولاً.'
+          : 'Enter and save your free Gemini API key first.',
+      });
+      return;
+    }
+    setAiBusy(true);
+    setNotice(null);
+    try {
+      const headlines = await fetchShortNewsHeadlines(
+        key,
+        exploreGames.map((g) => g.id),
+      );
+      const converted = shortHeadlinesToGameNewsItems(headlines);
+      const existingLocal = loadLocalNewsItems();
+      const combined = [...converted, ...existingLocal];
+      await persistNewsFeedUpdate(
+        combined,
+        isAr
+          ? `تم توليد ${converted.length} عناوين مختصرة لشريط الأخبار.`
+          : `Generated ${converted.length} compact headline-only items.`,
+        `AI update: ${converted.length} brief headlines`,
+      );
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Headline generation failed.',
       });
     } finally {
       setAiBusy(false);
@@ -1720,6 +1918,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       const savedLocal = saveLocalNewsItems(existingLocal);
       onNewsItemsChange?.(savedLocal);
       await saveNewsFeedToCloud(remainingAll, user);
+      refreshLocalSyncClock(true);
       await triggerGitHubPublish({
         manual: false,
         commitMessage: `Remove news item ${itemId}`,
@@ -1799,9 +1998,22 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       }
       const targetGameObj = exploreGames.find((g) => g.id === aiTargetGameId);
       const targetMapObj = targetGameObj?.maps?.find((m) => m.mapId === aiMapTargetId);
-      if (targetMapObj && aiTargetGameId === activeGameId && aiMapTargetId === activeMapId) {
-        const addedLocal = importVisitorMarkersBatch(aiTargetGameId, aiMapTargetId, []);
-        void addedLocal;
+      refreshLocalSyncClock(true);
+      if (targetMapObj) {
+        const syncedMarkers =
+          aiTargetGameId === activeGameId && aiMapTargetId === activeMapId
+            ? [...activeMapMarkers]
+            : loadVisitorMarkers(aiTargetGameId, aiMapTargetId);
+        await triggerGitHubPublish({
+          manual: false,
+          commitMessage: `AI import ${count} markers for ${aiTargetGameId}/${aiMapTargetId}`,
+          overrides: {
+            changedMap: {
+              mapConfig: targetMapObj,
+              markers: syncedMarkers,
+            },
+          },
+        });
       }
       setAiSuggestion(null);
       setAiMarkerPrompt('');
@@ -1882,54 +2094,223 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
     );
   };
 
+  const parseBulkImportPayload = (
+    text: string,
+    isCsv: boolean,
+    opts?: { gameId?: string; mapId?: string; categoryMode?: BulkImportCategoryMode },
+  ) => {
+    const targetGid = opts?.gameId || importTargetGameId;
+    const targetMid = opts?.mapId || importTargetMapId;
+    const catMode = opts?.categoryMode || importCategoryMode;
+    const targetGameObj = exploreGames.find((g) => g.id === targetGid);
+    const targetMapObj = targetGameObj?.maps?.find((m) => m.mapId === targetMid);
+
+    if (isCsv) {
+      const csvRows = parseImportedMarkersCsv(text);
+      const wrappedJson = JSON.stringify({
+        gameId: targetGid,
+        mapId: targetMid,
+        markers: csvRows,
+      });
+      const structured = parseBulkSecretsAndTreasuresJson(wrappedJson, {
+        defaultGameId: targetGid,
+        defaultMapId: targetMid,
+        coordWidth: targetMapObj?.coordWidth,
+        coordHeight: targetMapObj?.coordHeight,
+        categoryMode: catMode,
+      });
+      setPendingBulkImport(structured);
+      return structured;
+    }
+
+    const structured = parseBulkSecretsAndTreasuresJson(text, {
+      defaultGameId: targetGid,
+      defaultMapId: targetMid,
+      coordWidth: targetMapObj?.coordWidth,
+      coordHeight: targetMapObj?.coordHeight,
+      categoryMode: catMode,
+    });
+
+    if (structured.gameId !== targetGid && exploreGames.some((g) => g.id === structured.gameId)) {
+      setImportTargetGameId(structured.gameId);
+      const matchedGame = exploreGames.find((g) => g.id === structured.gameId);
+      if (matchedGame?.maps?.some((m) => m.mapId === structured.mapId)) {
+        setImportTargetMapId(structured.mapId);
+      } else if (matchedGame?.maps?.[0]?.mapId) {
+        setImportTargetMapId(matchedGame.maps[0].mapId);
+      }
+    } else if (structured.mapId !== targetMid && targetGameObj?.maps?.some((m) => m.mapId === structured.mapId)) {
+      setImportTargetMapId(structured.mapId);
+    }
+
+    setPendingBulkImport(structured);
+    return structured;
+  };
+
   const handleSelectImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
       const text = await file.text();
       const lower = file.name.toLowerCase();
-      const parsed =
-        lower.endsWith('.csv') || (!text.trim().startsWith('{') && !text.trim().startsWith('['))
-          ? parseImportedMarkersCsv(text)
-          : parseImportedMarkersJson(text);
-      setPendingImport(parsed);
+      const isCsv =
+        lower.endsWith('.csv') || (!text.trim().startsWith('{') && !text.trim().startsWith('['));
+      if (!isCsv) {
+        setImportJsonText(text);
+      }
+      const parsed = parseBulkImportPayload(text, isCsv);
       setNotice({
         type: 'ok',
         text: isAr
-          ? `تمت قراءة ${parsed.length} علامة (${lower.endsWith('.csv') ? 'CSV' : 'JSON'}) جاهزة للاستيراد إلى ${importTargetGameId}/${importTargetMapId}.`
-          : `Parsed ${parsed.length} markers ready for ${importTargetGameId}/${importTargetMapId}.`,
+          ? `تم تحليل ${parsed.breakdown.secretsCount} سر و ${parsed.breakdown.treasuresCount} كنز (${parsed.markers.length} علامة خريطة و ${parsed.secretGuides.length} بطاقة دليل) جاهزة للتطبيق على ${parsed.gameId}/${parsed.mapId}.`
+          : `Parsed ${parsed.breakdown.secretsCount} secrets & ${parsed.breakdown.treasuresCount} treasures (${parsed.markers.length} map pins, ${parsed.secretGuides.length} guide cards) for ${parsed.gameId}/${parsed.mapId}.`,
       });
     } catch (err) {
-      setPendingImport(null);
+      setPendingBulkImport(null);
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Invalid JSON or CSV file.' });
     }
   };
 
-  const handleConfirmImport = async () => {
-    if (!pendingImport || !importTargetGameId || !importTargetMapId) return;
-    setBusy(true);
-    setNotice(null);
+  const handleParsePastedJson = () => {
+    const trimmed = importJsonText.trim();
+    if (!trimmed) {
+      setPendingBulkImport(null);
+      setNotice({
+        type: 'err',
+        text: isAr ? 'الرجاء لصق بيانات JSON أو رفع ملف أولاً.' : 'Please paste JSON data or select a file first.',
+      });
+      return;
+    }
     try {
-      let count = 0;
-      if (user) {
-        count = await importCommunityMarkersBatch(
-          importTargetGameId,
-          importTargetMapId,
-          pendingImport,
-          user,
-        );
-      } else {
-        const added = importVisitorMarkersBatch(importTargetGameId, importTargetMapId, pendingImport);
-        count = added.length;
-        onLocalCatalogChange?.();
-      }
-      setPendingImport(null);
-      if (importInputRef.current) importInputRef.current.value = '';
+      const isCsv = !trimmed.startsWith('{') && !trimmed.startsWith('[');
+      const parsed = parseBulkImportPayload(trimmed, isCsv);
       setNotice({
         type: 'ok',
         text: isAr
-          ? `تم استيراد ${count} علامة إلى (${importTargetGameId} / ${importTargetMapId}) مع الحفاظ على البيانات السابقة.`
-          : `Imported ${count} markers into (${importTargetGameId} / ${importTargetMapId}) cleanly.`,
+          ? `تم تجهيز ${parsed.breakdown.secretsCount} سر و ${parsed.breakdown.treasuresCount} كنز (${parsed.markers.length} علامة محلية).`
+          : `Parsed ${parsed.breakdown.secretsCount} secrets & ${parsed.breakdown.treasuresCount} treasures (${parsed.markers.length} local pins ready).`,
+      });
+    } catch (err) {
+      setPendingBulkImport(null);
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Invalid JSON data.' });
+    }
+  };
+
+  const handleLoadSampleBulkJson = () => {
+    const gObj = exploreGames.find((g) => g.id === importTargetGameId);
+    const mObj = gObj?.maps?.find((m) => m.mapId === importTargetMapId);
+    const sample = buildSampleSecretsTreasuresJson(
+      importTargetGameId,
+      importTargetMapId,
+      mObj?.coordWidth,
+      mObj?.coordHeight,
+    );
+    setImportJsonText(sample);
+    try {
+      parseBulkImportPayload(sample, false);
+      setNotice({
+        type: 'ok',
+        text: isAr
+          ? 'تم تحميل نموذج JSON تجريبي للأسرار والكنوز — يمكنك تعديله أو تطبيقه مباشرة.'
+          : 'Loaded sample Secrets & Treasures JSON schema — ready to customize or apply.',
+      });
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!pendingBulkImport || !importTargetGameId || !importTargetMapId) return;
+    const targetGid = pendingBulkImport.gameId || importTargetGameId;
+    const targetMid = pendingBulkImport.mapId || importTargetMapId;
+    if (targetGid === 'arma_reforger') {
+      setNotice({
+        type: 'err',
+        text: isAr
+          ? 'لا يمكن استيراد بيانات الخرائط الاستكشافية إلى عالم Arma Reforger المعزول.'
+          : 'Arma Reforger tactical workspace is isolated and cannot be targeted.',
+      });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const markersByMap = new Map<string, CommunityMarkerRecord[]>();
+      pendingBulkImport.markers.forEach((mk) => {
+        const mId = mk.mapId || targetMid;
+        const list = markersByMap.get(mId) || [];
+        list.push(mk);
+        markersByMap.set(mId, list);
+      });
+
+      let generatedMarkersCount = 0;
+      markersByMap.forEach((list, mId) => {
+        const added = importVisitorMarkersBatch(targetGid, mId, list, 'Atlas Importer', {
+          mode: importMergeMode,
+        });
+        generatedMarkersCount += added.length;
+      });
+
+      const guidesRes = importLocalGameSecretsBatch(
+        targetGid,
+        pendingBulkImport.secretGuides,
+        importMergeMode,
+      );
+
+      let routesGenerated = 0;
+      if (pendingBulkImport.routes.length > 0) {
+        const savedRoutes = importVisitorRoutesBatch(
+          targetGid,
+          targetMid,
+          pendingBulkImport.routes,
+          importMergeMode,
+        );
+        routesGenerated = savedRoutes.length;
+      }
+
+      onLocalCatalogChange?.();
+      refreshLocalSyncClock(true);
+
+      const importGameObj = exploreGames.find((g) => g.id === targetGid);
+      const importMapObj = importGameObj?.maps?.find((m) => m.mapId === targetMid);
+      let ghRes: GitHubPublishResult | null = null;
+      if (importMapObj) {
+        const snapshot = await fetchAllStaticAndLocalMapSnapshot(importMapObj);
+        ghRes = await triggerGitHubPublish({
+          manual: false,
+          commitMessage: `Bulk import ${generatedMarkersCount} secrets & treasures for ${targetGid}/${targetMid}`,
+          overrides: {
+            changedMap: {
+              mapConfig: importMapObj,
+              markers: snapshot.markers,
+              routes: snapshot.routes,
+            },
+          },
+        });
+      }
+      setLastImportedTarget({
+        gameId: targetGid,
+        mapId: targetMid,
+        markersCount: generatedMarkersCount,
+        guidesCount: guidesRes.guides.length,
+        ...(ghRes ? { ghSynced: ghRes.ok, ...(ghRes.error ? { ghError: ghRes.error } : {}) } : {}),
+      });
+      setPendingBulkImport(null);
+      setImportJsonText('');
+      if (importInputRef.current) importInputRef.current.value = '';
+      setNotice({
+        type: 'ok',
+        text:
+          (isAr
+            ? `تم توليد البيانات المحلية بنجاح في (${targetGid} / ${targetMid}): ${generatedMarkersCount} علامة خريطة، ${guidesRes.guides.length} بطاقة سر/كنز${routesGenerated > 0 ? `، و ${routesGenerated} مسار` : ''}.`
+            : `Generated local map state for (${targetGid} / ${targetMid}): ${generatedMarkersCount} map pins, ${guidesRes.guides.length} secret/treasure guides${routesGenerated > 0 ? `, and ${routesGenerated} routes` : ''}.`) +
+          (ghRes?.ok
+            ? isAr
+              ? ' · تمت المزامنة التلقائية مع GitHub ✓'
+              : ' · Auto-synced to GitHub ✓'
+            : ghRes && !ghRes.ok
+            ? ` · GitHub: ${ghRes.error}`
+            : ''),
       });
     } catch (err) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Import failed.' });
@@ -2257,6 +2638,25 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                 </div>
               )}
 
+              <button
+                type="button"
+                disabled={authGateBusy}
+                onClick={() => void onRequestSignIn()}
+                data-testid="admin-google-signin-btn"
+                className="w-full min-h-[46px] rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-amber-500/15"
+              >
+                <LogIn className="w-4 h-4 shrink-0" />
+                <span>{isAr ? 'الدخول السريع بحساب Google للمالك' : 'Continue with Owner Google Account'}</span>
+              </button>
+
+              <div className="relative flex items-center py-1">
+                <div className="flex-grow border-t border-white/10" />
+                <span className="shrink mx-3 text-[11px] text-slate-500">
+                  {isAr ? 'أو بالبريد الإلكتروني وكلمة المرور' : 'OR EMAIL & PASSWORD'}
+                </span>
+                <div className="flex-grow border-t border-white/10" />
+              </div>
+
               <form onSubmit={(e) => void handleEmailPasswordLogin(e)} className="space-y-3">
                 <div>
                   <label className="text-xs font-semibold text-slate-300 block mb-1">
@@ -2295,7 +2695,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                 <button
                   type="submit"
                   disabled={authGateBusy}
-                  className="w-full min-h-[44px] rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm cursor-pointer disabled:opacity-60"
+                  className="w-full min-h-[42px] rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white font-bold text-xs sm:text-sm cursor-pointer disabled:opacity-60"
                 >
                   {authGateBusy
                     ? isAr
@@ -2306,28 +2706,134 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                     : 'Sign In with Email & Password'}
                 </button>
               </form>
-
-              <div className="relative flex items-center py-1">
-                <div className="flex-grow border-t border-white/10" />
-                <span className="shrink mx-3 text-[11px] text-slate-500">
-                  {isAr ? 'أو' : 'OR'}
-                </span>
-                <div className="flex-grow border-t border-white/10" />
-              </div>
-
-              <button
-                type="button"
-                disabled={authGateBusy}
-                onClick={() => void onRequestSignIn()}
-                className="w-full min-h-[44px] rounded-xl bg-white hover:bg-slate-200 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <LogIn className="w-4 h-4" />
-                <span>{isAr ? 'الدخول السريع بحساب Google للمالك' : 'Continue with Owner Google Account'}</span>
-              </button>
             </div>
           </div>
         ) : (
           <>
+            {/* Persistent Live GitHub Sync Status Indicator */}
+            <div
+              data-testid="admin-github-sync-indicator"
+              className={`px-4 sm:px-6 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 ${
+                syncHealth.state === 'synced'
+                  ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200'
+                  : syncHealth.state === 'syncing'
+                  ? 'bg-sky-500/10 border-sky-500/25 text-sky-200'
+                  : syncHealth.state === 'error'
+                  ? 'bg-rose-500/10 border-rose-500/25 text-rose-200'
+                  : syncHealth.state === 'pending'
+                  ? 'bg-amber-500/10 border-amber-500/25 text-amber-200'
+                  : 'bg-slate-900/80 border-white/10 text-slate-300'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    syncHealth.state === 'synced'
+                      ? 'bg-emerald-400'
+                      : syncHealth.state === 'syncing'
+                      ? 'bg-sky-400 animate-pulse'
+                      : syncHealth.state === 'error'
+                      ? 'bg-rose-400'
+                      : syncHealth.state === 'pending'
+                      ? 'bg-amber-400 animate-pulse'
+                      : 'bg-slate-500'
+                  }`}
+                />
+                {syncHealth.state === 'syncing' ? (
+                  <RefreshCw className="w-3.5 h-3.5 text-sky-300 animate-spin shrink-0" />
+                ) : syncHealth.state === 'synced' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                ) : syncHealth.state === 'error' ? (
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                ) : syncHealth.state === 'pending' ? (
+                  <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                ) : (
+                  <Github className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                )}
+
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                  <span className="font-bold">
+                    {syncHealth.state === 'syncing'
+                      ? isAr
+                        ? 'جارٍ الرفع التلقائي إلى GitHub...'
+                        : 'Pushing updates to GitHub...'
+                      : syncHealth.state === 'synced'
+                      ? isAr
+                        ? 'المستودع متزامن مع أحدث التحديثات المحلية'
+                        : 'GitHub synced with latest local updates'
+                      : syncHealth.state === 'error'
+                      ? isAr
+                        ? 'فشل آخر رفع تلقائي إلى GitHub'
+                        : 'Last GitHub push failed'
+                      : syncHealth.state === 'pending'
+                      ? isAr
+                        ? 'توجد تحديثات محلية بانتظار الرفع إلى GitHub'
+                        : 'Local updates pending GitHub push'
+                      : isAr
+                      ? 'المزامنة التلقائية مع GitHub غير مُعدّة بعد'
+                      : 'GitHub auto-sync not configured yet'}
+                  </span>
+
+                  {syncStatusRecord?.timestampMs ? (
+                    <span className="text-[11px] opacity-85 font-mono" dir="ltr">
+                      {syncStatusRecord.triggerMode === 'auto'
+                        ? isAr
+                          ? 'Auto'
+                          : 'Auto'
+                        : isAr
+                        ? 'Manual'
+                        : 'Manual'}{' '}
+                      · {formatSyncDateTime(syncStatusRecord.timestampMs)}
+                      {syncStatusRecord.commitSha
+                        ? ` · #${syncStatusRecord.commitSha.slice(0, 7)}`
+                        : ''}
+                    </span>
+                  ) : null}
+
+                  {syncHealth.state === 'error' && syncStatusRecord?.error && (
+                    <span className="text-[11px] text-rose-300 truncate max-w-[260px]">
+                      — {syncStatusRecord.error}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('backup');
+                    setNotice(null);
+                  }}
+                  className="min-h-[28px] px-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white cursor-pointer"
+                >
+                  {isAr ? 'التفاصيل' : 'Sync Log'}
+                </button>
+                {(syncHealth.state === 'pending' || syncHealth.state === 'error') &&
+                  githubTokenInput.trim() && (
+                    <button
+                      type="button"
+                      disabled={githubSyncBusy}
+                      onClick={() => void triggerGitHubPublish({ manual: true })}
+                      className="min-h-[28px] px-3 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`w-3 h-3 ${githubSyncBusy ? 'animate-spin' : ''}`}
+                      />
+                      <span>
+                        {syncHealth.state === 'error'
+                          ? isAr
+                            ? 'إعادة المحاولة'
+                            : 'Retry Push'
+                          : isAr
+                          ? 'رفع الآن'
+                          : 'Push Now'}
+                      </span>
+                    </button>
+                  )}
+              </div>
+            </div>
+
             {/* Navigation Tabs */}
             <div className="px-4 sm:px-6 pt-3 pb-2 border-b border-white/10 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
               {[
@@ -3753,23 +4259,37 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          disabled={aiBusy}
-                          onClick={() => void handleGenerateAiNews()}
-                          className="w-full min-h-[42px] rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-60"
-                        >
-                          <Sparkles className="w-4 h-4 shrink-0" />
-                          <span>
-                            {aiBusy
-                              ? isAr
-                                ? 'جارٍ التوليد والترجمة لـ 5 لغات...'
-                                : 'Generating 5-language news...'
-                              : isAr
-                              ? 'توليد ونشر أخبار بالذكاء الاصطناعي'
-                              : 'Generate & Publish AI News'}
-                          </span>
-                        </button>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            disabled={aiBusy}
+                            onClick={() => void handleGenerateAiNews()}
+                            className="w-full min-h-[42px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                          >
+                            <Sparkles className="w-4 h-4 shrink-0" />
+                            <span>
+                              {aiBusy
+                                ? isAr
+                                  ? 'جارٍ التوليد والترجمة...'
+                                  : 'Generating 5-lang news...'
+                                : isAr
+                                ? 'توليد ونشر أخبار AI'
+                                : 'Generate & Publish AI News'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={aiBusy}
+                            onClick={() => void handleGenerateBriefHeadlines()}
+                            className="w-full min-h-[42px] px-3 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-200 font-bold text-xs flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                          >
+                            <Newspaper className="w-4 h-4 shrink-0" />
+                            <span>
+                              {isAr ? 'تحديث 6 عناوين شريط الأخبار' : 'Generate 6 Brief Headlines'}
+                            </span>
+                          </button>
+                        </div>
                       </div>
 
                       {/* Manual News Form */}
@@ -4148,6 +4668,15 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                             {showGitHubToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                           </button>
                         </div>
+                        {githubTokenInput.trim() && (patCheck.wasNormalizedFromCaseTypo || !patCheck.valid) && (
+                          <p className="mt-1 text-[10px] text-amber-300">
+                            {patCheck.wasNormalizedFromCaseTypo
+                              ? isAr
+                                ? 'سيتم تصحيح البادئة (Ghp_ → ghp_) تلقائياً عند الحفظ.'
+                                : 'Prefix typo (Ghp_ → ghp_) will auto-normalize on Save.'
+                              : patCheck.error}
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -4187,20 +4716,117 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                       )}
                     </div>
 
-                    {lastSyncResult?.ok && lastSyncResult.commitUrl && (
-                      <div className="text-xs text-emerald-300 flex items-center gap-2">
-                        <Check className="w-4 h-4 shrink-0" />
-                        <a
-                          href={lastSyncResult.commitUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="underline font-mono"
-                          dir="ltr"
-                        >
-                          Commit {lastSyncResult.commitSha?.slice(0, 7)} ({lastSyncResult.filesCount} files)
-                        </a>
+                    {/* Detailed Last Push & Local Sync State Card */}
+                    <div
+                      className={`rounded-xl border p-3.5 space-y-2 ${
+                        syncHealth.state === 'synced'
+                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                          : syncHealth.state === 'error'
+                          ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                          : syncHealth.state === 'pending'
+                          ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                          : 'bg-slate-950/60 border-white/10 text-slate-300'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2 font-bold">
+                          {syncHealth.state === 'synced' ? (
+                            <Check className="w-4 h-4 text-emerald-300 shrink-0" />
+                          ) : syncHealth.state === 'error' ? (
+                            <AlertCircle className="w-4 h-4 text-rose-300 shrink-0" />
+                          ) : (
+                            <Clock className="w-4 h-4 text-amber-300 shrink-0" />
+                          )}
+                          <span>
+                            {syncHealth.state === 'synced'
+                              ? isAr
+                                ? 'حالة المستودع: متزامن بالكامل مع آخر التحديثات المحلية'
+                                : 'Repository Status: Synced with latest local updates'
+                              : syncHealth.state === 'error'
+                              ? isAr
+                                ? 'حالة المستودع: فشل آخر رفع إلى GitHub'
+                                : 'Repository Status: Last push to GitHub failed'
+                              : syncHealth.state === 'pending'
+                              ? isAr
+                                ? 'حالة المستودع: توجد تعديلات محلية لم تُرفع بعد'
+                                : 'Repository Status: Unpushed local changes pending'
+                              : isAr
+                              ? 'حالة المستودع: بانتظار أول عملية رفع'
+                              : 'Repository Status: Waiting for first push'}
+                          </span>
+                        </div>
+                        <span className="text-[11px] font-mono opacity-85" dir="ltr">
+                          {githubCfg.owner}/{githubCfg.repo} @ {githubCfg.branch}
+                        </span>
                       </div>
-                    )}
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] opacity-90">
+                        {syncStatusRecord?.timestampMs ? (
+                          <span>
+                            {isAr ? 'آخر محاولة رفع:' : 'Last push:'}{' '}
+                            <strong className="font-mono" dir="ltr">
+                              {formatSyncDateTime(syncStatusRecord.timestampMs)}
+                            </strong>{' '}
+                            (
+                            {syncStatusRecord.triggerMode === 'auto'
+                              ? isAr
+                                ? 'تلقائي'
+                                : 'Automatic'
+                              : isAr
+                              ? 'يدوي'
+                              : 'Manual'}
+                            )
+                          </span>
+                        ) : (
+                          <span>
+                            {isAr ? 'لم يتم تسجيل أي عملية رفع بعد.' : 'No GitHub push recorded yet.'}
+                          </span>
+                        )}
+
+                        {lastMutationMs > 0 && (
+                          <span>
+                            {isAr ? 'آخر تعديل محلي:' : 'Last local edit:'}{' '}
+                            <strong className="font-mono" dir="ltr">
+                              {formatSyncDateTime(lastMutationMs)}
+                            </strong>
+                          </span>
+                        )}
+
+                        {syncStatusRecord?.status === 'success' && syncStatusRecord.commitUrl && (
+                          <a
+                            href={syncStatusRecord.commitUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="underline font-mono text-emerald-300"
+                            dir="ltr"
+                          >
+                            Commit {syncStatusRecord.commitSha?.slice(0, 7)} (
+                            {syncStatusRecord.filesCount ?? 0} files)
+                          </a>
+                        )}
+
+                        {lastSyncResult?.ok &&
+                          lastSyncResult.commitUrl &&
+                          lastSyncResult.commitUrl !== syncStatusRecord?.commitUrl && (
+                            <a
+                              href={lastSyncResult.commitUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="underline font-mono text-emerald-300"
+                              dir="ltr"
+                            >
+                              Commit {lastSyncResult.commitSha?.slice(0, 7)} (
+                              {lastSyncResult.filesCount} files)
+                            </a>
+                          )}
+                      </div>
+
+                      {syncStatusRecord?.status === 'error' && syncStatusRecord.error && (
+                        <p className="text-[11px] text-rose-300 font-mono">
+                          {syncStatusRecord.error}
+                        </p>
+                      )}
+                    </div>
                   </div>
 
                   {/* Multi-Storage Mesh: Google Drive OAuth Backup & Free Media CDN */}
@@ -4599,25 +5225,36 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Direct CSV / JSON Data Upload targeting any chosen Game & Map */}
-                  <div className="rounded-2xl border border-white/10 bg-slate-900/50 p-5 space-y-4">
+                  {/* Bulk Secrets & Treasures JSON (+ CSV) Importer generating Local Map & Guide State */}
+                  <div className="rounded-2xl border border-amber-400/25 bg-slate-900/60 p-5 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-2.5 text-white">
-                        <Upload className="w-5 h-5 text-emerald-400 shrink-0" />
+                        <Upload className="w-5 h-5 text-amber-400 shrink-0" />
                         <div>
                           <h3 className="text-sm font-bold">
-                            {isAr ? 'رفع واستيراد علامات (CSV أو JSON) مباشرة' : 'Upload & Import Markers (CSV or JSON)'}
+                            {isAr
+                              ? 'مستورد JSON المجمع للأسرار والكنوز (توليد حالة الخريطة والدليل محلياً)'
+                              : 'Bulk Secrets & Treasures JSON Importer (Local Map State Generator)'}
                           </h3>
                           <p className="text-[11px] text-slate-400">
                             {isAr
-                              ? 'اختر اللعبة والخريطة الهدف ثم ارفع ملف CSV (title, category, x, z, description, accessGuide, imageUrl) أو JSON.'
-                              : 'Pick target game & map then upload CSV (title, category, x, z, description, accessGuide, imageUrl) or JSON.'}
+                              ? 'يقرأ ملفات أو نصوص JSON (secrets / treasures / markers / routes) ويولّد العلامات والأدلة ومسارات الاستكشاف محلياً لكل لعبة باستثناء Arma Reforger.'
+                              : 'Parses uploaded JSON game bundles (secrets, treasures, markers, routes) and generates local map markers, secret guides, and routes per game.'}
                           </p>
                         </div>
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={handleLoadSampleBulkJson}
+                        className="min-h-[34px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-bold text-amber-300 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Code2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>{isAr ? 'تحميل نموذج JSON' : 'Load Sample Schema'}</span>
+                      </button>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                       <div>
                         <label className="text-xs font-semibold text-slate-300 block mb-1">
                           {isAr ? 'اللعبة المستهدفة' : 'Target Game'}
@@ -4656,33 +5293,227 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                           ))}
                         </select>
                       </div>
+
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">
+                          {isAr ? 'تصنيف العناصر' : 'Category Rule'}
+                        </label>
+                        <select
+                          value={importCategoryMode}
+                          onChange={(e) => {
+                            const nextMode = e.target.value as BulkImportCategoryMode;
+                            setImportCategoryMode(nextMode);
+                            if (importJsonText.trim()) {
+                              try {
+                                parseBulkImportPayload(importJsonText, false, { categoryMode: nextMode });
+                              } catch {
+                                // ignore until parsed manually
+                              }
+                            }
+                          }}
+                          className="w-full min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs sm:text-sm"
+                        >
+                          <option value="auto">
+                            {isAr ? 'كشف تلقائي (أسرار + كنوز + مركبات)' : 'Auto-detect (Secrets & Treasures)'}
+                          </option>
+                          <option value="secret">{isAr ? 'تحويل الكل إلى أسرار (Secrets)' : 'Force All as Secrets'}</option>
+                          <option value="treasure">{isAr ? 'تحويل الكل إلى كنوز (Treasures)' : 'Force All as Treasures'}</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">
+                          {isAr ? 'وضع التحديث المحلي' : 'Local Write Mode'}
+                        </label>
+                        <select
+                          value={importMergeMode}
+                          onChange={(e) => setImportMergeMode(e.target.value as 'merge' | 'replace')}
+                          className="w-full min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs sm:text-sm"
+                        >
+                          <option value="merge">
+                            {isAr ? 'دمج ومنع التكرار (آمن)' : 'Merge & Deduplicate (Safe)'}
+                          </option>
+                          <option value="replace">
+                            {isAr ? 'استبدال الدفعة المحلية للخريطة' : 'Replace Local Map Batch'}
+                          </option>
+                        </select>
+                      </div>
                     </div>
 
-                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                      <label className="flex-1 border border-dashed border-white/20 hover:border-amber-400/50 rounded-xl p-3 text-center cursor-pointer text-xs text-slate-200 font-semibold">
-                        {isAr ? 'اختر ملف .CSV أو .JSON للاستيراد' : 'Select .csv or .json file to upload'}
-                        <input
-                          ref={importInputRef}
-                          type="file"
-                          accept=".json,.csv,application/json,text/csv"
-                          onChange={(e) => void handleSelectImportFile(e)}
-                          className="hidden"
-                        />
-                      </label>
+                    <div className="space-y-2.5">
+                      <textarea
+                        dir="ltr"
+                        rows={5}
+                        value={importJsonText}
+                        onChange={(e) => setImportJsonText(e.target.value)}
+                        placeholder={
+                          isAr
+                            ? 'الصق كود JSON هنا (مثلاً { "secrets": [...], "treasures": [...] }) أو اختر ملف .json من الأسفل...'
+                            : 'Paste JSON here (e.g. { "secrets": [...], "treasures": [...] } or markers array) or upload a file below...'
+                        }
+                        className="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2.5 text-[11px] font-mono text-slate-200 focus:outline-none focus:border-amber-400"
+                      />
 
-                      {pendingImport && (
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                        <label className="flex-1 border border-dashed border-white/20 hover:border-amber-400/50 rounded-xl p-3 text-center cursor-pointer text-xs text-slate-200 font-semibold">
+                          {isAr ? 'اختر ملف .JSON أو .CSV من جهازك' : 'Upload .json or .csv File'}
+                          <input
+                            ref={importInputRef}
+                            type="file"
+                            accept=".json,.csv,application/json,text/csv"
+                            onChange={(e) => void handleSelectImportFile(e)}
+                            className="hidden"
+                          />
+                        </label>
+
+                        <button
+                          type="button"
+                          onClick={handleParsePastedJson}
+                          disabled={!importJsonText.trim()}
+                          className="min-h-[42px] px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white font-bold text-xs cursor-pointer disabled:opacity-40 shrink-0"
+                        >
+                          {isAr ? 'تحليل ومعاينة JSON' : 'Parse & Preview JSON'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {pendingBulkImport && (
+                      <div className="rounded-xl border border-emerald-500/30 bg-slate-950/90 p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs font-bold text-emerald-300">
+                            {isAr
+                              ? `معاينة جاهزة لـ ${pendingBulkImport.gameId} / ${pendingBulkImport.mapId}`
+                              : `Parsed Preview for ${pendingBulkImport.gameId} / ${pendingBulkImport.mapId}`}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setPendingBulkImport(null)}
+                            className="text-[11px] text-slate-400 hover:text-white underline cursor-pointer"
+                          >
+                            {isAr ? 'إلغاء المعاينة' : 'Clear preview'}
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-center">
+                          <div className="rounded-lg bg-amber-500/10 border border-amber-400/20 px-2.5 py-2">
+                            <div className="text-base font-bold text-amber-300 tabular-nums">
+                              {pendingBulkImport.breakdown.secretsCount}
+                            </div>
+                            <div className="text-[10px] text-slate-400">{isAr ? 'أسرار' : 'Secrets'}</div>
+                          </div>
+                          <div className="rounded-lg bg-emerald-500/10 border border-emerald-400/20 px-2.5 py-2">
+                            <div className="text-base font-bold text-emerald-300 tabular-nums">
+                              {pendingBulkImport.breakdown.treasuresCount}
+                            </div>
+                            <div className="text-[10px] text-slate-400">{isAr ? 'كنوز' : 'Treasures'}</div>
+                          </div>
+                          <div className="rounded-lg bg-sky-500/10 border border-sky-400/20 px-2.5 py-2">
+                            <div className="text-base font-bold text-sky-300 tabular-nums">
+                              {pendingBulkImport.breakdown.mysteriesCount + pendingBulkImport.breakdown.vehiclesCount + pendingBulkImport.breakdown.poiCount}
+                            </div>
+                            <div className="text-[10px] text-slate-400">{isAr ? 'مركبات وألغاز' : 'Vehicles / Other'}</div>
+                          </div>
+                          <div className="rounded-lg bg-white/5 border border-white/10 px-2.5 py-2">
+                            <div className="text-base font-bold text-white tabular-nums">
+                              {pendingBulkImport.markers.length}
+                            </div>
+                            <div className="text-[10px] text-slate-400">{isAr ? 'علامات الخريطة' : 'Map Pins'}</div>
+                          </div>
+                          <div className="rounded-lg bg-white/5 border border-white/10 px-2.5 py-2">
+                            <div className="text-base font-bold text-white tabular-nums">
+                              {pendingBulkImport.secretGuides.length}
+                            </div>
+                            <div className="text-[10px] text-slate-400">{isAr ? 'بطاقات الدليل' : 'Guide Cards'}</div>
+                          </div>
+                          <div className="rounded-lg bg-white/5 border border-white/10 px-2.5 py-2">
+                            <div className="text-base font-bold text-slate-300 tabular-nums">
+                              {pendingBulkImport.routes.length}
+                            </div>
+                            <div className="text-[10px] text-slate-400">{isAr ? 'مسارات' : 'Routes'}</div>
+                          </div>
+                        </div>
+
+                        <div className="max-h-44 overflow-y-auto divide-y divide-white/5 rounded-lg border border-white/10 bg-slate-900/50">
+                          {pendingBulkImport.secretGuides.slice(0, 6).map((item) => (
+                            <div key={item.id} className="px-3 py-2 flex items-center justify-between gap-3 text-xs">
+                              <div className="min-w-0">
+                                <div className="font-semibold text-white truncate">
+                                  {isAr ? item.titleAr || item.title : item.title}
+                                </div>
+                                {(item.description || item.unlockSteps) && (
+                                  <div className="text-[11px] text-slate-400 truncate">
+                                    {isAr
+                                      ? item.descriptionAr || item.description || item.unlockStepsAr
+                                      : item.description || item.unlockSteps}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="shrink-0 text-end">
+                                <span
+                                  className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                    item.category === 'treasure'
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : 'bg-amber-500/20 text-amber-300'
+                                  }`}
+                                >
+                                  {item.category}
+                                </span>
+                                <div className="text-[10px] font-mono text-slate-500 mt-0.5 tabular-nums">
+                                  X:{Math.round(item.x)} · Z:{Math.round(item.z)}
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
                         <button
                           type="button"
                           disabled={busy || !importTargetGameId || !importTargetMapId}
                           onClick={() => void handleConfirmImport()}
-                          className="min-h-[44px] px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs sm:text-sm cursor-pointer disabled:opacity-60 shrink-0"
+                          className="w-full min-h-[44px] px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs sm:text-sm cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
                         >
-                          {isAr
-                            ? `تأكيد رفع ${pendingImport.length} علامة إلى ${importTargetMapId}`
-                            : `Import ${pendingImport.length} Markers to ${importTargetMapId}`}
+                          <Check className="w-4 h-4 shrink-0" />
+                          <span>
+                            {isAr
+                              ? `توليد وحفظ ${pendingBulkImport.markers.length} علامة و ${pendingBulkImport.secretGuides.length} دليل في الحالة المحلية`
+                              : `Generate & Apply ${pendingBulkImport.markers.length} Pins + ${pendingBulkImport.secretGuides.length} Guides to Local State`}
+                          </span>
                         </button>
-                      )}
-                    </div>
+                      </div>
+                    )}
+
+                    {lastImportedTarget && !pendingBulkImport && (
+                      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                        <div className="text-xs text-emerald-200 space-y-0.5">
+                          <div className="font-bold">
+                            {isAr
+                              ? `تم تحديث (${lastImportedTarget.gameId} / ${lastImportedTarget.mapId}): ${lastImportedTarget.markersCount} علامة و ${lastImportedTarget.guidesCount} دليل.`
+                              : `Applied to (${lastImportedTarget.gameId} / ${lastImportedTarget.mapId}): ${lastImportedTarget.markersCount} pins & ${lastImportedTarget.guidesCount} guides.`}
+                          </div>
+                          {lastImportedTarget.ghSynced && (
+                            <div className="text-[11px] text-emerald-300">
+                              {isAr ? 'تمت المزامنة الآلية مع GitHub ✓' : 'Auto-pushed to GitHub ✓'}
+                            </div>
+                          )}
+                          {lastImportedTarget.ghError && (
+                            <div className="text-[11px] text-amber-300">
+                              GitHub: {lastImportedTarget.ghError}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectExploreMap(lastImportedTarget.gameId, lastImportedTarget.mapId);
+                            onClose();
+                          }}
+                          className="min-h-[38px] px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
+                        >
+                          <Compass className="w-3.5 h-3.5 shrink-0" />
+                          <span>{isAr ? 'الانتقال إلى الخريطة الآن' : 'Jump to Map Now'}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

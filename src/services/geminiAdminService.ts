@@ -54,11 +54,11 @@ export async function generateGameNewsWithGemini(
     model: GEMINI_FREE_MODEL,
     contents: [
       `You are an editorial assistant for an interactive game-maps platform.`,
-      `Create ${count} concise, engaging game news/event items for "${params.gameName}" (gameId: "${params.gameId}").`,
-      `Topic / Focus: ${params.topicPrompt || 'Recent community map secrets, rare spots, events, and player guides.'}`,
+      `Create ${count} crisp, headline-only game news/update items for "${params.gameName}" (gameId: "${params.gameId}").`,
+      `Topic / Focus: ${params.topicPrompt || 'Recent secret locations, treasures, rare vehicles/mounts, and player map guides.'}`,
       `Date: ${today}.`,
       `Translate EVERY title and summary accurately into ALL 5 languages: ar (Arabic), en (English), fr (French), es (Spanish), tr (Turkish).`,
-      `Keep titles under 75 characters and summaries under 220 characters. Do not invent fake external URLs; omit linkUrl unless directly known.`,
+      `Keep titles under 70 characters (punchy headline style) and summaries as a single compact brief note under 95 characters (no long articles). Strictly omit linkUrl and never include external URLs.`,
     ].join('\n'),
     config: {
       responseMimeType: 'application/json',

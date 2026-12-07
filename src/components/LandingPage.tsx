@@ -18,12 +18,14 @@ import {
   GameNewsItem,
   PlatformLocale,
 } from '../types/multigame';
+import { isOwnerAdminEmail } from '../config/backendConfig';
 import { getPlatformText, isRtlLocale } from '../i18n/platformI18n';
 import { getThemeCssVariables, resolveGameTheme } from '../services/gameThemeService';
 import { resolveRelativeAssetUrl } from '../services/staticDataService';
 import { AdBannerBar } from './AdBannerBar';
 import { LanguageSelector } from './LanguageSelector';
 import { NewsFeedSection } from './NewsFeedSection';
+import { NewsHeadlinesTicker } from './NewsHeadlinesTicker';
 import { PWAInstallButton } from './PWAStatusBar';
 
 interface LandingPageProps {
@@ -39,7 +41,7 @@ interface LandingPageProps {
   onDismissAd: (adId?: string) => void;
   onEnterHub: () => void;
   onResumeLastMap: () => void;
-  onQuickJumpGame: (gameId: string) => void;
+  onQuickJumpGame: (gameId: string, targetTab?: 'maps' | 'secrets') => void;
   onOpenAdmin: () => void;
   user: User | null;
 }
@@ -59,9 +61,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onResumeLastMap,
   onQuickJumpGame,
   onOpenAdmin,
+  user,
 }) => {
   const isRtl = isRtlLocale(lang);
   const t = getPlatformText(lang);
+  const isOwner = Boolean(user && isOwnerAdminEmail(user.email));
   const heroImgUrl = useMemo(() => resolveRelativeAssetUrl('./assets/previews/hero_maps.jpg'), []);
   const EnterArrow = isRtl ? ArrowLeft : ArrowRight;
 
@@ -141,6 +145,25 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
             <button
               type="button"
+              onClick={onOpenAdmin}
+              data-testid="landing-admin-btn"
+              title={t.ownerPanelLabel}
+              className={`min-h-[40px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                isOwner
+                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/35 text-emerald-200'
+                  : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-200'
+              }`}
+            >
+              {isOwner ? (
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              )}
+              <span className="hidden sm:inline">{t.adminBtnLabel}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onEnterHub}
               className="min-h-[40px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
             >
@@ -153,6 +176,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
       {/* Main Content */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-10">
+        {/* Compact Auto-Scrolling Brief News Headlines */}
+        <NewsHeadlinesTicker
+          items={newsItems}
+          games={games}
+          locale={lang}
+          onOpenGame={onQuickJumpGame}
+        />
+
         {/* Hero Split */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-center">
           <div className="lg:col-span-6 space-y-5">

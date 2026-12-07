@@ -58,14 +58,17 @@ import {
   loadLocalCustomGames,
   loadLocalCustomMaps,
   loadLocalGameQuestions,
+  loadLocalGameSecrets,
   loadLocalNewsItems,
   mergeGameQuestions,
+  mergeGameSecretGuides,
   mergeNewsItems,
   recordLocalVisitIfNewSession,
   resetPlatformMultiGameData,
   saveLocalAdSlots,
   saveLocalAdsConfig,
 } from './services/staticDataService';
+import { subscribeCircuitFailover } from './services/multiSourceService';
 import { TerrainId } from './types';
 import {
   AdsConfig,
@@ -263,6 +266,25 @@ export default function App() {
     };
   }, []);
 
+  // Subscribe to multi-source circuit-breaker failover events for subtle toast feedback
+  useEffect(() => {
+    let hideTimer: ReturnType<typeof setTimeout> | null = null;
+    const unsub = subscribeCircuitFailover((event) => {
+      const msg = event.toLabel
+        ? `${t.circuitSwitchNotice} (${event.toLabel})`
+        : t.circuitSwitchNotice;
+      setFailoverToast(msg);
+      if (hideTimer) clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => {
+        setFailoverToast((prev) => (prev === msg ? null : prev));
+      }, 3600);
+    });
+    return () => {
+      if (hideTimer) clearTimeout(hideTimer);
+      unsub();
+    };
+  }, [t.circuitSwitchNotice]);
+
   const refreshLocalCatalog = useCallback(() => {
     setLocalCustomGames(loadLocalCustomGames());
     setLocalCustomMaps(loadLocalCustomMaps());
@@ -337,10 +359,12 @@ export default function App() {
         .filter((m) => m.gameId === game.id)
         .forEach((m) => mapById.set(m.mapId, m));
       const bundle = CURATED_GAME_PORTALS[game.id];
+      const baseSecrets = game.secrets?.length ? game.secrets : bundle?.secrets;
+      const localSecrets = loadLocalGameSecrets(game.id);
       return {
         ...game,
         maps: Array.from(mapById.values()),
-        secrets: game.secrets?.length ? game.secrets : bundle?.secrets,
+        secrets: mergeGameSecretGuides(baseSecrets, localSecrets),
         settingsGuide: game.settingsGuide?.length ? game.settingsGuide : bundle?.settingsGuide,
       };
     });
@@ -355,7 +379,7 @@ export default function App() {
       const rb = rankMap.has(b.id) ? (rankMap.get(b.id) as number) : 1000 + (b.sortOrder ?? 50);
       return ra - rb;
     });
-  }, [staticGames, localCustomGames, cloudGames, allCustomMaps, catalogOrder]);
+  }, [staticGames, localCustomGames, cloudGames, allCustomMaps, catalogOrder, exploreRefreshNonce]);
 
   // Restore saved custom activeGameId cleanly once static/local/cloud games finish loading
   useEffect(() => {
@@ -460,7 +484,7 @@ export default function App() {
   }, []);
 
   const handleQuickJumpFromLanding = useCallback(
-    (gameId: string) => {
+    (gameId: string, targetTab: 'maps' | 'secrets' = 'maps') => {
       const target = mergedGames.find((g) => g.id === gameId);
       if (!target) return;
       hasManuallySwitchedRef.current = true;
@@ -472,7 +496,7 @@ export default function App() {
           loadScopedJson<string>(target.id, 'shell', 'active_map', target.maps[0].mapId);
         setSelectedMapByGame((prev) => ({ ...prev, [target.id]: chosenMapId }));
       }
-      setPortalTab('maps');
+      setPortalTab(target.mode === 'tactical_fcs' ? 'maps' : targetTab);
       setShowLanding(false);
       setIsHubOpen(false);
     },
@@ -703,7 +727,11 @@ export default function App() {
             )}
 
             {failoverToast && (
-              <div className="fixed bottom-16 start-1/2 -translate-x-1/2 z-[1065] rounded-xl bg-amber-500/95 text-slate-950 px-4 py-2 text-xs font-bold shadow-xl max-w-[92vw] text-center">
+              <div
+                role="status"
+                aria-live="polite"
+                className="fixed bottom-16 start-1/2 -translate-x-1/2 z-[1065] rounded-xl bg-slate-900/95 border border-amber-400/50 text-amber-200 px-4 py-2 text-xs font-semibold shadow-xl max-w-[92vw] text-center backdrop-blur-md animate-fade-in"
+              >
                 {failoverToast}
               </div>
             )}
@@ -755,6 +783,7 @@ export default function App() {
                   games={mergedGames}
                   lang={uiLang}
                   onOpenMaps={() => setPortalTab('maps')}
+                  onOpenSecrets={() => setPortalTab('secrets')}
                 />
               ) : portalTab === 'qa' ? (
                 <GameQaTabView

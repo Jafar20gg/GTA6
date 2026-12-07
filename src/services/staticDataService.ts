@@ -11,7 +11,10 @@ import {
   GameDefinition,
   GameNewsItem,
   GameQuestionRecord,
+  GameSecretGuide,
+  GitHubSyncHealth,
   GitHubSyncSettings,
+  GitHubSyncStatusRecord,
   LocalizedTextMap,
   MarkerTipRecord,
   NewsCategory,
@@ -26,6 +29,19 @@ import {
   saveScopedJson,
   shouldAutoDeleteMarker,
 } from './gameIsolation';
+import {
+  DEFAULT_CIRCUIT_CONFIG,
+  emitCircuitFailover,
+  fetchWithCircuitBreaker,
+  isSourceAllowedByCircuit,
+  recordProviderFailure,
+  recordProviderSuccess,
+} from './multiSourceService';
+import {
+  fetchGameMapPackage,
+  importAndMergeGameSecrets,
+  secretMarkerToCommunityMarker,
+} from './silentMapImporter';
 import { readMeshCache, writeMeshCache } from './storageMeshService';
 
 const LOCAL_CUSTOM_GAMES_KEY = 'multigame_local_custom_games_v1';
@@ -113,31 +129,35 @@ export async function fetchStaticGamesCatalog(): Promise<StaticGamesCatalogFile 
   if (typeof fetch !== 'function') {
     return readMeshCache<StaticGamesCatalogFile>('static_games_catalog');
   }
-  try {
-    const res = await fetch(resolveRelativeAssetUrl(BACKEND_CONFIG.staticCatalogPath), {
-      cache: 'no-cache',
-    });
-    if (!res.ok) {
-      return readMeshCache<StaticGamesCatalogFile>('static_games_catalog');
-    }
-    const json = (await res.json()) as Partial<StaticGamesCatalogFile>;
-    if (!json || !Array.isArray(json.games)) {
-      return readMeshCache<StaticGamesCatalogFile>('static_games_catalog');
-    }
-    const normalized: StaticGamesCatalogFile = {
-      schemaVersion: 1,
-      gameOrder: Array.isArray(json.gameOrder)
-        ? json.gameOrder.filter((x): x is string => typeof x === 'string')
-        : [],
-      games: json.games,
-      ...(json.adsConfig ? { adsConfig: json.adsConfig } : {}),
-      ...(Array.isArray(json.ads) ? { ads: normalizeAdSlots(json.ads) } : {}),
-    };
-    void writeMeshCache('static_games_catalog', normalized);
-    return normalized;
-  } catch {
-    return readMeshCache<StaticGamesCatalogFile>('static_games_catalog');
+  const priorityUrls = Array.from(
+    new Set([
+      BACKEND_CONFIG.staticCatalogPath,
+      './data/games.json',
+    ]),
+  );
+  const res = await fetchWithCircuitBreaker<StaticGamesCatalogFile>({
+    priorityUrls,
+    fetcher: async (path, signal) => {
+      const r = await fetch(resolveRelativeAssetUrl(path), { cache: 'no-cache', signal });
+      if (!r.ok) return null;
+      const json = (await r.json()) as Partial<StaticGamesCatalogFile>;
+      if (!json || !Array.isArray(json.games)) return null;
+      return {
+        schemaVersion: 1,
+        gameOrder: Array.isArray(json.gameOrder)
+          ? json.gameOrder.filter((x): x is string => typeof x === 'string')
+          : [],
+        games: json.games,
+        ...(json.adsConfig ? { adsConfig: json.adsConfig } : {}),
+        ...(Array.isArray(json.ads) ? { ads: normalizeAdSlots(json.ads) } : {}),
+      };
+    },
+  });
+  if (res?.data) {
+    void writeMeshCache('static_games_catalog', res.data);
+    return res.data;
   }
+  return readMeshCache<StaticGamesCatalogFile>('static_games_catalog');
 }
 
 export function getStaticMapJsonPath(gameId: string, mapId: string, dataFile?: string): string {
@@ -153,11 +173,12 @@ export async function fetchStaticMapFile(
   gameId: string,
   mapId: string,
   dataFile?: string,
+  signal?: AbortSignal,
 ): Promise<StaticMapFile | null> {
   if (typeof fetch !== 'function') return null;
   try {
     const path = getStaticMapJsonPath(gameId, mapId, dataFile);
-    const res = await fetch(resolveRelativeAssetUrl(path), { cache: 'no-cache' });
+    const res = await fetch(resolveRelativeAssetUrl(path), { cache: 'no-cache', signal });
     if (!res.ok) return null;
     const json = (await res.json()) as Partial<StaticMapFile>;
     if (!json || !Array.isArray(json.markers)) return null;
@@ -192,43 +213,109 @@ export async function fetchMultiSourceMapFeeds(
   dataFile?: string,
   dataFiles?: string[],
 ): Promise<{ markers: CommunityMarkerRecord[]; routes: ExplorationRoute[]; loadedFeedsCount: number }> {
+  const defaultPath = getStaticMapJsonPath(gameId, mapId);
   const primaryPath = getStaticMapJsonPath(gameId, mapId, dataFile);
   const feedPaths = Array.from(
     new Set(
-      [primaryPath, ...(Array.isArray(dataFiles) ? dataFiles : [])]
+      [primaryPath, ...(Array.isArray(dataFiles) ? dataFiles : []), defaultPath]
         .map((p) => (typeof p === 'string' ? p.trim() : ''))
         .filter((p) => p.length > 0 && !p.includes('..')),
     ),
   ).slice(0, 8);
-
-  const results = await Promise.allSettled(
-    feedPaths.map((feedPath) => fetchStaticMapFile(gameId, mapId, feedPath)),
-  );
 
   const markerById = new Map<string, CommunityMarkerRecord>();
   const markerCoordKeySet = new Set<string>();
   const routeById = new Map<string, ExplorationRoute>();
   let loadedFeedsCount = 0;
 
-  results.forEach((res) => {
-    if (res.status !== 'fulfilled' || !res.value) return;
+  let primaryFailed = false;
+  let primaryTripped = false;
+  let emittedSwitch = false;
+
+  for (let i = 0; i < feedPaths.length; i += 1) {
+    const feedPath = feedPaths[i];
+    if (!isSourceAllowedByCircuit(feedPath, Date.now(), DEFAULT_CIRCUIT_CONFIG)) {
+      if (i === 0) primaryFailed = true;
+      continue;
+    }
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller
+      ? setTimeout(() => controller.abort(), DEFAULT_CIRCUIT_CONFIG.probeTimeoutMs)
+      : null;
+
+    let data: StaticMapFile | null = null;
+    try {
+      data = await fetchStaticMapFile(
+        gameId,
+        mapId,
+        feedPath,
+        controller ? controller.signal : undefined,
+      );
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    if (!data) {
+      const failInfo = recordProviderFailure(feedPath, Date.now(), DEFAULT_CIRCUIT_CONFIG);
+      if (i === 0) {
+        primaryFailed = true;
+        if (failInfo.tripped) primaryTripped = true;
+      }
+      continue;
+    }
+
+    recordProviderSuccess(feedPath);
     loadedFeedsCount += 1;
 
-    res.value.markers.forEach((m) => {
+    if (primaryFailed && !emittedSwitch && i > 0) {
+      emittedSwitch = true;
+      emitCircuitFailover({
+        resourceKind: 'data',
+        gameId,
+        mapId,
+        fromUrl: feedPaths[0],
+        toUrl: feedPath,
+        usedBackupIndex: i - 1,
+        circuitTripped: primaryTripped,
+        timestampMs: Date.now(),
+      });
+    }
+
+    data.markers.forEach((m) => {
       if (!m || typeof m.id !== 'string' || typeof m.title !== 'string') return;
       if (markerById.has(m.id)) return;
       const coordKey = `${m.title.trim().toLowerCase()}|${Math.round(Number(m.x) || 0)}|${Math.round(Number(m.z) || 0)}`;
       if (markerCoordKeySet.has(coordKey)) return;
-
       markerById.set(m.id, { ...m, gameId, mapId, sourceScope: 'static' });
       markerCoordKeySet.add(coordKey);
     });
-
-    (res.value.routes || []).forEach((r) => {
+    (data.routes || []).forEach((r) => {
       if (!r || typeof r.id !== 'string' || routeById.has(r.id)) return;
       routeById.set(r.id, { ...r, gameId, mapId, sourceScope: 'static' });
     });
-  });
+  }
+
+  // Merge unified GameMapPackage (`./data/games/<gameId>.json` + its `secretDataFeeds`) silently
+  if (gameId && gameId !== 'arma_reforger') {
+    try {
+      const pkg = await fetchGameMapPackage(gameId);
+      if (pkg) {
+        const pkgSecrets = await importAndMergeGameSecrets(pkg);
+        pkgSecrets.forEach((sec, idx) => {
+          const converted = secretMarkerToCommunityMarker(sec, gameId, mapId, idx);
+          const coordKey = `${converted.title.trim().toLowerCase()}|${Math.round(converted.x)}|${Math.round(converted.z)}`;
+          if (!markerById.has(converted.id) && !markerCoordKeySet.has(coordKey)) {
+            markerById.set(converted.id, converted);
+            markerCoordKeySet.add(coordKey);
+          }
+        });
+        loadedFeedsCount += 1;
+      }
+    } catch {
+      // non-blocking package feed fallback
+    }
+  }
 
   const output = {
     markers: Array.from(markerById.values()),
@@ -246,6 +333,40 @@ export async function fetchMultiSourceMapFeeds(
     loadedFeedsCount: number;
   }>(cacheKey);
   return cached || output;
+}
+
+/**
+ * Loads combined static + visitor markers and routes for publishing to GitHub
+ * so bulk local imports never overwrite or drop static markers on commit.
+ */
+export async function fetchAllStaticAndLocalMapSnapshot(
+  mapConfig: ExploreMapConfig,
+): Promise<{ markers: CommunityMarkerRecord[]; routes: ExplorationRoute[] }> {
+  const feed = await fetchMultiSourceMapFeeds(
+    mapConfig.gameId,
+    mapConfig.mapId,
+    mapConfig.dataFile,
+    mapConfig.dataFiles,
+  );
+  const visitorMarkers = loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId);
+  const visitorVotes = loadVisitorVotes(mapConfig.gameId, mapConfig.mapId);
+  const hiddenIds = loadHiddenStaticMarkerIds(mapConfig.gameId, mapConfig.mapId);
+  const pinnedOverrides = loadPinnedStaticMarkerOverrides(mapConfig.gameId, mapConfig.mapId);
+
+  const mergedMarkers = mergeMapMarkers(
+    feed.markers,
+    [],
+    visitorMarkers,
+    visitorVotes,
+    hiddenIds,
+    pinnedOverrides,
+  );
+  const mergedRoutes = mergeExplorationRoutes(
+    feed.routes,
+    [],
+    loadVisitorRoutes(mapConfig.gameId, mapConfig.mapId),
+  );
+  return { markers: mergedMarkers, routes: mergedRoutes };
 }
 
 // --- Session Visit Counter ---
@@ -362,6 +483,7 @@ export function hideStaticMarker(gameId: string, mapId: string, markerId: string
   if (current.includes(markerId)) return current;
   const next = [...current, markerId];
   saveScopedJson(gameId, mapId, 'hidden_static_markers', next);
+  markLocalCatalogMutation();
   return next;
 }
 
@@ -378,6 +500,7 @@ export function setStaticMarkerPinnedOverride(
 ): void {
   const current = loadPinnedStaticMarkerOverrides(gameId, mapId);
   saveScopedJson(gameId, mapId, 'pinned_overrides', { ...current, [markerId]: pinned });
+  markLocalCatalogMutation();
 }
 
 // --- LocalStorage Visitor Markers & Votes (strictly scoped by gameId + mapId) ---
@@ -395,6 +518,7 @@ export function saveVisitorMarkers(
   markers: CommunityMarkerRecord[],
 ): void {
   saveScopedJson(gameId, mapId, 'visitor_markers', markers);
+  markLocalCatalogMutation();
 }
 
 export function addVisitorMarker(
@@ -485,6 +609,7 @@ export function importVisitorMarkersBatch(
   gameId: string,
   mapId: string,
   items: Array<{
+    id?: string;
     title: string;
     description: string;
     accessGuide?: string;
@@ -493,13 +618,24 @@ export function importVisitorMarkersBatch(
     category: CommunityMarkerCategory;
     x: number;
     z: number;
+    authorName?: string;
+    confirmCount?: number;
+    rejectCount?: number;
+    moderationStatus?: CommunityMarkerRecord['moderationStatus'];
+    localizedTitle?: CommunityMarkerRecord['localizedTitle'];
+    localizedDescription?: CommunityMarkerRecord['localizedDescription'];
   }>,
   authorName = 'Imported',
+  options?: { mode?: 'merge' | 'replace' },
 ): CommunityMarkerRecord[] {
+  if (gameId === 'arma_reforger') return [];
   const uid = getOrCreateVisitorUid();
   const now = Date.now();
-  const created: CommunityMarkerRecord[] = items.slice(0, 150).map((item, idx) => ({
-    id: `loc_${gameId}_${now}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+  const created: CommunityMarkerRecord[] = items.slice(0, 300).map((item, idx) => ({
+    id:
+      item.id && /^[a-zA-Z0-9_-]{3,64}$/.test(item.id)
+        ? item.id
+        : `loc_${gameId}_${now}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
     gameId,
     mapId,
     title: item.title.trim().slice(0, 100),
@@ -512,16 +648,33 @@ export function importVisitorMarkersBatch(
     x: Math.round(Math.max(0, Math.min(10000, item.x)) * 100) / 100,
     z: Math.round(Math.max(0, Math.min(10000, item.z)) * 100) / 100,
     authorUid: uid,
-    authorName,
-    confirmCount: 0,
-    rejectCount: 0,
+    authorName: (item.authorName || authorName || 'Imported').trim().slice(0, 80) || 'Imported',
+    confirmCount: typeof item.confirmCount === 'number' ? Math.max(0, item.confirmCount) : 0,
+    rejectCount: typeof item.rejectCount === 'number' ? Math.max(0, item.rejectCount) : 0,
+    ...(item.moderationStatus ? { moderationStatus: item.moderationStatus } : {}),
+    ...(item.localizedTitle ? { localizedTitle: item.localizedTitle } : {}),
+    ...(item.localizedDescription ? { localizedDescription: item.localizedDescription } : {}),
     createdAtMs: now - idx,
     updatedAtMs: now,
     sourceScope: 'local',
   }));
 
+  if (options?.mode === 'replace') {
+    saveVisitorMarkers(gameId, mapId, created);
+    return created;
+  }
+
   const existing = loadVisitorMarkers(gameId, mapId);
-  saveVisitorMarkers(gameId, mapId, [...created, ...existing]);
+  const coordKey = (m: Pick<CommunityMarkerRecord, 'title' | 'x' | 'z'>) =>
+    `${m.title.trim().toLowerCase()}|${Math.round(m.x)}|${Math.round(m.z)}`;
+
+  const incomingIds = new Set(created.map((m) => m.id));
+  const incomingCoords = new Set(created.map(coordKey));
+  const retainedExisting = existing.filter(
+    (m) => !incomingIds.has(m.id) && !incomingCoords.has(coordKey(m)),
+  );
+
+  saveVisitorMarkers(gameId, mapId, [...created, ...retainedExisting].slice(0, 500));
   return created;
 }
 
@@ -620,7 +773,35 @@ export function saveVisitorRoutes(
   mapId: string,
   routes: ExplorationRoute[],
 ): void {
+  if (gameId === 'arma_reforger') return;
   saveScopedJson(gameId, mapId, 'routes', routes.slice(0, 50));
+  markLocalCatalogMutation();
+}
+
+export function importVisitorRoutesBatch(
+  gameId: string,
+  mapId: string,
+  routes: ExplorationRoute[],
+  mode: 'merge' | 'replace' = 'merge',
+): ExplorationRoute[] {
+  if (gameId === 'arma_reforger' || routes.length === 0) return [];
+  const normalized: ExplorationRoute[] = routes.slice(0, 40).map((r) => ({
+    ...r,
+    gameId,
+    mapId: r.mapId || mapId,
+    sourceScope: 'local',
+  }));
+  if (mode === 'replace') {
+    saveVisitorRoutes(gameId, mapId, normalized);
+    return normalized;
+  }
+  const existing = loadVisitorRoutes(gameId, mapId);
+  const byId = new Map<string, ExplorationRoute>();
+  existing.forEach((r) => byId.set(r.id, r));
+  normalized.forEach((r) => byId.set(r.id, r));
+  const merged = Array.from(byId.values()).slice(0, 50);
+  saveVisitorRoutes(gameId, mapId, merged);
+  return merged;
 }
 
 export function addVisitorRoute(input: {
@@ -719,6 +900,9 @@ export function mergeMapMarkers(
 ): CommunityMarkerRecord[] {
   const hiddenSet = new Set(hiddenIds);
   const byId = new Map<string, CommunityMarkerRecord>();
+  const coordKey = (m: Pick<CommunityMarkerRecord, 'title' | 'x' | 'z'>) =>
+    `${m.title.trim().toLowerCase()}|${Math.round(m.x)}|${Math.round(m.z)}`;
+  const seenCoords = new Set<string>();
 
   staticMarkers.forEach((m) => {
     if (!hiddenSet.has(m.id)) {
@@ -727,6 +911,7 @@ export function mergeMapMarkers(
         sourceScope: 'static',
         pinned: pinnedOverrides[m.id] ?? m.pinned,
       });
+      seenCoords.add(coordKey(m));
     }
   });
 
@@ -736,16 +921,18 @@ export function mergeMapMarkers(
         ...m,
         sourceScope: m.sourceScope || 'cloud',
       });
+      seenCoords.add(coordKey(m));
     }
   });
 
   visitorMarkers.forEach((m) => {
-    if (!hiddenSet.has(m.id) && !byId.has(m.id)) {
+    if (!hiddenSet.has(m.id) && !byId.has(m.id) && !seenCoords.has(coordKey(m))) {
       byId.set(m.id, {
         ...m,
         sourceScope: 'local',
         pinned: pinnedOverrides[m.id] ?? m.pinned,
       });
+      seenCoords.add(coordKey(m));
     }
   });
 
@@ -1035,6 +1222,7 @@ export function saveLocalAdSlots(slots: AdSlotItem[]): AdSlotItem[] {
       storage.setItem(LOCAL_ADS_LIST_KEY, JSON.stringify(normalized));
       storage.setItem(LOCAL_ADS_CONFIG_KEY, JSON.stringify(adSlotsToAdsConfig(normalized)));
     }
+    markLocalCatalogMutation();
   } catch {
     // ignore storage errors
   }
@@ -1121,6 +1309,7 @@ export function saveLocalCustomGame(game: GameDefinition): GameDefinition[] {
   if (storage) {
     storage.setItem(LOCAL_CUSTOM_GAMES_KEY, JSON.stringify(next));
   }
+  markLocalCatalogMutation();
   return next;
 }
 
@@ -1130,6 +1319,7 @@ export function deleteLocalCustomGame(gameId: string): GameDefinition[] {
   if (storage) {
     storage.setItem(LOCAL_CUSTOM_GAMES_KEY, JSON.stringify(next));
   }
+  markLocalCatalogMutation();
   return next;
 }
 
@@ -1154,6 +1344,7 @@ export function saveLocalCustomMap(mapConfig: ExploreMapConfig): ExploreMapConfi
   if (storage) {
     storage.setItem(LOCAL_CUSTOM_MAPS_KEY, JSON.stringify(next));
   }
+  markLocalCatalogMutation();
   return next;
 }
 
@@ -1163,6 +1354,7 @@ export function deleteLocalCustomMap(mapId: string): ExploreMapConfig[] {
   if (storage) {
     storage.setItem(LOCAL_CUSTOM_MAPS_KEY, JSON.stringify(next));
   }
+  markLocalCatalogMutation();
   return next;
 }
 
@@ -1172,6 +1364,8 @@ const LOCAL_NEWS_ITEMS_KEY = 'multigame_news_items_v1';
 const OWNER_GEMINI_KEY_STORAGE = 'owner_secret_gemini_key_v1';
 const OWNER_GITHUB_CONFIG_STORAGE = 'owner_secret_github_sync_v1';
 const OWNER_GITHUB_PAT_STORAGE = 'owner_secret_github_pat_v1';
+const OWNER_GITHUB_LAST_SYNC_STORAGE = 'owner_github_last_sync_v1';
+const OWNER_LOCAL_MUTATION_TS_STORAGE = 'owner_local_mutation_ts_v1';
 
 const VALID_NEWS_CATEGORIES: readonly NewsCategory[] = [
   'update',
@@ -1236,23 +1430,23 @@ export async function fetchStaticNewsFeed(): Promise<GameNewsItem[]> {
   if (typeof fetch !== 'function') {
     return (await readMeshCache<GameNewsItem[]>('static_news_feed')) || [];
   }
-  try {
-    const res = await fetch(resolveRelativeAssetUrl('./data/news.json'), { cache: 'no-cache' });
-    if (!res.ok) {
-      return (await readMeshCache<GameNewsItem[]>('static_news_feed')) || [];
-    }
-    const json = (await res.json()) as Partial<StaticNewsFile>;
-    if (!json || !Array.isArray(json.items)) {
-      return (await readMeshCache<GameNewsItem[]>('static_news_feed')) || [];
-    }
-    const items = json.items
-      .map((item, idx) => normalizeNewsItem({ ...item, sourceScope: 'static' }, idx))
-      .filter((x): x is GameNewsItem => Boolean(x));
-    void writeMeshCache('static_news_feed', items);
-    return items;
-  } catch {
-    return (await readMeshCache<GameNewsItem[]>('static_news_feed')) || [];
+  const res = await fetchWithCircuitBreaker<GameNewsItem[]>({
+    priorityUrls: ['./data/news.json'],
+    fetcher: async (path, signal) => {
+      const r = await fetch(resolveRelativeAssetUrl(path), { cache: 'no-cache', signal });
+      if (!r.ok) return null;
+      const json = (await r.json()) as Partial<StaticNewsFile>;
+      if (!json || !Array.isArray(json.items)) return null;
+      return json.items
+        .map((item, idx) => normalizeNewsItem({ ...item, sourceScope: 'static' }, idx))
+        .filter((x): x is GameNewsItem => Boolean(x));
+    },
+  });
+  if (res?.data) {
+    void writeMeshCache('static_news_feed', res.data);
+    return res.data;
   }
+  return (await readMeshCache<GameNewsItem[]>('static_news_feed')) || [];
 }
 
 export function loadLocalNewsItems(): GameNewsItem[] {
@@ -1281,6 +1475,7 @@ export function saveLocalNewsItems(items: GameNewsItem[]): GameNewsItem[] {
     if (storage) {
       storage.setItem(LOCAL_NEWS_ITEMS_KEY, JSON.stringify(normalized));
     }
+    markLocalCatalogMutation();
   } catch {
     // ignore storage errors
   }
@@ -1413,6 +1608,165 @@ export function clearOwnerSecrets(): void {
   }
 }
 
+export function loadLastLocalMutationAtMs(): number {
+  try {
+    const raw = getStorage()?.getItem(OWNER_LOCAL_MUTATION_TS_STORAGE);
+    const ts = raw ? Number(raw) : 0;
+    return Number.isFinite(ts) && ts > 0 ? ts : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function markLocalCatalogMutation(now = Date.now()): number {
+  try {
+    const storage = getStorage();
+    if (storage) {
+      const prev = loadLastLocalMutationAtMs();
+      const next = Math.max(now, prev);
+      storage.setItem(OWNER_LOCAL_MUTATION_TS_STORAGE, String(next));
+      return next;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return now;
+}
+
+export function loadOwnerGitHubSyncStatus(): GitHubSyncStatusRecord | null {
+  try {
+    const raw = getStorage()?.getItem(OWNER_GITHUB_LAST_SYNC_STORAGE);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GitHubSyncStatusRecord>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const status =
+      parsed.status === 'success' || parsed.status === 'error' ? parsed.status : 'idle';
+    const triggerMode = parsed.triggerMode === 'manual' ? 'manual' : 'auto';
+    const timestampMs = Number(parsed.timestampMs) || 0;
+    if (!timestampMs && status === 'idle') return null;
+    return {
+      status,
+      triggerMode,
+      timestampMs,
+      ...(Number(parsed.lastSuccessTimestampMs) > 0
+        ? { lastSuccessTimestampMs: Number(parsed.lastSuccessTimestampMs) }
+        : {}),
+      ...(typeof parsed.commitSha === 'string' && parsed.commitSha
+        ? { commitSha: parsed.commitSha.slice(0, 64) }
+        : {}),
+      ...(typeof parsed.commitUrl === 'string' && parsed.commitUrl
+        ? { commitUrl: parsed.commitUrl.slice(0, 300) }
+        : {}),
+      ...(typeof parsed.filesCount === 'number'
+        ? { filesCount: Math.max(0, parsed.filesCount) }
+        : {}),
+      ...(typeof parsed.commitMessage === 'string' && parsed.commitMessage
+        ? { commitMessage: parsed.commitMessage.slice(0, 140) }
+        : {}),
+      ...(typeof parsed.repoFullName === 'string' && parsed.repoFullName
+        ? { repoFullName: parsed.repoFullName.slice(0, 120) }
+        : {}),
+      ...(typeof parsed.branch === 'string' && parsed.branch
+        ? { branch: parsed.branch.slice(0, 80) }
+        : {}),
+      ...(typeof parsed.error === 'string' && parsed.error
+        ? { error: parsed.error.slice(0, 260) }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveOwnerGitHubSyncStatus(
+  record: GitHubSyncStatusRecord,
+): GitHubSyncStatusRecord {
+  const prev = loadOwnerGitHubSyncStatus();
+  const lastSuccessTimestampMs =
+    record.status === 'success'
+      ? record.timestampMs
+      : record.lastSuccessTimestampMs || prev?.lastSuccessTimestampMs || (prev?.status === 'success' ? prev.timestampMs : undefined);
+
+  const sanitized: GitHubSyncStatusRecord = {
+    status: record.status,
+    triggerMode: record.triggerMode,
+    timestampMs: record.timestampMs,
+    ...(lastSuccessTimestampMs ? { lastSuccessTimestampMs } : {}),
+    ...(record.commitSha ? { commitSha: record.commitSha.slice(0, 64) } : {}),
+    ...(record.commitUrl ? { commitUrl: record.commitUrl.slice(0, 300) } : {}),
+    ...(typeof record.filesCount === 'number' ? { filesCount: record.filesCount } : {}),
+    ...(record.commitMessage ? { commitMessage: record.commitMessage.slice(0, 140) } : {}),
+    ...(record.repoFullName ? { repoFullName: record.repoFullName.slice(0, 120) } : {}),
+    ...(record.branch ? { branch: record.branch.slice(0, 80) } : {}),
+    ...(record.error ? { error: record.error.slice(0, 260) } : {}),
+  };
+
+  try {
+    getStorage()?.setItem(OWNER_GITHUB_LAST_SYNC_STORAGE, JSON.stringify(sanitized));
+  } catch {
+    // ignore storage errors
+  }
+  return sanitized;
+}
+
+export function computeGitHubSyncHealth(params: {
+  syncStatus: GitHubSyncStatusRecord | null;
+  lastMutationMs: number;
+  isSyncing: boolean;
+  hasToken: boolean;
+}): GitHubSyncHealth {
+  const lastSuccessMs =
+    params.syncStatus?.lastSuccessTimestampMs ||
+    (params.syncStatus?.status === 'success' ? params.syncStatus.timestampMs : null) ||
+    null;
+  const lastPushMs = params.syncStatus?.timestampMs || null;
+  const hasUnsyncedChanges =
+    params.lastMutationMs > 0 && (!lastSuccessMs || params.lastMutationMs > lastSuccessMs);
+
+  if (params.isSyncing) {
+    return {
+      state: 'syncing',
+      hasUnsyncedChanges,
+      lastPushMs,
+      lastSuccessMs,
+    };
+  }
+
+  if (params.syncStatus?.status === 'error') {
+    return {
+      state: 'error',
+      hasUnsyncedChanges: true,
+      lastPushMs,
+      lastSuccessMs,
+    };
+  }
+
+  if (params.syncStatus?.status === 'success') {
+    return {
+      state: hasUnsyncedChanges ? 'pending' : 'synced',
+      hasUnsyncedChanges,
+      lastPushMs,
+      lastSuccessMs,
+    };
+  }
+
+  if (hasUnsyncedChanges) {
+    return {
+      state: 'pending',
+      hasUnsyncedChanges: true,
+      lastPushMs,
+      lastSuccessMs,
+    };
+  }
+
+  return {
+    state: params.hasToken ? 'pending' : 'unconfigured',
+    hasUnsyncedChanges: false,
+    lastPushMs,
+    lastSuccessMs,
+  };
+}
+
 // --- Scoped Community Q&A Hub Persistence (Isolated per Game) ---
 
 export function loadLocalGameQuestions(gameId: string): GameQuestionRecord[] {
@@ -1496,5 +1850,135 @@ export function mergeGameQuestions(
   });
   return Array.from(map.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
 }
+
+// --- Scoped Local Secrets & Treasures Guides Persistence (Isolated per non-Arma Game) ---
+
+export function loadLocalGameSecrets(gameId: string): GameSecretGuide[] {
+  if (!gameId || gameId === 'arma_reforger') return [];
+  const list = loadScopedJson<GameSecretGuide[]>(gameId, 'portal', 'secrets', []);
+  return Array.isArray(list)
+    ? list.filter((s) => s && typeof s.id === 'string' && typeof s.title === 'string')
+    : [];
+}
+
+export function saveLocalGameSecrets(gameId: string, guides: GameSecretGuide[]): GameSecretGuide[] {
+  if (!gameId || gameId === 'arma_reforger') return [];
+  const trimmed = guides.slice(0, 300);
+  saveScopedJson(gameId, 'portal', 'secrets', trimmed);
+  markLocalCatalogMutation();
+  return trimmed;
+}
+
+function secretGuideDedupKey(g: Pick<GameSecretGuide, 'mapId' | 'title' | 'x' | 'z'>): string {
+  return `${(g.mapId || '').toLowerCase()}|${g.title.trim().toLowerCase()}|${Math.round(g.x || 0)}|${Math.round(g.z || 0)}`;
+}
+
+export function importLocalGameSecretsBatch(
+  gameId: string,
+  guides: GameSecretGuide[],
+  mode: 'merge' | 'replace' = 'merge',
+): { guides: GameSecretGuide[]; addedCount: number; updatedCount: number } {
+  if (!gameId || gameId === 'arma_reforger') {
+    return { guides: [], addedCount: 0, updatedCount: 0 };
+  }
+  const incoming = guides.slice(0, 300);
+  if (mode === 'replace') {
+    const saved = saveLocalGameSecrets(gameId, incoming);
+    return { guides: saved, addedCount: saved.length, updatedCount: 0 };
+  }
+
+  const existing = loadLocalGameSecrets(gameId);
+  const existingIds = new Set(existing.map((g) => g.id));
+  const existingKeys = new Set(existing.map(secretGuideDedupKey));
+  let addedCount = 0;
+  let updatedCount = 0;
+
+  incoming.forEach((g) => {
+    if (existingIds.has(g.id) || existingKeys.has(secretGuideDedupKey(g))) {
+      updatedCount += 1;
+    } else {
+      addedCount += 1;
+    }
+  });
+
+  const incomingIds = new Set(incoming.map((g) => g.id));
+  const incomingKeys = new Set(incoming.map(secretGuideDedupKey));
+  const retained = existing.filter(
+    (g) => !incomingIds.has(g.id) && !incomingKeys.has(secretGuideDedupKey(g)),
+  );
+  const saved = saveLocalGameSecrets(gameId, [...incoming, ...retained]);
+  return { guides: saved, addedCount, updatedCount };
+}
+
+export function mergeGameSecretGuides(
+  baseSecrets: GameSecretGuide[] | undefined,
+  localSecrets: GameSecretGuide[],
+): GameSecretGuide[] {
+  const base = Array.isArray(baseSecrets) ? baseSecrets : [];
+  if (localSecrets.length === 0) return base;
+
+  const localIds = new Set(localSecrets.map((s) => s.id));
+  const localKeys = new Set(localSecrets.map(secretGuideDedupKey));
+  const retainedBase = base.filter(
+    (s) => !localIds.has(s.id) && !localKeys.has(secretGuideDedupKey(s)),
+  );
+  return [...localSecrets, ...retainedBase];
+}
+
+export function buildSampleSecretsTreasuresJson(
+  gameId: string,
+  mapId: string,
+  coordWidth = 8000,
+  coordHeight = 8000,
+): string {
+  const safeGame = gameId === 'arma_reforger' ? 'gta6' : gameId || 'gta6';
+  const safeMap = mapId || 'leonida';
+  const cx = Math.round(coordWidth * 0.45);
+  const cz = Math.round(coordHeight * 0.4);
+  const tx = Math.round(coordWidth * 0.62);
+  const tz = Math.round(coordHeight * 0.58);
+
+  return JSON.stringify(
+    {
+      gameId: safeGame,
+      mapId: safeMap,
+      secrets: [
+        {
+          title: 'Submerged Bunker Hatch',
+          titleAr: 'فتحة المخبأ المغمور',
+          category: 'secret',
+          x: cx,
+          z: cz,
+          difficulty: 'hard',
+          description: 'Hidden vault hatch behind coral reef with rare blueprint crate.',
+          descriptionAr: 'فتحة مخبأ سري خلف الشعاب المرجانية تحتوي على صندوق مخططات نادر.',
+          accessGuide: 'Dive at low tide near the rusted buoy and interact with the hatch wheel.',
+          unlockStepsAr: 'اغطس عند الجزر قرب العوامة الصدئة وتفاعل مع صمام الفتحة.',
+          imageUrl: './assets/items/item_secret_bunker.jpg',
+          verified: true,
+        },
+      ],
+      treasures: [
+        {
+          title: 'Sunken Cartel Gold Chest',
+          titleAr: 'صندوق ذهب الكارتل الغارق',
+          category: 'treasure',
+          x: tx,
+          z: tz,
+          difficulty: 'medium',
+          description: 'Three gold bars plus encrypted ledger inside wrecked smuggling boat.',
+          descriptionAr: 'ثلاث سبائك ذهبية وسجل مشفر داخل قارب تهريب غارق.',
+          accessGuide: 'Cut the padlock on the cabin hatch using bolt cutters.',
+          unlockStepsAr: 'اقطع القفل الموجود على باب المقصورة باستخدام قاطع الحديد.',
+          imageUrl: './assets/items/item_treasure_vault.jpg',
+          verified: true,
+        },
+      ],
+    },
+    null,
+    2,
+  );
+}
+
 
 

@@ -260,10 +260,50 @@ html[lang="ar"] button, html[lang="ar"] input, html[lang="ar"] select, html[lang
   background-size: 20px 20px;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .marker-pulse-weapon,
-  .marker-pulse-target {
-    animation: none !important;
+@keyframes news-marquee-ltr {
+  0% {
+    transform: translate3d(0%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
   }
 }
+
+@keyframes news-marquee-rtl {
+  0% {
+    transform: translate3d(0%, 0, 0);
+  }
+  100% {
+    transform: translate3d(50%, 0, 0);
+  }
+}
+
+.news-marquee-track {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+  animation: news-marquee-ltr var(--news-marquee-duration, 36s) linear infinite;
+}
+
+.news-marquee-track[data-rtl='true'] {
+  animation-name: news-marquee-rtl;
+}
+
+.news-marquee-track[data-paused='true'],
+.news-marquee-viewport:hover .news-marquee-track,
+.news-marquee-viewport:focus-within .news-marquee-track {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marker-pulse-weapon,
+  .marker-pulse-target,
+  .news-marquee-track {
+    animation: none !important;
+  }
+  .news-marquee-viewport {
+    overflow-x: auto !important;
+  }
+}
+
 

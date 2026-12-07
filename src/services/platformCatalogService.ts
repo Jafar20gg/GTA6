@@ -28,9 +28,11 @@ import {
   GameGenreCategory,
   GameNewsItem,
   GameQuestionRecord,
+  GameSecretGuide,
   GameThemePreset,
   MapBackupSource,
   MapSourceType,
+  PlatformLocale,
   PlatformStats,
   StaticGamesCatalogFile,
   StaticMapFile,
@@ -618,6 +620,7 @@ export function buildStaticGamesCatalogJson(
       isBuiltIn: Boolean(g.isBuiltIn),
       mode: g.mode,
       storageNamespace: g.storageNamespace,
+      ...(g.secrets && g.secrets.length > 0 ? { secrets: g.secrets } : {}),
       ...(g.maps
         ? {
             maps: g.maps.map((m) => ({
@@ -797,6 +800,509 @@ export function parseImportedMarkersJson(
   }
 
   return out;
+}
+
+export type BulkImportCategoryMode = 'auto' | 'secret' | 'treasure';
+
+export interface BulkSecretsTreasuresImportResult {
+  gameId: string;
+  mapId: string;
+  markers: CommunityMarkerRecord[];
+  secretGuides: GameSecretGuide[];
+  routes: ExplorationRoute[];
+  mapConfigPatch?: Partial<ExploreMapConfig>;
+  breakdown: {
+    totalParsed: number;
+    secretsCount: number;
+    treasuresCount: number;
+    mysteriesCount: number;
+    vehiclesCount: number;
+    poiCount: number;
+    guidesCount: number;
+    routesCount: number;
+    skippedCount: number;
+  };
+}
+
+function pickString(obj: Record<string, unknown>, keys: readonly string[]): string {
+  for (const k of keys) {
+    const val = obj[k];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  return '';
+}
+
+function sanitizeSafeMediaUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('..') || trimmed.startsWith('//')) return '';
+  if (/^(https?:\/\/|\.\/|\/|data:image\/(png|jpeg|jpg|webp|gif);base64,)/i.test(trimmed)) {
+    return trimmed.slice(0, 120000);
+  }
+  return '';
+}
+
+function inferBulkCategory(
+  rawItem: Record<string, unknown>,
+  bucketHint: CommunityMarkerCategory,
+  mode: BulkImportCategoryMode,
+): CommunityMarkerCategory {
+  if (mode === 'secret') return 'secret';
+  if (mode === 'treasure') return 'treasure';
+
+  const rawCat = pickString(rawItem, ['category', 'type', 'kind', 'group']).toLowerCase();
+  if (ALLOWED_CATEGORIES.includes(rawCat as CommunityMarkerCategory)) {
+    return rawCat as CommunityMarkerCategory;
+  }
+  if (
+    rawCat.includes('treasure') ||
+    rawCat.includes('chest') ||
+    rawCat.includes('vault') ||
+    rawCat.includes('gold') ||
+    rawCat.includes('loot') ||
+    rawCat.includes('collect') ||
+    rawCat.includes('stash') ||
+    rawCat.includes('cache')
+  ) {
+    return 'treasure';
+  }
+  if (
+    rawCat.includes('vehicle') ||
+    rawCat.includes('car') ||
+    rawCat.includes('boat') ||
+    rawCat.includes('plane') ||
+    rawCat.includes('heli') ||
+    rawCat.includes('bike') ||
+    rawCat.includes('mount')
+  ) {
+    return 'rare_vehicle';
+  }
+  if (
+    rawCat.includes('mystery') ||
+    rawCat.includes('easter') ||
+    rawCat.includes('ufo') ||
+    rawCat.includes('anomaly') ||
+    rawCat.includes('myth') ||
+    rawCat.includes('ghost')
+  ) {
+    return 'mystery';
+  }
+  if (
+    rawCat.includes('poi') ||
+    rawCat.includes('boss') ||
+    rawCat.includes('landmark') ||
+    rawCat.includes('container')
+  ) {
+    return 'container_poi';
+  }
+  if (
+    rawCat.includes('secret') ||
+    rawCat.includes('hidden') ||
+    rawCat.includes('bunker')
+  ) {
+    return 'secret';
+  }
+  return bucketHint;
+}
+
+function extractItemCoordinates(
+  rawItem: Record<string, unknown>,
+  coordWidth: number,
+  coordHeight: number,
+): { x: number; z: number } | null {
+  let rawX: unknown = rawItem.x ?? rawItem.posX ?? rawItem.lng;
+  let rawZ: unknown = rawItem.z ?? rawItem.y ?? rawItem.posZ ?? rawItem.posY ?? rawItem.lat;
+  let isPercent =
+    rawItem.isPercent === true ||
+    rawItem.coordUnit === 'percent' ||
+    rawItem.unit === 'percent';
+
+  if (
+    (rawItem.xPct !== undefined || rawItem.percentX !== undefined) &&
+    (rawItem.zPct !== undefined || rawItem.yPct !== undefined || rawItem.percentY !== undefined)
+  ) {
+    rawX = rawItem.xPct ?? rawItem.percentX;
+    rawZ = rawItem.zPct ?? rawItem.yPct ?? rawItem.percentY;
+    isPercent = true;
+  }
+
+  const nested = rawItem.coords ?? rawItem.coordinates ?? rawItem.position ?? rawItem.pos;
+  if ((rawX === undefined || rawZ === undefined) && nested) {
+    if (Array.isArray(nested) && nested.length >= 2) {
+      rawX = nested[0];
+      rawZ = nested[1];
+    } else if (typeof nested === 'object') {
+      const nObj = nested as Record<string, unknown>;
+      rawX = nObj.x ?? nObj.lng ?? rawX;
+      rawZ = nObj.z ?? nObj.y ?? nObj.lat ?? rawZ;
+      if (nObj.unit === 'percent' || nObj.isPercent === true) {
+        isPercent = true;
+      }
+    }
+  }
+
+  let numX = Number(rawX);
+  let numZ = Number(rawZ);
+  if (!Number.isFinite(numX) || !Number.isFinite(numZ)) {
+    return null;
+  }
+
+  if (isPercent && coordWidth > 0 && coordHeight > 0 && numX >= 0 && numX <= 100 && numZ >= 0 && numZ <= 100) {
+    numX = (numX / 100) * coordWidth;
+    numZ = (numZ / 100) * coordHeight;
+  }
+
+  return {
+    x: Math.round(Math.max(0, Math.min(10000, numX)) * 100) / 100,
+    z: Math.round(Math.max(0, Math.min(10000, numZ)) * 100) / 100,
+  };
+}
+
+function makeImportSlug(input: string): string {
+  const cleaned = input.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  return cleaned ? cleaned.slice(0, 28) : 'entry';
+}
+
+export function parseBulkSecretsAndTreasuresJson(
+  rawText: string,
+  options: {
+    defaultGameId: string;
+    defaultMapId: string;
+    coordWidth?: number;
+    coordHeight?: number;
+    categoryMode?: BulkImportCategoryMode;
+    authorName?: string;
+    nowMs?: number;
+  },
+): BulkSecretsTreasuresImportResult {
+  const parsed = JSON.parse(rawText) as unknown;
+  if (!parsed || (typeof parsed !== 'object' && !Array.isArray(parsed))) {
+    throw new Error('Invalid JSON: expected an array or game secrets/treasures object.');
+  }
+
+  const rootObj = !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  const nestedGame =
+    rootObj?.game && typeof rootObj.game === 'object'
+      ? (rootObj.game as Record<string, unknown>)
+      : null;
+
+  const resolvedGameId = (
+    pickString(rootObj || {}, ['gameId']) ||
+    pickString(nestedGame || {}, ['id', 'gameId']) ||
+    options.defaultGameId
+  )
+    .trim()
+    .slice(0, 48);
+
+  if (!resolvedGameId || resolvedGameId === 'arma_reforger') {
+    throw new Error('Arma Reforger tactical workspace is isolated and cannot be targeted by bulk map imports.');
+  }
+
+  const rootMapConfig =
+    rootObj?.mapConfig && typeof rootObj.mapConfig === 'object'
+      ? (rootObj.mapConfig as Record<string, unknown>)
+      : null;
+
+  const resolvedMapId = (
+    pickString(rootObj || {}, ['mapId']) ||
+    pickString(rootMapConfig || {}, ['mapId']) ||
+    options.defaultMapId
+  )
+    .trim()
+    .slice(0, 48);
+
+  if (!resolvedMapId) {
+    throw new Error('Target map ID is required for bulk Secrets & Treasures import.');
+  }
+
+  const coordWidth = Number(rootMapConfig?.coordWidth) || options.coordWidth || 8000;
+  const coordHeight = Number(rootMapConfig?.coordHeight) || options.coordHeight || 8000;
+  const categoryMode: BulkImportCategoryMode = options.categoryMode || 'auto';
+  const now = options.nowMs || Date.now();
+  const authorName = (options.authorName || 'Atlas Importer').trim().slice(0, 60) || 'Atlas Importer';
+
+  const buckets: Array<{ list: unknown[]; hint: CommunityMarkerCategory }> = [];
+  if (Array.isArray(parsed)) {
+    buckets.push({ list: parsed, hint: 'secret' });
+  } else if (rootObj) {
+    if (Array.isArray(rootObj.secrets)) buckets.push({ list: rootObj.secrets, hint: 'secret' });
+    if (Array.isArray(rootObj.treasures)) buckets.push({ list: rootObj.treasures, hint: 'treasure' });
+    if (Array.isArray(rootObj.mysteries)) buckets.push({ list: rootObj.mysteries, hint: 'mystery' });
+    if (Array.isArray(rootObj.vehicles)) buckets.push({ list: rootObj.vehicles, hint: 'rare_vehicle' });
+    if (Array.isArray(rootObj.rareVehicles)) buckets.push({ list: rootObj.rareVehicles, hint: 'rare_vehicle' });
+    if (Array.isArray(rootObj.pois)) buckets.push({ list: rootObj.pois, hint: 'container_poi' });
+    if (Array.isArray(rootObj.markers)) buckets.push({ list: rootObj.markers, hint: 'secret' });
+    if (Array.isArray(rootObj.locations)) buckets.push({ list: rootObj.locations, hint: 'secret' });
+    if (Array.isArray(rootObj.items)) buckets.push({ list: rootObj.items, hint: 'secret' });
+    if (Array.isArray(rootObj.data)) buckets.push({ list: rootObj.data, hint: 'secret' });
+    if (nestedGame && Array.isArray(nestedGame.secrets)) {
+      buckets.push({ list: nestedGame.secrets, hint: 'secret' });
+    }
+  }
+
+  if (buckets.length === 0) {
+    throw new Error(
+      'Invalid JSON structure: expected an array or keys like secrets, treasures, markers, locations, or items.',
+    );
+  }
+
+  const markers: CommunityMarkerRecord[] = [];
+  const secretGuides: GameSecretGuide[] = [];
+  const markerCoordDedup = new Set<string>();
+  const guideKeyDedup = new Set<string>();
+
+  let skippedCount = 0;
+  let secretsCount = 0;
+  let treasuresCount = 0;
+  let mysteriesCount = 0;
+  let vehiclesCount = 0;
+  let poiCount = 0;
+
+  let seqIdx = 0;
+  for (const bucket of buckets) {
+    for (const entry of bucket.list) {
+      if (markers.length >= 300 && secretGuides.length >= 300) break;
+      if (!entry || typeof entry !== 'object') {
+        skippedCount += 1;
+        continue;
+      }
+
+      const raw = entry as Record<string, unknown>;
+      const inlineTitleObj =
+        raw.title && typeof raw.title === 'object'
+          ? (raw.title as Partial<Record<PlatformLocale, string>>)
+          : undefined;
+      const inlineDescObj =
+        raw.description && typeof raw.description === 'object'
+          ? (raw.description as Partial<Record<PlatformLocale, string>>)
+          : undefined;
+      const localizedTitleObj =
+        raw.localizedTitle && typeof raw.localizedTitle === 'object'
+          ? (raw.localizedTitle as Partial<Record<PlatformLocale, string>>)
+          : inlineTitleObj;
+      const localizedDescObj =
+        raw.localizedDescription && typeof raw.localizedDescription === 'object'
+          ? (raw.localizedDescription as Partial<Record<PlatformLocale, string>>)
+          : inlineDescObj;
+
+      const title = (
+        pickString(raw, ['title', 'name', 'label', 'titleEn']) ||
+        (typeof localizedTitleObj?.en === 'string' ? localizedTitleObj.en.trim() : '') ||
+        pickString(raw, ['titleAr']) ||
+        (typeof localizedTitleObj?.ar === 'string' ? localizedTitleObj.ar.trim() : '')
+      ).slice(0, 100);
+
+      const titleAr = (
+        pickString(raw, ['titleAr', 'nameAr']) ||
+        (typeof localizedTitleObj?.ar === 'string' ? localizedTitleObj.ar.trim() : '') ||
+        title
+      ).slice(0, 100);
+
+      if (title.length < 2) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const description = (
+        pickString(raw, ['description', 'whatsHere', 'summary', 'desc', 'details', 'descriptionEn']) ||
+        (typeof localizedDescObj?.en === 'string' ? localizedDescObj.en.trim() : '') ||
+        pickString(raw, ['descriptionAr'])
+      ).slice(0, 600);
+
+      const descriptionAr = (
+        pickString(raw, ['descriptionAr', 'whatsHereAr', 'summaryAr']) ||
+        (typeof localizedDescObj?.ar === 'string' ? localizedDescObj.ar.trim() : '') ||
+        description
+      ).slice(0, 600);
+
+      const specialtyStr = pickString(raw, ['specialty', 'region', 'badge']).slice(0, 140);
+      const accessGuide = (
+        pickString(raw, [
+          'accessGuide',
+          'unlockSteps',
+          'howToGet',
+          'guide',
+          'instructions',
+          'access',
+          'unlockStepsEn',
+        ]) || specialtyStr
+      ).slice(0, 500);
+
+      const unlockStepsAr = (
+        pickString(raw, ['unlockStepsAr', 'accessGuideAr', 'howToGetAr']) ||
+        specialtyStr ||
+        accessGuide
+      ).slice(0, 500);
+
+      const coords = extractItemCoordinates(raw, coordWidth, coordHeight);
+      if (!coords && !accessGuide && !description) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const itemMapId = (pickString(raw, ['mapId']) || resolvedMapId).slice(0, 48);
+      const category = inferBulkCategory(raw, bucket.hint, categoryMode);
+      const imageUrl = sanitizeSafeMediaUrl(raw.imageUrl ?? raw.image ?? raw.thumbnail ?? raw.img);
+      const difficultyRaw = pickString(raw, ['difficulty']).toLowerCase();
+      const difficulty: GameSecretGuide['difficulty'] =
+        difficultyRaw === 'easy' || difficultyRaw === 'hard' ? difficultyRaw : 'medium';
+      const verified = raw.verified === true || raw.moderationStatus === 'verified';
+      const pinned = Boolean(raw.pinned) || category === 'treasure' || verified;
+
+      const rawId = pickString(raw, ['id']);
+      const baseSlug = makeImportSlug(title);
+      const markerId =
+        rawId && /^[a-zA-Z0-9_-]{3,64}$/.test(rawId)
+          ? rawId
+          : `imp_${resolvedGameId}_${itemMapId}_${baseSlug}_${seqIdx}`;
+
+      const finalX = coords ? coords.x : Math.round(coordWidth / 2);
+      const finalZ = coords ? coords.z : Math.round(coordHeight / 2);
+
+      if (coords) {
+        const coordKey = `${itemMapId}|${title.toLowerCase()}|${Math.round(finalX)}|${Math.round(finalZ)}`;
+        if (!markerCoordDedup.has(coordKey)) {
+          markerCoordDedup.add(coordKey);
+          const mergedLocalizedTitle: Partial<Record<PlatformLocale, string>> = {
+            ...(localizedTitleObj || {}),
+            en: title,
+            ar: titleAr,
+          };
+          const mergedLocalizedDesc: Partial<Record<PlatformLocale, string>> = {
+            ...(localizedDescObj || {}),
+            en: description,
+            ar: descriptionAr,
+          };
+
+          markers.push({
+            id: markerId,
+            gameId: resolvedGameId,
+            mapId: itemMapId,
+            title,
+            description,
+            ...(accessGuide ? { accessGuide } : {}),
+            ...(imageUrl ? { imageUrl } : {}),
+            pinned,
+            tipsCount: 0,
+            category,
+            x: finalX,
+            z: finalZ,
+            authorUid: 'admin_bulk_importer',
+            authorName: pickString(raw, ['authorName']) || authorName,
+            confirmCount: verified ? 5 : 1,
+            rejectCount: 0,
+            ...(verified ? { moderationStatus: 'verified' as const } : {}),
+            localizedTitle: mergedLocalizedTitle,
+            localizedDescription: mergedLocalizedDesc,
+            createdAtMs: now - seqIdx,
+            updatedAtMs: now,
+            sourceScope: 'local',
+          });
+        }
+      }
+
+      const guideKey = `${itemMapId}|${title.toLowerCase()}|${Math.round(finalX)}|${Math.round(finalZ)}`;
+      if (!guideKeyDedup.has(guideKey)) {
+        guideKeyDedup.add(guideKey);
+        secretGuides.push({
+          id: markerId.startsWith('sec_') ? markerId : `sec_${markerId}`,
+          title,
+          titleAr,
+          description,
+          descriptionAr,
+          unlockSteps: accessGuide,
+          unlockStepsAr,
+          ...(imageUrl ? { imageUrl } : {}),
+          difficulty,
+          category,
+          mapId: itemMapId,
+          x: finalX,
+          z: finalZ,
+          ...(verified ? { verified: true } : {}),
+        });
+      }
+
+      if (category === 'treasure') treasuresCount += 1;
+      else if (category === 'mystery') mysteriesCount += 1;
+      else if (category === 'rare_vehicle') vehiclesCount += 1;
+      else if (category === 'container_poi') poiCount += 1;
+      else secretsCount += 1;
+
+      seqIdx += 1;
+    }
+  }
+
+  const routes: ExplorationRoute[] = [];
+  if (rootObj && Array.isArray(rootObj.routes)) {
+    rootObj.routes.slice(0, 40).forEach((rawRoute, idx) => {
+      if (!rawRoute || typeof rawRoute !== 'object') return;
+      const r = rawRoute as Record<string, unknown>;
+      const rTitle = pickString(r, ['title', 'name']).slice(0, 90);
+      if (rTitle.length < 2) return;
+      const markerIds = Array.isArray(r.markerIds)
+        ? r.markerIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).slice(0, 8)
+        : [];
+      const rId = pickString(r, ['id']);
+      routes.push({
+        id: rId && /^[a-zA-Z0-9_-]{3,64}$/.test(rId) ? rId : `rt_imp_${resolvedGameId}_${now}_${idx}`,
+        gameId: resolvedGameId,
+        mapId: (pickString(r, ['mapId']) || resolvedMapId).slice(0, 48),
+        title: rTitle,
+        description: pickString(r, ['description', 'summary']).slice(0, 280),
+        markerIds,
+        authorUid: 'admin_bulk_importer',
+        authorName,
+        createdAtMs: now - idx,
+        sourceScope: 'local',
+      });
+    });
+  }
+
+  if (markers.length === 0 && secretGuides.length === 0 && routes.length === 0) {
+    throw new Error('No valid Secrets or Treasures entries found in the uploaded JSON.');
+  }
+
+  let mapConfigPatch: Partial<ExploreMapConfig> | undefined;
+  if (rootMapConfig) {
+    const patch: Partial<ExploreMapConfig> = {};
+    const mName = pickString(rootMapConfig, ['name']);
+    const mNameAr = pickString(rootMapConfig, ['nameAr']);
+    const mDesc = pickString(rootMapConfig, ['description']);
+    const mDescAr = pickString(rootMapConfig, ['descriptionAr']);
+    const mImg = sanitizeSafeMediaUrl(rootMapConfig.imageUrl);
+    if (mName) patch.name = mName.slice(0, 80);
+    if (mNameAr) patch.nameAr = mNameAr.slice(0, 80);
+    if (mDesc) patch.description = mDesc.slice(0, 400);
+    if (mDescAr) patch.descriptionAr = mDescAr.slice(0, 400);
+    if (mImg) patch.imageUrl = mImg;
+    if (Number(rootMapConfig.coordWidth) > 0) patch.coordWidth = Number(rootMapConfig.coordWidth);
+    if (Number(rootMapConfig.coordHeight) > 0) patch.coordHeight = Number(rootMapConfig.coordHeight);
+    if (Object.keys(patch).length > 0) {
+      mapConfigPatch = patch;
+    }
+  }
+
+  return {
+    gameId: resolvedGameId,
+    mapId: resolvedMapId,
+    markers,
+    secretGuides,
+    routes,
+    ...(mapConfigPatch ? { mapConfigPatch } : {}),
+    breakdown: {
+      totalParsed: Math.max(markers.length, secretGuides.length),
+      secretsCount,
+      treasuresCount,
+      mysteriesCount,
+      vehiclesCount,
+      poiCount,
+      guidesCount: secretGuides.length,
+      routesCount: routes.length,
+      skippedCount,
+    },
+  };
 }
 
 /**

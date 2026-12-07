@@ -200,6 +200,7 @@ export interface PlatformStrings {
   pillar4Desc: string;
   footerIsolationNote: string;
   ownerPanelLabel: string;
+  adminBtnLabel: string;
   newsSectionTitle: string;
   newsSectionSubtitle: string;
   newsAllGames: string;
@@ -348,6 +349,13 @@ export interface PlatformStrings {
   secretsUnlockSteps: string;
   secretsEmpty: string;
   secretsVerifiedTag: string;
+  secretsWhatsHere: string;
+  secretsCategoryAll: string;
+  newsReadBrief: string;
+  newsGoToSecrets: string;
+  newsHeadlinesTitle: string;
+  newsPauseScroll: string;
+  newsResumeScroll: string;
   // Settings & Optimization Tab
   settingsTitle: string;
   settingsSubtitle: string;
@@ -376,6 +384,7 @@ export interface PlatformStrings {
   qaCooldownNotice: string;
   // Zero-Error Failover & AI Moderation
   failoverActiveNotice: string;
+  circuitSwitchNotice: string;
   moderationPendingNotice: string;
   moderationVerifiedNotice: string;
 }
@@ -404,6 +413,7 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     pillar4Desc: 'تحويل صامت للمصادر البديلة عند تعطل الرابط مع تحقق جماعي وحذف فوري للمشاركات الوهمية عند -3.',
     footerIsolationNote: 'بيانات كل لعبة وخريطة محفوظة بشكل معزول تماماً',
     ownerPanelLabel: 'لوحة تحكم المالك',
+    adminBtnLabel: 'لوحة الأدمن',
     newsSectionTitle: 'آخر أخبار وأحداث الألعاب',
     newsSectionSubtitle: 'تحديثات الخرائط، المواقع السرية الجديدة، والأحداث الجارية',
     newsAllGames: 'كل الألعاب',
@@ -548,6 +558,13 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     secretsUnlockSteps: 'خطوات الفتح والوصول',
     secretsEmpty: 'لا توجد أسرار مطابقة لبحثك حالياً.',
     secretsVerifiedTag: 'موثّق',
+    secretsWhatsHere: 'شنو موجود هنا؟',
+    secretsCategoryAll: 'كل التصنيفات',
+    newsReadBrief: 'تفاصيل الخبر',
+    newsGoToSecrets: 'استعراض الأسرار والمركبات',
+    newsHeadlinesTitle: 'عناوين الأخبار',
+    newsPauseScroll: 'إيقاف التمرير',
+    newsResumeScroll: 'تشغيل التمرير',
     settingsTitle: 'أفضل إعدادات الأداء والحساسية',
     settingsSubtitle: 'قوالب محسّنة لأعلى إطارات أو أفضل جودة أو أجهزة الكونسول والأجهزة الضعيفة',
     settingsPresetMaxFps: 'أعلى إطارات (FPS)',
@@ -573,6 +590,7 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     qaEmpty: 'لا توجد استفسارات بعد. كن أول من يطرح سؤالاً!',
     qaCooldownNotice: 'انتظر بضع ثوانٍ قبل إرسال سؤال جديد.',
     failoverActiveNotice: 'تم التبديل تلقائياً إلى الخريطة التفاعلية المحلية لضمان استقرار التشغيل.',
+    circuitSwitchNotice: 'تم التبديل تلقائياً إلى مصدر بديل موثوق.',
     moderationPendingNotice: 'تم إرسال الموقع بنجاح ووُضع في قائمة المراجعة الذكية لكونه على الحافة أو مختصر الوصف.',
     moderationVerifiedNotice: 'اجتاز الموقع فحص الجودة الآلي وهو ظاهر الآن على الخريطة.',
   },
@@ -599,6 +617,7 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     pillar4Desc: 'Seamless silent failover across backup map URLs and JSON feeds, with spam removal at -3 rejections.',
     footerIsolationNote: 'Every game and map maintains strictly isolated workspace storage.',
     ownerPanelLabel: 'Owner Control Panel',
+    adminBtnLabel: 'Admin Panel',
     newsSectionTitle: 'Latest Game News & Events',
     newsSectionSubtitle: 'Fresh map updates, newly discovered secrets, and active community events',
     newsAllGames: 'All Games',
@@ -743,6 +762,13 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     secretsUnlockSteps: 'Unlock & Access Steps',
     secretsEmpty: 'No secrets match your current filter.',
     secretsVerifiedTag: 'Verified',
+    secretsWhatsHere: "What's Here",
+    secretsCategoryAll: 'All Types',
+    newsReadBrief: 'Quick Brief',
+    newsGoToSecrets: 'Open Secrets & Vehicles',
+    newsHeadlinesTitle: 'News Headlines',
+    newsPauseScroll: 'Pause scroll',
+    newsResumeScroll: 'Resume scroll',
     settingsTitle: 'Recommended Settings & Performance',
     settingsSubtitle: 'Balanced configurations for competitive frame rates, best visuals, console, or low-spec PCs',
     settingsPresetMaxFps: 'Max FPS',
@@ -768,6 +794,7 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     qaEmpty: 'No questions yet for this game. Ask the first one!',
     qaCooldownNotice: 'Please wait a few seconds before posting again.',
     failoverActiveNotice: 'Auto-switched to high-res local interactive map to guarantee zero-404 stability.',
+    circuitSwitchNotice: 'Switched silently to verified backup source.',
     moderationPendingNotice: 'Location submitted and queued for smart review (map edge or brief description).',
     moderationVerifiedNotice: 'Location passed automated quality checks and is now live on the map.',
   },
@@ -794,6 +821,7 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     pillar4Desc: 'Bascule silencieuse vers les sources de secours et suppression automatique des faux marqueurs à -3 votes.',
     footerIsolationNote: 'Chaque jeu et chaque carte conserve un stockage strictement isolé.',
     ownerPanelLabel: 'Panneau Propriétaire',
+    adminBtnLabel: 'Admin',
     newsSectionTitle: 'Dernières Actualités & Événements',
     newsSectionSubtitle: 'Mises à jour de cartes, nouveaux secrets et événements en cours',
     newsAllGames: 'Tous les jeux',
@@ -938,6 +966,13 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     secretsUnlockSteps: 'Étapes d’accès',
     secretsEmpty: 'Aucun secret trouvé pour ce filtre.',
     secretsVerifiedTag: 'Vérifié',
+    secretsWhatsHere: "Ce qu'on y trouve",
+    secretsCategoryAll: 'Tous types',
+    newsReadBrief: 'Aperçu rapide',
+    newsGoToSecrets: 'Voir Secrets & Véhicules',
+    newsHeadlinesTitle: 'Titres d’actualité',
+    newsPauseScroll: 'Mettre en pause',
+    newsResumeScroll: 'Reprendre',
     settingsTitle: 'Paramètres Optimaux & Performance',
     settingsSubtitle: 'Profils optimisés pour FPS max, graphismes ultra, console ou PC modeste',
     settingsPresetMaxFps: 'FPS Max',
@@ -963,6 +998,7 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     qaEmpty: 'Aucune question pour le moment. Soyez le premier !',
     qaCooldownNotice: 'Veuillez patienter quelques secondes avant de publier.',
     failoverActiveNotice: 'Bascule automatique vers la carte locale haute résolution pour éviter toute erreur 404.',
+    circuitSwitchNotice: 'Bascule silencieuse vers une source de secours fiable.',
     moderationPendingNotice: 'Lieu envoyé en file de révision intelligente (bord de carte ou description courte).',
     moderationVerifiedNotice: 'Lieu validé par le contrôle automatique et affiché sur la carte.',
   },
@@ -989,6 +1025,7 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     pillar4Desc: 'Cambio silencioso entre fuentes de respaldo y eliminación automática de spam al llegar a -3 rechazos.',
     footerIsolationNote: 'Cada juego y mapa mantiene su almacenamiento estrictamente aislado.',
     ownerPanelLabel: 'Panel del Propietario',
+    adminBtnLabel: 'Admin',
     newsSectionTitle: 'Últimas Noticias y Eventos',
     newsSectionSubtitle: 'Actualizaciones de mapas, nuevos secretos y eventos activos',
     newsAllGames: 'Todos los juegos',
@@ -1133,6 +1170,13 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     secretsUnlockSteps: 'Pasos para acceder',
     secretsEmpty: 'No hay secretos que coincidan con el filtro.',
     secretsVerifiedTag: 'Verificado',
+    secretsWhatsHere: 'Qué hay aquí',
+    secretsCategoryAll: 'Todos',
+    newsReadBrief: 'Resumen rápido',
+    newsGoToSecrets: 'Ver Secretos y Vehículos',
+    newsHeadlinesTitle: 'Titulares',
+    newsPauseScroll: 'Pausar desplazamiento',
+    newsResumeScroll: 'Reanudar desplazamiento',
     settingsTitle: 'Ajustes Recomendados y Rendimiento',
     settingsSubtitle: 'Perfiles optimizados para máximo FPS, mejor calidad visual, consola o PC básico',
     settingsPresetMaxFps: 'Máximo FPS',
@@ -1158,6 +1202,7 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     qaEmpty: 'Aún no hay preguntas para este juego. ¡Sé el primero!',
     qaCooldownNotice: 'Espera unos segundos antes de volver a publicar.',
     failoverActiveNotice: 'Cambio automático a mapa interactivo local para garantizar cero errores 404.',
+    circuitSwitchNotice: 'Cambio silencioso a una fuente de respaldo fiable.',
     moderationPendingNotice: 'Ubicación enviada a revisión inteligente (borde del mapa o descripción breve).',
     moderationVerifiedNotice: 'La ubicación pasó el control automático y ya es visible en el mapa.',
   },
@@ -1184,6 +1229,7 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     pillar4Desc: 'Kaynak başarısız olduğunda sessiz yedek geçiş ve -3 olumsuz oyda otomatik spam temizliği.',
     footerIsolationNote: 'Her oyun ve harita verisi tamamen izole şekilde saklanır.',
     ownerPanelLabel: 'Yönetici Paneli',
+    adminBtnLabel: 'Yönetici',
     newsSectionTitle: 'Son Oyun Haberleri ve Etkinlikler',
     newsSectionSubtitle: 'Yeni harita güncellemeleri, gizli noktalar ve güncel etkinlikler',
     newsAllGames: 'Tüm Oyunlar',
@@ -1328,6 +1374,13 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     secretsUnlockSteps: 'Erişim Adımları',
     secretsEmpty: 'Mevcut filtreye uyan sır bulunamadı.',
     secretsVerifiedTag: 'Doğrulandı',
+    secretsWhatsHere: 'Burada Ne Var?',
+    secretsCategoryAll: 'Tüm Türler',
+    newsReadBrief: 'Hızlı Özet',
+    newsGoToSecrets: 'Sırlar ve Araçları Aç',
+    newsHeadlinesTitle: 'Haber Başlıkları',
+    newsPauseScroll: 'Kaydırmayı duraklat',
+    newsResumeScroll: 'Kaydırmayı sürdür',
     settingsTitle: 'Önerilen Ayarlar ve Performans',
     settingsSubtitle: 'Maksimum FPS, en yüksek görsel kalite, konsol veya düşük sistem için hazır profiller',
     settingsPresetMaxFps: 'Maksimum FPS',
@@ -1353,6 +1406,7 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
     qaEmpty: 'Bu oyun için henüz soru yok. İlk soruyu siz sorun!',
     qaCooldownNotice: 'Yeni soru göndermeden önce birkaç saniye bekleyin.',
     failoverActiveNotice: '404 hatasını önlemek için yüksek çözünürlüklü yerel etkileşimli haritaya geçildi.',
+    circuitSwitchNotice: 'Yedek kaynağa sessizce geçildi.',
     moderationPendingNotice: 'Nokta akıllı inceleme kuyruğuna alındı (harita kenarı veya kısa açıklama).',
     moderationVerifiedNotice: 'Nokta otomatik kalite kontrolünden geçti ve haritada yayında.',
   },

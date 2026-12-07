@@ -213,6 +213,12 @@ export async function publishRepoFilesAtomically(
   }
 }
 
+export interface MapBundlePayload {
+  mapConfig: ExploreMapConfig;
+  markers: CommunityMarkerRecord[];
+  routes?: ExplorationRoute[];
+}
+
 export interface BundlePublishInput {
   settings: GitHubSyncSettings;
   token: string;
@@ -221,11 +227,8 @@ export interface BundlePublishInput {
   adsConfig?: AdsConfig;
   adSlots?: AdSlotItem[];
   newsItems?: GameNewsItem[];
-  changedMap?: {
-    mapConfig: ExploreMapConfig;
-    markers: CommunityMarkerRecord[];
-    routes?: ExplorationRoute[];
-  } | null;
+  changedMap?: MapBundlePayload | null;
+  changedMaps?: MapBundlePayload[];
   commitMessage?: string;
 }
 
@@ -236,6 +239,7 @@ export function toPublicRepoJsonPath(relativeOrDataPath: string): string {
 
 export function buildPlatformPublishFiles(input: Omit<BundlePublishInput, 'settings' | 'token' | 'commitMessage'>): RepoFilePayload[] {
   const files: RepoFilePayload[] = [];
+  const seenPaths = new Set<string>();
   const effectiveAdsConfig =
     input.adSlots && input.adSlots.length > 0
       ? adSlotsToAdsConfig(input.adSlots)
@@ -250,26 +254,37 @@ export function buildPlatformPublishFiles(input: Omit<BundlePublishInput, 'setti
       input.adSlots,
     ),
   });
+  seenPaths.add('public/data/games.json');
 
   if (input.newsItems) {
     files.push({
       path: 'public/data/news.json',
       content: buildStaticNewsJson(input.newsItems),
     });
+    seenPaths.add('public/data/news.json');
   }
 
-  if (input.changedMap && input.changedMap.mapConfig.gameId !== 'arma_reforger') {
+  const mapPayloads: MapBundlePayload[] = [
+    ...(input.changedMap ? [input.changedMap] : []),
+    ...(Array.isArray(input.changedMaps) ? input.changedMaps : []),
+  ];
+
+  for (const payload of mapPayloads) {
+    if (!payload || payload.mapConfig.gameId === 'arma_reforger') continue;
     const mapJsonPath = getStaticMapJsonPath(
-      input.changedMap.mapConfig.gameId,
-      input.changedMap.mapConfig.mapId,
-      input.changedMap.mapConfig.dataFile,
+      payload.mapConfig.gameId,
+      payload.mapConfig.mapId,
+      payload.mapConfig.dataFile,
     );
+    const repoPath = toPublicRepoJsonPath(mapJsonPath);
+    if (seenPaths.has(repoPath)) continue;
+    seenPaths.add(repoPath);
     files.push({
-      path: toPublicRepoJsonPath(mapJsonPath),
+      path: repoPath,
       content: buildStaticMapFileJson(
-        input.changedMap.mapConfig,
-        input.changedMap.markers,
-        input.changedMap.routes,
+        payload.mapConfig,
+        payload.markers,
+        payload.routes,
       ),
     });
   }

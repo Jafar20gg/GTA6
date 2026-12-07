@@ -86,6 +86,15 @@ import {
   resolveBestMapSourceWithFallback,
   validateMarkerImageUrl,
 } from '../services/mapImageService';
+import {
+  emitCircuitFailover,
+  recordProviderFailure,
+  recordProviderSuccess,
+} from '../services/multiSourceService';
+import {
+  fetchGameMapPackage,
+  mergePackageIntoMapConfig,
+} from '../services/silentMapImporter';
 import { resolveActiveBackendProvider } from '../config/backendConfig';
 import {
   addVisitorMarker,
@@ -571,8 +580,12 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         }
         if (cancelled) return;
 
+        const pkg = await fetchGameMapPackage(mapConfig.gameId);
+        if (cancelled) return;
+        const effectiveMapCfg = mergePackageIntoMapConfig(mapConfig, pkg);
+
         const bestSource = await resolveBestMapSourceWithFallback(
-          mapConfig,
+          effectiveMapCfg,
           resolveRelativeAssetUrl,
           primaryResolved,
         );
@@ -637,6 +650,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
 
           tileLayer.on('tileload', () => {
             loadedTiles += 1;
+            recordProviderSuccess(resolvedUrl);
             if (!cancelled) setImageReady(true);
           });
           tileLayer.on('load', () => {
@@ -645,8 +659,26 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           tileLayer.on('tileerror', () => {
             failedTiles += 1;
             if (!cancelled && loadedTiles === 0 && failedTiles >= 6) {
-              setImageFailed(true);
-              setSourceErrorMsg(resolvedUrl);
+              recordProviderFailure(resolvedUrl);
+              const safeImg = resolveRelativeAssetUrl(mapConfig.imageUrl || './assets/maps/urban_grid.jpg');
+              if (safeImg && safeImg !== resolvedUrl) {
+                emitCircuitFailover({
+                  resourceKind: 'map',
+                  gameId: mapConfig.gameId,
+                  mapId: mapConfig.mapId,
+                  fromUrl: resolvedUrl,
+                  toUrl: safeImg,
+                  usedBackupIndex: 0,
+                  circuitTripped: true,
+                  timestampMs: Date.now(),
+                });
+                map.removeLayer(tileLayer);
+                L.imageOverlay(safeImg, bounds, { interactive: false }).addTo(map);
+                setImageReady(true);
+              } else {
+                setImageFailed(true);
+                setSourceErrorMsg(resolvedUrl);
+              }
             }
           });
           fallbackTimer = setTimeout(() => {
@@ -663,12 +695,34 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           }
 
           overlay.on('load', () => {
+            recordProviderSuccess(resolvedUrl);
             if (!cancelled) setImageReady(true);
           });
           overlay.on('error', () => {
             if (!cancelled) {
-              setImageFailed(true);
-              setSourceErrorMsg(resolvedUrl);
+              recordProviderFailure(resolvedUrl);
+              const fallbackLocal = resolveRelativeAssetUrl(
+                activeGame?.genre === 'action_rpg'
+                  ? './assets/maps/medieval_continent.jpg'
+                  : './assets/maps/urban_grid.jpg',
+              );
+              if (fallbackLocal && fallbackLocal !== resolvedUrl) {
+                emitCircuitFailover({
+                  resourceKind: 'map',
+                  gameId: mapConfig.gameId,
+                  mapId: mapConfig.mapId,
+                  fromUrl: resolvedUrl,
+                  toUrl: fallbackLocal,
+                  usedBackupIndex: 0,
+                  circuitTripped: true,
+                  timestampMs: Date.now(),
+                });
+                overlay.setUrl(fallbackLocal);
+                setImageReady(true);
+              } else {
+                setImageFailed(true);
+                setSourceErrorMsg(resolvedUrl);
+              }
             }
           });
         }

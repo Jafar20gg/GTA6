@@ -16,6 +16,7 @@ import {
   ThumbsUp,
 } from 'lucide-react';
 import {
+  CommunityMarkerCategory,
   CommunityMarkerRecord,
   GameDefinition,
   GameNewsItem,
@@ -33,7 +34,9 @@ import {
 } from '../i18n/platformI18n';
 import { checkBrowserSubmissionRateLimit } from '../services/aiModeratorService';
 import { getMarkerVerificationStatus } from '../services/gameIsolation';
+import { resolveRelativeAssetUrl } from '../services/staticDataService';
 import { NewsFeedSection } from './NewsFeedSection';
+import { NewsHeadlinesTicker } from './NewsHeadlinesTicker';
 
 export type GamePortalTabId = 'maps' | 'secrets' | 'settings' | 'news' | 'qa';
 
@@ -140,6 +143,22 @@ interface SecretsTabViewProps {
   onViewOnMap: (target: { mapId: string; x: number; z: number; markerId?: string }) => void;
 }
 
+const CATEGORY_FALLBACK_IMAGE: Record<CommunityMarkerCategory, string> = {
+  rare_vehicle: './assets/items/item_rare_vehicle.jpg',
+  treasure: './assets/items/item_treasure_vault.jpg',
+  secret: './assets/items/item_secret_bunker.jpg',
+  mystery: './assets/items/item_mystery_anomaly.jpg',
+  container_poi: './assets/items/item_treasure_vault.jpg',
+};
+
+const SECRET_CATEGORIES: readonly CommunityMarkerCategory[] = [
+  'secret',
+  'treasure',
+  'mystery',
+  'rare_vehicle',
+  'container_poi',
+];
+
 export const SecretsTabView: React.FC<SecretsTabViewProps> = ({
   activeGame,
   markers,
@@ -150,7 +169,9 @@ export const SecretsTabView: React.FC<SecretsTabViewProps> = ({
   const rtl = isRtlLocale(lang);
   const t = getPlatformText(lang);
   const [searchQuery, setSearchQuery] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | CommunityMarkerCategory>('all');
   const [difficultyFilter, setDifficultyFilter] = useState<'all' | 'easy' | 'medium' | 'hard'>('all');
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
   const curatedSecrets: GameSecretGuide[] = useMemo(
     () => activeGame.secrets || [],
@@ -161,7 +182,7 @@ export const SecretsTabView: React.FC<SecretsTabViewProps> = ({
     const existingTitles = new Set(curatedSecrets.map((s) => s.title.toLowerCase()));
     return markers
       .filter((m) => !existingTitles.has(m.title.toLowerCase()))
-      .slice(0, 24)
+      .slice(0, 32)
       .map((m) => ({
         id: m.id,
         title: m.title,
@@ -178,6 +199,7 @@ export const SecretsTabView: React.FC<SecretsTabViewProps> = ({
         ),
         unlockSteps: m.accessGuide || '',
         unlockStepsAr: m.accessGuide || '',
+        ...(m.imageUrl ? { imageUrl: m.imageUrl } : {}),
         difficulty: 'medium' as const,
         category: m.category,
         mapId: m.mapId,
@@ -194,6 +216,7 @@ export const SecretsTabView: React.FC<SecretsTabViewProps> = ({
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return combined.filter((item) => {
+      if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
       if (difficultyFilter !== 'all' && item.difficulty !== difficultyFilter) return false;
       if (!q) return true;
       return (
@@ -203,7 +226,7 @@ export const SecretsTabView: React.FC<SecretsTabViewProps> = ({
         item.descriptionAr.toLowerCase().includes(q)
       );
     });
-  }, [combined, difficultyFilter, searchQuery]);
+  }, [combined, categoryFilter, difficultyFilter, searchQuery]);
 
   const difficultyLabel = (d: GameSecretGuide['difficulty']) =>
     d === 'easy'
@@ -215,7 +238,7 @@ export const SecretsTabView: React.FC<SecretsTabViewProps> = ({
   return (
     <div dir={rtl ? 'rtl' : 'ltr'} className="flex-1 overflow-y-auto bg-[#070b11] px-4 sm:px-6 py-6">
       <div className="max-w-6xl mx-auto space-y-5">
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-lg sm:text-xl font-bold text-white">{t.secretsTitle}</h2>
             <p className="text-xs sm:text-sm text-slate-400">{t.secretsSubtitle}</p>
@@ -258,6 +281,48 @@ export const SecretsTabView: React.FC<SecretsTabViewProps> = ({
           </div>
         </div>
 
+        {/* Category Filter Strip (Secrets, Treasures, Mysteries, Rare Vehicles, POIs) */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+          <button
+            type="button"
+            onClick={() => setCategoryFilter('all')}
+            style={
+              categoryFilter === 'all'
+                ? { backgroundColor: themeTokens.accent, color: themeTokens.accentContrast, borderColor: themeTokens.accent }
+                : undefined
+            }
+            className={`min-h-[34px] px-3 rounded-lg border text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              categoryFilter === 'all'
+                ? ''
+                : 'bg-slate-900/75 text-slate-300 border-white/10 hover:border-white/25'
+            }`}
+          >
+            {t.secretsCategoryAll}
+          </button>
+          {SECRET_CATEGORIES.map((cat) => {
+            const active = categoryFilter === cat;
+            return (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategoryFilter(cat)}
+                style={
+                  active
+                    ? { backgroundColor: themeTokens.accent, color: themeTokens.accentContrast, borderColor: themeTokens.accent }
+                    : undefined
+                }
+                className={`min-h-[34px] px-3 rounded-lg border text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  active
+                    ? ''
+                    : 'bg-slate-900/75 text-slate-300 border-white/10 hover:border-white/25'
+                }`}
+              >
+                {getCategoryLabel(cat, lang)}
+              </button>
+            );
+          })}
+        </div>
+
         {filtered.length === 0 ? (
           <div className="rounded-2xl bg-slate-900/60 border border-white/10 p-8 text-center text-sm text-slate-400">
             {t.secretsEmpty}
@@ -268,6 +333,10 @@ export const SecretsTabView: React.FC<SecretsTabViewProps> = ({
               const title = rtl ? item.titleAr || item.title : item.title;
               const desc = rtl ? item.descriptionAr || item.description : item.description;
               const steps = rtl ? item.unlockStepsAr || item.unlockSteps : item.unlockSteps;
+              const fallbackVisual = CATEGORY_FALLBACK_IMAGE[item.category] || './assets/items/item_secret_bunker.jpg';
+              const rawImage = !failedImages[item.id] && item.imageUrl ? item.imageUrl : fallbackVisual;
+              const resolvedImage = resolveRelativeAssetUrl(rawImage);
+
               return (
                 <article
                   key={item.id}
@@ -276,56 +345,78 @@ export const SecretsTabView: React.FC<SecretsTabViewProps> = ({
                     borderColor: themeTokens.borderSubtle,
                     borderRadius: themeTokens.radiusCard,
                   }}
-                  className="border p-4 flex flex-col justify-between gap-3.5"
+                  className="border overflow-hidden flex flex-col justify-between"
                 >
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold">
-                      <span style={{ color: themeTokens.accent }}>
-                        {getCategoryLabel(item.category, lang)} · {difficultyLabel(item.difficulty)}
-                      </span>
-                      {item.verified && (
-                        <span className="inline-flex items-center gap-1 text-emerald-400">
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>{t.secretsVerifiedTag}</span>
+                  <div className="aspect-video w-full bg-slate-950 border-b border-white/10 overflow-hidden relative">
+                    <img
+                      src={resolvedImage}
+                      alt={title}
+                      referrerPolicy="no-referrer"
+                      onError={() => {
+                        if (!failedImages[item.id]) {
+                          setFailedImages((prev) => ({ ...prev, [item.id]: true }));
+                        }
+                      }}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+
+                  <div className="p-4 flex-1 flex flex-col justify-between gap-3.5">
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold">
+                        <span style={{ color: themeTokens.accent }}>
+                          {getCategoryLabel(item.category, lang)} · {difficultyLabel(item.difficulty)}
                         </span>
+                        {item.verified && (
+                          <span className="inline-flex items-center gap-1 text-emerald-400">
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>{t.secretsVerifiedTag}</span>
+                          </span>
+                        )}
+                      </div>
+
+                      <h3 className="text-sm sm:text-base font-bold text-white leading-snug">{title}</h3>
+
+                      {desc && (
+                        <div className="rounded-lg bg-slate-950/60 border border-white/10 p-2.5 space-y-1">
+                          <div className="text-[11px] font-bold text-amber-300">{t.secretsWhatsHere}</div>
+                          <p className="text-xs text-slate-300 leading-relaxed">{desc}</p>
+                        </div>
+                      )}
+
+                      {steps && (
+                        <div className="rounded-lg bg-slate-950/80 border border-white/10 p-2.5 space-y-1">
+                          <div className="text-[11px] font-bold text-slate-200">{t.secretsUnlockSteps}</div>
+                          <p className="text-xs text-slate-400 leading-relaxed">{steps}</p>
+                        </div>
                       )}
                     </div>
 
-                    <h3 className="text-sm sm:text-base font-bold text-white leading-snug">{title}</h3>
-                    {desc && <p className="text-xs text-slate-300 leading-relaxed">{desc}</p>}
-
-                    {steps && (
-                      <div className="rounded-lg bg-slate-950/75 border border-white/10 p-2.5 space-y-1">
-                        <div className="text-[11px] font-bold text-slate-200">{t.secretsUnlockSteps}</div>
-                        <p className="text-xs text-slate-400 leading-relaxed">{steps}</p>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-mono text-slate-500 tabular-nums">
-                      X:{Math.round(item.x)} · Z:{Math.round(item.z)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onViewOnMap({
-                          mapId: item.mapId,
-                          x: item.x,
-                          z: item.z,
-                          markerId: curatedSecrets.some((s) => s.id === item.id) ? undefined : item.id,
-                        })
-                      }
-                      style={{
-                        backgroundColor: themeTokens.accent,
-                        color: themeTokens.accentContrast,
-                        borderRadius: themeTokens.radiusControl,
-                      }}
-                      className="min-h-[34px] px-3 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer hover:brightness-105"
-                    >
-                      <MapPin className="w-3.5 h-3.5 shrink-0" />
-                      <span>{t.secretsViewOnMap}</span>
-                    </button>
+                    <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                        X:{Math.round(item.x)} · Z:{Math.round(item.z)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onViewOnMap({
+                            mapId: item.mapId,
+                            x: item.x,
+                            z: item.z,
+                            markerId: curatedSecrets.some((s) => s.id === item.id) ? undefined : item.id,
+                          })
+                        }
+                        style={{
+                          backgroundColor: themeTokens.accent,
+                          color: themeTokens.accentContrast,
+                          borderRadius: themeTokens.radiusControl,
+                        }}
+                        className="min-h-[34px] px-3 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer hover:brightness-105"
+                      >
+                        <MapPin className="w-3.5 h-3.5 shrink-0" />
+                        <span>{t.secretsViewOnMap}</span>
+                      </button>
+                    </div>
                   </div>
                 </article>
               );
@@ -468,7 +559,8 @@ export const GameNewsTabView: React.FC<{
   games: GameDefinition[];
   lang: PlatformLocale;
   onOpenMaps: () => void;
-}> = ({ activeGame, newsItems, games, lang, onOpenMaps }) => {
+  onOpenSecrets?: () => void;
+}> = ({ activeGame, newsItems, games, lang, onOpenMaps, onOpenSecrets }) => {
   const rtl = isRtlLocale(lang);
   const t = getPlatformText(lang);
   const scopedItems = useMemo(
@@ -478,7 +570,21 @@ export const GameNewsTabView: React.FC<{
 
   return (
     <div dir={rtl ? 'rtl' : 'ltr'} className="flex-1 overflow-y-auto bg-[#070b11] px-4 sm:px-6 py-6">
-      <div className="max-w-6xl mx-auto">
+      <div className="max-w-6xl mx-auto space-y-5">
+        {newsItems.length > 0 && (
+          <NewsHeadlinesTicker
+            items={scopedItems.length > 0 ? scopedItems : newsItems}
+            games={games}
+            locale={lang}
+            onOpenGame={(_gid, targetTab) => {
+              if (targetTab === 'secrets' && onOpenSecrets) {
+                onOpenSecrets();
+              } else {
+                onOpenMaps();
+              }
+            }}
+          />
+        )}
         {scopedItems.length === 0 ? (
           <div className="rounded-2xl bg-slate-900/60 border border-white/10 p-8 text-center text-sm text-slate-400">
             {t.newsEmpty}
@@ -490,7 +596,13 @@ export const GameNewsTabView: React.FC<{
             locale={lang}
             fixedGameId={activeGame.id}
             variant="landing"
-            onOpenGame={() => onOpenMaps()}
+            onOpenGame={(_gid, targetTab) => {
+              if (targetTab === 'secrets' && onOpenSecrets) {
+                onOpenSecrets();
+              } else {
+                onOpenMaps();
+              }
+            }}
           />
         )}
       </div>

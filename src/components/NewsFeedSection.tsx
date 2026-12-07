@@ -1,5 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowLeft, ArrowRight, ExternalLink, Newspaper, Sparkles } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Compass,
+  MapPin,
+  Newspaper,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { GameDefinition, GameNewsItem, PlatformLocale } from '../types/multigame';
 import {
   formatNewsDate,
@@ -16,7 +24,7 @@ interface NewsFeedSectionProps {
   locale: PlatformLocale;
   variant?: 'landing' | 'hub';
   fixedGameId?: string;
-  onOpenGame: (gameId: string) => void;
+  onOpenGame: (gameId: string, targetTab?: 'maps' | 'secrets') => void;
 }
 
 export const NewsFeedSection: React.FC<NewsFeedSectionProps> = ({
@@ -33,6 +41,7 @@ export const NewsFeedSection: React.FC<NewsFeedSectionProps> = ({
 
   const [gameFilter, setGameFilter] = useState<string>('all');
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  const [activeBriefItem, setActiveBriefItem] = useState<GameNewsItem | null>(null);
 
   const gameById = useMemo(
     () => Object.fromEntries(games.map((g) => [g.id, g])),
@@ -56,6 +65,8 @@ export const NewsFeedSection: React.FC<NewsFeedSectionProps> = ({
   if (items.length === 0) {
     return null;
   }
+
+  const activeBriefGame = activeBriefItem ? gameById[activeBriefItem.gameId] : undefined;
 
   return (
     <section
@@ -109,7 +120,7 @@ export const NewsFeedSection: React.FC<NewsFeedSectionProps> = ({
         )}
       </div>
 
-      {/* News Grid */}
+      {/* Headline-Only News Grid (In-Site Quick Brief, Zero External Redirects) */}
       {visibleItems.length === 0 ? (
         <div className="rounded-2xl bg-slate-900/50 border border-white/10 p-4 text-xs text-slate-400 text-center">
           {t.newsEmpty}
@@ -127,7 +138,6 @@ export const NewsFeedSection: React.FC<NewsFeedSectionProps> = ({
             const accent = game?.accentColor || '#fbbf24';
             const gameTitle = game ? (isRtl ? game.nameAr : game.shortName || game.name) : item.gameId;
             const titleText = pickLocalizedText(item.title, locale);
-            const summaryText = pickLocalizedText(item.summary, locale);
             const catLabel = getNewsCategoryLabel(item.category, locale);
             const dateLabel = formatNewsDate(item.publishedAt, locale);
             const resolvedThumb =
@@ -138,10 +148,14 @@ export const NewsFeedSection: React.FC<NewsFeedSectionProps> = ({
             return (
               <article
                 key={item.id}
-                className="rounded-2xl bg-slate-900/65 border border-white/10 hover:border-white/20 transition-colors flex flex-col justify-between overflow-hidden"
+                className="rounded-2xl bg-slate-900/65 border border-white/10 hover:border-white/25 transition-colors flex flex-col justify-between overflow-hidden"
               >
                 {resolvedThumb && variant === 'landing' && (
-                  <div className="h-32 w-full bg-slate-950 overflow-hidden border-b border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setActiveBriefItem(item)}
+                    className="h-32 w-full bg-slate-950 overflow-hidden border-b border-white/10 block cursor-pointer"
+                  >
                     <img
                       src={resolvedThumb}
                       alt={titleText}
@@ -149,9 +163,9 @@ export const NewsFeedSection: React.FC<NewsFeedSectionProps> = ({
                       onError={() =>
                         setFailedImages((prev) => ({ ...prev, [item.id]: true }))
                       }
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-cover hover:scale-[1.03] transition-transform duration-300"
                     />
-                  </div>
+                  </button>
                 )}
 
                 <div className="p-4 flex-1 flex flex-col justify-between gap-3">
@@ -185,40 +199,140 @@ export const NewsFeedSection: React.FC<NewsFeedSectionProps> = ({
                       )}
                     </div>
 
-                    <h3 className="text-sm font-bold text-white leading-snug line-clamp-2">
-                      {titleText}
-                    </h3>
-                    <p className="text-xs text-slate-400 leading-relaxed line-clamp-3">
-                      {summaryText}
-                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setActiveBriefItem(item)}
+                      className="text-start w-full cursor-pointer group"
+                    >
+                      <h3 className="text-sm font-bold text-white group-hover:text-amber-300 transition-colors leading-snug line-clamp-2">
+                        {titleText}
+                      </h3>
+                    </button>
                   </div>
 
                   <div className="pt-2 border-t border-white/5 flex items-center justify-between gap-2">
                     <button
                       type="button"
-                      onClick={() => onOpenGame(item.gameId)}
+                      onClick={() => onOpenGame(item.gameId, 'maps')}
                       className="text-xs font-bold text-amber-300 hover:text-amber-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                     >
                       <span>{t.newsOpenMap}</span>
                       <JumpArrow className="w-3.5 h-3.5 shrink-0" />
                     </button>
 
-                    {item.linkUrl && (
-                      <a
-                        href={item.linkUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-xs font-semibold text-slate-400 hover:text-white inline-flex items-center gap-1 whitespace-nowrap"
-                      >
-                        <span>{t.newsExternalLink}</span>
-                        <ExternalLink className="w-3 h-3 shrink-0" />
-                      </a>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setActiveBriefItem(item)}
+                      className="text-xs font-semibold text-slate-300 hover:text-white inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                    >
+                      <span>{t.newsReadBrief}</span>
+                    </button>
                   </div>
                 </div>
               </article>
             );
           })}
+        </div>
+      )}
+
+      {/* Strictly In-Site Quick Brief Modal (Zero Outbound Links) */}
+      {activeBriefItem && (
+        <div
+          className="fixed inset-0 z-[1090] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setActiveBriefItem(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            dir={isRtl ? 'rtl' : 'ltr'}
+            className="w-full max-w-lg rounded-2xl bg-[#0d1420] border border-white/15 shadow-2xl overflow-hidden"
+          >
+            {activeBriefItem.imageUrl && !failedImages[activeBriefItem.id] && (
+              <div className="aspect-video w-full bg-slate-950 border-b border-white/10 overflow-hidden">
+                <img
+                  src={resolveRelativeAssetUrl(activeBriefItem.imageUrl)}
+                  alt={pickLocalizedText(activeBriefItem.title, locale)}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            )}
+
+            <div className="p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-1.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-400">
+                    <span style={{ color: activeBriefGame?.accentColor || '#fbbf24' }}>
+                      {activeBriefGame
+                        ? isRtl
+                          ? activeBriefGame.nameAr
+                          : activeBriefGame.shortName || activeBriefGame.name
+                        : activeBriefItem.gameId}
+                    </span>
+                    <span>·</span>
+                    <span>{getNewsCategoryLabel(activeBriefItem.category, locale)}</span>
+                    {activeBriefItem.publishedAt && (
+                      <>
+                        <span>·</span>
+                        <span className="font-mono tabular-nums">
+                          {formatNewsDate(activeBriefItem.publishedAt, locale)}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <h3 className="text-base sm:text-lg font-bold text-white leading-snug">
+                    {pickLocalizedText(activeBriefItem.title, locale)}
+                  </h3>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveBriefItem(null)}
+                  aria-label={t.dismissLabel}
+                  className="min-w-[36px] min-h-[36px] rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {pickLocalizedText(activeBriefItem.summary, locale) && (
+                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed rounded-xl bg-slate-950/70 border border-white/10 p-3">
+                  {pickLocalizedText(activeBriefItem.summary, locale)}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                {activeBriefGame?.mode !== 'tactical_fcs' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const gid = activeBriefItem.gameId;
+                      setActiveBriefItem(null);
+                      onOpenGame(gid, 'secrets');
+                    }}
+                    className="min-h-[40px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-xs font-bold text-slate-100 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Compass className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span>{t.newsGoToSecrets}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const gid = activeBriefItem.gameId;
+                    setActiveBriefItem(null);
+                    onOpenGame(gid, 'maps');
+                  }}
+                  className="min-h-[40px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <MapPin className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t.newsOpenMap}</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </section>

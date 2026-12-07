@@ -5,7 +5,6 @@ import {
   Award,
   CheckCircle2,
   Clock,
-  ExternalLink,
   List,
   MapPin,
   Navigation,
@@ -61,6 +60,12 @@ import {
   validateIframeEmbedUrl,
   validateMarkerImageUrl,
 } from '../services/mapImageService';
+import {
+  emitCircuitFailover,
+  isSourceAllowedByCircuit,
+  recordProviderFailure,
+  recordProviderSuccess,
+} from '../services/multiSourceService';
 import {
   checkBrowserSubmissionRateLimit,
   evaluateMarkerSubmissionRules,
@@ -186,13 +191,31 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
     }
 
     void (async () => {
+      const primaryUrl = iframeCandidates.urls[0];
       for (let i = 0; i < iframeCandidates.urls.length; i += 1) {
-        const ok = await probeIframeSource(iframeCandidates.urls[i]);
+        const candidateUrl = iframeCandidates.urls[i];
+        if (!isSourceAllowedByCircuit(candidateUrl)) continue;
+
+        const ok = await probeIframeSource(candidateUrl);
         if (cancelled) return;
         if (ok) {
+          recordProviderSuccess(candidateUrl);
           setActiveIframeIdx(i);
+          if (i > 0) {
+            emitCircuitFailover({
+              resourceKind: 'embed',
+              gameId: mapConfig.gameId,
+              mapId: mapConfig.mapId,
+              fromUrl: primaryUrl,
+              toUrl: candidateUrl,
+              usedBackupIndex: i - 1,
+              circuitTripped: true,
+              timestampMs: Date.now(),
+            });
+          }
           return;
         }
+        recordProviderFailure(candidateUrl);
       }
       if (!cancelled) {
         onFailoverToInteractive?.();
@@ -680,20 +703,6 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
                 {t.exploreCommunityPinsBtn} ({displayedMarkers.length})
               </span>
             </button>
-
-            {activeEmbedUrl && (
-              <a
-                href={activeEmbedUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[38px] px-3 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-xs font-bold text-sky-300 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">
-                  {t.exploreOpenNewTab}
-                </span>
-              </a>
-            )}
           </div>
         </div>
       )}
@@ -710,8 +719,21 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
               referrerPolicy="no-referrer-when-downgrade"
               loading="lazy"
               onError={() => {
+                const { tripped } = recordProviderFailure(activeEmbedUrl);
                 if (activeIframeIdx + 1 < iframeCandidates.urls.length) {
-                  setActiveIframeIdx((prev) => prev + 1);
+                  const nextIdx = activeIframeIdx + 1;
+                  const nextUrl = iframeCandidates.urls[nextIdx];
+                  emitCircuitFailover({
+                    resourceKind: 'embed',
+                    gameId: mapConfig.gameId,
+                    mapId: mapConfig.mapId,
+                    fromUrl: activeEmbedUrl,
+                    toUrl: nextUrl,
+                    usedBackupIndex: nextIdx - 1,
+                    circuitTripped: tripped,
+                    timestampMs: Date.now(),
+                  });
+                  setActiveIframeIdx(nextIdx);
                 } else {
                   onFailoverToInteractive?.();
                 }

@@ -4,6 +4,10 @@ import type {
   MapBackupSourceType,
   MapSourceType,
 } from '../types/multigame';
+import {
+  buildPriorityMapSourceList,
+  resolveMapSourceWithCircuitBreaker,
+} from './multiSourceService';
 
 export const MAX_CHUNK_CHARS = 350000;
 export const MAX_CHUNKS_PER_MAP = 20;
@@ -485,76 +489,37 @@ export async function resolveBestMapSourceWithFallback(
   resolveUrl: (raw: string) => string,
   primaryResolvedUrl?: string,
 ): Promise<ResolvedFallbackSource | null> {
-  const candidates: Array<{ sourceType: MapSourceType; rawUrl: string; resolvedUrl: string; backupIdx: number }> = [];
+  const candidates = buildPriorityMapSourceList(
+    mapConfig,
+    resolveUrl,
+    sanitizeBackupSources,
+    primaryResolvedUrl,
+  );
 
-  const primaryRaw = primaryResolvedUrl || mapConfig.sourceUrl || mapConfig.imageUrl || '';
-  const primaryType: MapSourceType = mapConfig.sourceType || 'image_url';
-  if (primaryRaw) {
-    candidates.push({
-      sourceType: primaryType,
-      rawUrl: primaryRaw,
-      resolvedUrl: primaryType === 'uploaded_image' ? primaryRaw : resolveUrl(primaryRaw),
-      backupIdx: -1,
-    });
-  }
-
-  const backups = sanitizeBackupSources(mapConfig.backupSources || []);
-  backups.forEach((b, idx) => {
-    candidates.push({
-      sourceType: b.sourceType,
-      rawUrl: b.sourceUrl,
-      resolvedUrl: resolveUrl(b.sourceUrl),
-      backupIdx: idx,
-    });
+  const result = await resolveMapSourceWithCircuitBreaker({
+    candidates,
+    gameId: mapConfig.gameId,
+    mapId: mapConfig.mapId,
+    probeCandidate: async (cand) => {
+      if (cand.sourceType === 'uploaded_image') {
+        return cand.resolvedUrl.startsWith('blob:') || cand.resolvedUrl.startsWith('data:');
+      }
+      if (cand.sourceType === 'xyz_tiles') {
+        return probeXyzTileSource(cand.resolvedUrl);
+      }
+      if (cand.sourceType === 'iframe_embed') {
+        return probeIframeSource(cand.resolvedUrl);
+      }
+      return probeImageSource(cand.resolvedUrl);
+    },
   });
 
-  for (const cand of candidates) {
-    if (cand.sourceType === 'uploaded_image') {
-      if (cand.resolvedUrl.startsWith('blob:') || cand.resolvedUrl.startsWith('data:')) {
-        return {
-          sourceType: 'uploaded_image',
-          sourceUrl: cand.resolvedUrl,
-          usedBackupIndex: cand.backupIdx,
-        };
-      }
-      continue;
-    }
-
-    if (cand.sourceType === 'xyz_tiles') {
-      const ok = await probeXyzTileSource(cand.resolvedUrl);
-      if (ok) {
-        return {
-          sourceType: 'xyz_tiles',
-          sourceUrl: cand.resolvedUrl,
-          usedBackupIndex: cand.backupIdx,
-        };
-      }
-      continue;
-    }
-
-    if (cand.sourceType === 'iframe_embed') {
-      const ok = await probeIframeSource(cand.resolvedUrl);
-      if (ok) {
-        return {
-          sourceType: 'iframe_embed',
-          sourceUrl: cand.resolvedUrl,
-          usedBackupIndex: cand.backupIdx,
-        };
-      }
-      continue;
-    }
-
-    const ok = await probeImageSource(cand.resolvedUrl);
-    if (ok) {
-      return {
-        sourceType: 'image_url',
-        sourceUrl: cand.resolvedUrl,
-        usedBackupIndex: cand.backupIdx,
-      };
-    }
-  }
-
-  return null;
+  if (!result) return null;
+  return {
+    sourceType: result.candidate.sourceType,
+    sourceUrl: result.candidate.resolvedUrl,
+    usedBackupIndex: result.candidate.priorityIndex,
+  };
 }
 
 
