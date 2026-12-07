@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-07T21:01:31.601Z",
+  "updatedAt": "2026-12-07T21:03:12.624Z",
   "items": [
     {
       "id": "news_gta6_leonida_6regions",
@@ -45,6 +45,48 @@
       "imageUrl": "./assets/items/item_secret_bunker.jpg",
       "publishedAt": "2026-12-07",
       "pinned": true
+    },
+    {
+      "id": "ai_gta6_mxdrbw0k_0",
+      "gameId": "gta6",
+      "category": "secret",
+      "title": {
+        "en": "Hidden Leonida Swamp Vault Holds Rare Classic Supercar",
+        "ar": "قبو سري في مستنقعات ليونيدا يخبئ سيارة خارقة نادرة",
+        "fr": "Un coffre caché dans les marais abrite une supercar rare",
+        "es": "Bóveda oculta en el pantano guarda un superdeportivo raro",
+        "tr": "Leonida Bataklığındaki Gizli Kasada Nadir Süper Araba"
+      },
+      "summary": {
+        "en": "Explore the flooded bunker east of Vice City to unlock the custom retro coupe.",
+        "ar": "استكشف المخبأ المغمور شرق فايس سيتي لفتح السيارة الكلاسيكية المعدلة.",
+        "fr": "Explorez le bunker inondé à l'est de Vice City pour débloquer ce coupé rétro.",
+        "es": "Explora el búnker inundado al este de Vice City para obtener este coupé retro.",
+        "tr": "Özel retro coupe'yi açmak için Vice City'nin doğusundaki sığınağı keşfedin."
+      },
+      "publishedAt": "2026-12-07",
+      "aiGenerated": true
+    },
+    {
+      "id": "ai_gta6_mxdrbw0k_1",
+      "gameId": "gta6",
+      "category": "guide",
+      "title": {
+        "en": "Interactive Map Guide: All 25 Coastal Treasure Stashes",
+        "ar": "دليل الخريطة التفاعلية: جميع مخابئ الكنوز الساحلية الـ 25",
+        "fr": "Guide de la carte : Les 25 trésors côtiers localisés",
+        "es": "Guía del mapa: Los 25 tesoros costeros ocultos",
+        "tr": "Etkileşimli Harita Rehberi: Tüm 25 Kıyı Hazine Noktası"
+      },
+      "summary": {
+        "en": "Pinpoint every submerged chest and hidden reef route across the Keys.",
+        "ar": "حدد موقع كل صندوق مغمور ومسار شعاب مخفي عبر جزر كيز.",
+        "fr": "Repérez chaque coffre immergé et récif caché à travers les Keys.",
+        "es": "Ubica cada cofre sumergido y ruta de arrecife secreta en los Cayos.",
+        "tr": "Keys bölgesindeki tüm batık sandıkları ve gizli resif rotalarını bulun."
+      },
+      "publishedAt": "2026-12-07",
+      "aiGenerated": true
     },
     {
       "id": "news_rdr2_frontier_event",
