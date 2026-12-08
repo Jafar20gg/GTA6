@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import type { GameNewsItem, NewsCategory } from '../types/multigame';
+import { generateContentWithResilientRetry } from './geminiAdminService';
 import { publishRepoFilesAtomically } from './githubSyncService';
 import type { SecretMarker } from './silentMapImporter';
 import { normalizeNewsItem } from './staticDataService';
@@ -115,7 +116,7 @@ export async function autoVerifyPlayerMarker(
   }
 
   const ai = new GoogleGenAI({ apiKey: cleanKey });
-  const response = await ai.models.generateContent({
+  const response = await generateContentWithResilientRetry(ai, {
     model: GEMINI_FREE_MODEL,
     contents: [
       `Verify this community game map marker for authenticity, clarity, and absence of spam/gibberish.`,
@@ -192,7 +193,7 @@ export async function fetchShortNewsHeadlines(
   const ai = new GoogleGenAI({ apiKey: cleanKey });
   const today = new Date().toISOString().slice(0, 10);
 
-  const response = await ai.models.generateContent({
+  const response = await generateContentWithResilientRetry(ai, {
     model: GEMINI_FREE_MODEL,
     contents: [
       `Generate 6 crisp, 1-line gaming map update headlines (secrets, treasures, rare vehicles, map patches).`,

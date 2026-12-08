@@ -9,6 +9,7 @@ import {
   ModerationStatus,
   PlatformLocale,
 } from '../types/multigame';
+import { generateContentWithResilientRetry } from './geminiAdminService';
 
 const GEMINI_FREE_MODEL = 'gemini-4-hydrogen';
 const RATE_LIMIT_KEY = 'multigame_visitor_submit_timestamps_v1';
@@ -214,7 +215,7 @@ export async function auditMarkersWithGemini(params: {
     z: m.z,
   }));
 
-  const response = await ai.models.generateContent({
+  const response = await generateContentWithResilientRetry(ai, {
     model: GEMINI_FREE_MODEL,
     contents: [
       `You are the automated quality moderator for "${params.gameName}" (map bounds x: 0..${params.coordWidth}, z: 0..${params.coordHeight}).`,
@@ -317,7 +318,7 @@ export async function draftQuestionAnswerWithGemini(params: {
       ? 'Turkish'
       : 'English';
 
-  const response = await ai.models.generateContent({
+  const response = await generateContentWithResilientRetry(ai, {
     model: GEMINI_FREE_MODEL,
     contents: `You are a concise, helpful veteran player guide for "${params.gameName}". Answer the following player question clearly in ${langName} (max 3 short sentences, actionable and accurate):\nQuestion: ${params.question}`,
   });
@@ -349,7 +350,7 @@ export async function generateGamePortalWithGemini(params: {
     .replace(/^_|_$/g, '')
     .slice(0, 32) || `game_${Date.now().toString(36)}`;
 
-  const response = await ai.models.generateContent({
+  const response = await generateContentWithResilientRetry(ai, {
     model: GEMINI_FREE_MODEL,
     contents: [
       `Create a structured game portal dataset for the video game "${params.gameTitle}".`,

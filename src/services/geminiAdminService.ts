@@ -10,6 +10,7 @@ import { sanitizeBackupSources } from './mapImageService';
 import { normalizeNewsItem } from './staticDataService';
 
 const GEMINI_FREE_MODEL = 'gemini-4-hydrogen';
+const GEMINI_FALLBACK_FREE_MODEL = 'gemini-3.1-flash-lite';
 
 const ALLOWED_CATEGORIES: readonly CommunityMarkerCategory[] = [
   'secret',
@@ -27,12 +28,92 @@ const ALLOWED_NEWS_CATS: readonly NewsCategory[] = [
   'guide',
 ];
 
-function createGeminiClient(apiKey: string): GoogleGenAI {
+export function createGeminiClient(apiKey: string): GoogleGenAI {
   const cleanKey = apiKey.trim();
   if (cleanKey.length < 10) {
     throw new Error('Please enter a valid Gemini API key first.');
   }
   return new GoogleGenAI({ apiKey: cleanKey });
+}
+
+function extractGeminiErrorText(err: unknown): string {
+  if (err instanceof Error) return err.message || String(err);
+  if (typeof err === 'string') return err;
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
+}
+
+export function isTransientGeminiOverload(err: unknown): boolean {
+  const msg = extractGeminiErrorText(err).toLowerCase();
+  return (
+    msg.includes('503') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('temporarily') ||
+    msg.includes('econnreset') ||
+    msg.includes('timeout')
+  );
+}
+
+export function formatGeminiFriendlyError(err: unknown): Error {
+  const raw = extractGeminiErrorText(err);
+  const lower = raw.toLowerCase();
+  if (isTransientGeminiOverload(err)) {
+    return new Error(
+      'خادم Gemini يواجه ضغط طلبات مؤقت (503) حتى بعد المحاولة التلقائية بالبديل — انتظر ثوانٍ وأعد المحاولة. (Gemini temporary high demand 503; please retry shortly.)',
+    );
+  }
+  if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
+    return new Error(
+      'تم تجاوز حصة الطلبات المؤقتة لمفتاح Gemini (429). انتظر قليلاً أو فعّل الفوترة للمفتاح في إعدادات الذكاء الاصطناعي.',
+    );
+  }
+  if (lower.includes('401') || lower.includes('403') || lower.includes('api_key_invalid') || lower.includes('permission_denied')) {
+    return new Error(
+      'مفتاح Gemini API غير صالح أو يفتقر للصلاحية (401/403). تأكد من المفتاح في خزينة المالك.',
+    );
+  }
+  return err instanceof Error ? err : new Error(raw);
+}
+
+export async function generateContentWithResilientRetry(
+  ai: GoogleGenAI,
+  request: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'> & {
+    model?: string;
+  },
+) {
+  const primaryModel = request.model || GEMINI_FREE_MODEL;
+  const attempts: Array<{ model: string; delayBeforeMs: number }> = [
+    { model: primaryModel, delayBeforeMs: 0 },
+    { model: primaryModel, delayBeforeMs: 850 },
+    ...(primaryModel !== GEMINI_FALLBACK_FREE_MODEL
+      ? [{ model: GEMINI_FALLBACK_FREE_MODEL, delayBeforeMs: 450 }]
+      : []),
+  ];
+
+  let lastError: unknown = null;
+  for (let i = 0; i < attempts.length; i += 1) {
+    const attempt = attempts[i];
+    if (attempt.delayBeforeMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, attempt.delayBeforeMs));
+    }
+    try {
+      return await ai.models.generateContent({
+        ...request,
+        model: attempt.model,
+      });
+    } catch (err) {
+      lastError = err;
+      if (!isTransientGeminiOverload(err)) {
+        throw formatGeminiFriendlyError(err);
+      }
+    }
+  }
+  throw formatGeminiFriendlyError(lastError);
 }
 
 export interface GenerateNewsParams {
@@ -50,7 +131,7 @@ export async function generateGameNewsWithGemini(
   const count = Math.max(1, Math.min(4, params.count || 2));
   const today = new Date().toISOString().slice(0, 10);
 
-  const response = await ai.models.generateContent({
+  const response = await generateContentWithResilientRetry(ai, {
     model: GEMINI_FREE_MODEL,
     contents: [
       `You are an editorial assistant for an interactive game-maps platform.`,
@@ -153,7 +234,7 @@ export async function suggestMarkersAndSourcesWithGemini(
 ): Promise<GeminiSuggestionResult> {
   const ai = createGeminiClient(params.apiKey);
 
-  const response = await ai.models.generateContent({
+  const response = await generateContentWithResilientRetry(ai, {
     model: GEMINI_FREE_MODEL,
     contents: [
       `You assist the owner of a game discovery map platform.`,

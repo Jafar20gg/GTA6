@@ -175,6 +175,18 @@ import {
   generateGamePortalWithGemini,
 } from '../services/aiModeratorService';
 import {
+  AiAutopilotLogEntry,
+  AiAutopilotSettings,
+  clearAiAutopilotLog,
+  getAutopilotScheduleInfo,
+  hasAnyConfiguredAiKey,
+  loadAiAutopilotLog,
+  loadAiAutopilotSettings,
+  runFullSiteAutopilotCycle,
+  saveAiAutopilotSettings,
+} from '../services/aiAutopilotService';
+import { resolveChannelKeyCandidates } from '../services/strictIsolatedAgentHub';
+import {
   buildAtlasDriveSnapshot,
   downloadDriveSnapshot,
   exportSnapshotToGoogleDrive,
@@ -188,6 +200,7 @@ import {
   testGitHubConnection,
 } from '../services/githubSyncService';
 import { AdBannerBar } from './AdBannerBar';
+import { AdminApiKeysPanel } from './AdminApiKeysPanel';
 
 export type AdminModalTab = 'analytics' | 'maps' | 'games' | 'ads' | 'ai_news' | 'backup';
 
@@ -447,6 +460,13 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   const [mediaCdnCfg, setMediaCdnCfg] = useState<MediaCdnSettings>(() => loadOwnerMediaCdnSettings());
   const [showMediaCdnKey, setShowMediaCdnKey] = useState(false);
   const [qaAiBusyId, setQaAiBusyId] = useState<string | null>(null);
+  const [autopilotCfg, setAutopilotCfg] = useState<AiAutopilotSettings>(() =>
+    loadAiAutopilotSettings(),
+  );
+  const [autopilotLog, setAutopilotLog] = useState<AiAutopilotLogEntry[]>(() =>
+    loadAiAutopilotLog(),
+  );
+  const [autopilotBusy, setAutopilotBusy] = useState(false);
 
   const patCheck = useMemo(
     () => validateAndNormalizeGitHubPat(githubTokenInput),
@@ -501,6 +521,8 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       setSyncStatusRecord(loadOwnerGitHubSyncStatus());
       setLastMutationMs(loadLastLocalMutationAtMs());
       setMediaCdnCfg(loadOwnerMediaCdnSettings());
+      setAutopilotCfg(loadAiAutopilotSettings());
+      setAutopilotLog(loadAiAutopilotLog());
       setDriveConnected(Boolean(getInMemoryDriveAccessToken()));
       setPendingDriveRestore(null);
       if (initialGameId && initialGameId !== 'arma_reforger') {
@@ -2495,6 +2517,66 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
     });
   };
 
+  // --- AI Full Autopilot Director Handlers ---
+  const handleToggleAutopilotSetting = (patch: Partial<AiAutopilotSettings>) => {
+    const next = saveAiAutopilotSettings({ ...autopilotCfg, ...patch });
+    setAutopilotCfg(next);
+  };
+
+  const handleRunFullAiAutopilot = async () => {
+    const key =
+      geminiKeyInput.trim() ||
+      resolveChannelKeyCandidates('supervisor')[0]?.apiKey ||
+      resolveChannelKeyCandidates('auto_coding')[0]?.apiKey ||
+      resolveChannelKeyCandidates('data_secrets')[0]?.apiKey ||
+      '';
+    if (!key && !hasAnyConfiguredAiKey()) {
+      setNotice({
+        type: 'err',
+        text: isAr
+          ? 'أضف مفتاح API واحداً على الأقل في لوحة المفاتيح المعزولة أو في الحقل أعلاه لتشغيل الإدارة التلقائية الكاملة.'
+          : 'Add at least one API key in the Isolated Key Hub or vault field first to run full AI Autopilot.',
+      });
+      return;
+    }
+    setAutopilotBusy(true);
+    setNotice(null);
+    try {
+      const summary = await runFullSiteAutopilotCycle({
+        games,
+        activeGameId,
+        activeExploreMap,
+        activeMapMarkers,
+        questions,
+        newsItems,
+        catalogOrder,
+        adSlots: draftAdSlots,
+        adsConfig,
+        locale: lang,
+        user,
+        manual: true,
+        ...(key ? { apiKeyOverride: key } : {}),
+      });
+      setAutopilotLog(loadAiAutopilotLog());
+      onNewsItemsChange?.(loadLocalNewsItems());
+      onLocalCatalogChange?.();
+      setSyncStatusRecord(loadOwnerGitHubSyncStatus());
+      setNotice({
+        type: 'ok',
+        text: isAr
+          ? `اكتملت الدورة الذكية: ${summary.repliedCount} ردود، ${summary.auditedMarkersCount} علامة، ${summary.healedIssuesCount} إصلاحات، ${summary.addedNewsCount} أخبار، ${summary.supervisorProcessedCount} بلاغات${summary.syncedToGitHub ? ' + رفع تلقائي إلى GitHub' : ''}.`
+          : `AI Autopilot finished: ${summary.repliedCount} Q&A replies, ${summary.auditedMarkersCount} verified markers, ${summary.healedIssuesCount} healed issues, ${summary.addedNewsCount} headlines, ${summary.supervisorProcessedCount} supervisor tasks${summary.syncedToGitHub ? ' + synced to GitHub' : ''}.`,
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'AI Autopilot run failed.',
+      });
+    } finally {
+      setAutopilotBusy(false);
+    }
+  };
+
   // --- Gemini AI Q&A Verified Answer Generator ---
   const handleAiAnswerQuestion = async (q: GameQuestionRecord) => {
     const key = geminiKeyInput.trim();
@@ -4209,6 +4291,143 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                       </button>
                     </div>
                   </div>
+
+                  {/* AI Full Autopilot Director Control Center (6-Hour Schedule + Immediate GitHub Push) */}
+                  <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/5 p-4 space-y-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <Sparkles className="w-4 h-4 text-emerald-300 shrink-0" />
+                        <div>
+                          <h3 className="text-sm font-bold text-white">
+                            {isAr
+                              ? 'التشغيل التلقائي الكامل (كل 6 ساعات + رفع فوري لـ GitHub)'
+                              : 'Full AI Autopilot Center (Every 6 Hours + Instant GitHub Push)'}
+                          </h3>
+                          <p className="text-[11px] text-slate-400 tabular-nums">
+                            {(() => {
+                              const sched = getAutopilotScheduleInfo();
+                              const lastTxt = sched.lastSweepMs
+                                ? new Date(sched.lastSweepMs).toLocaleTimeString([], {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })
+                                : isAr
+                                ? 'لم يُشغّل بعد'
+                                : 'Not run yet';
+                              return isAr
+                                ? `يجلب الأماكن السرية والأخبار المختصرة ويفحص بلاغات المشرف ويرد على الأسئلة ويرفع لـ GitHub · آخر تشغيل: ${lastTxt}`
+                                : `Curates secrets & brief news, resolves supervisor issues, auto-replies Q&A, and pushes to GitHub · Last run: ${lastTxt}`;
+                            })()}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={autopilotBusy}
+                        onClick={() => void handleRunFullAiAutopilot()}
+                        data-testid="run-full-autopilot-btn"
+                        className="min-h-[38px] px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${autopilotBusy ? 'animate-spin' : ''}`} />
+                        <span>
+                          {autopilotBusy
+                            ? isAr
+                              ? 'جارٍ التشغيل التلقائي...'
+                              : 'Running Autopilot...'
+                            : isAr
+                            ? 'التشغيل التلقائي الكامل الآن'
+                            : 'Run Full AI Autopilot Now'}
+                        </span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {(
+                        [
+                          ['enabled', isAr ? 'تفعيل الجدول التلقائي كل 6 ساعات' : 'Enable 6-Hour Auto-Pilot'],
+                          ['autoReplyQa', isAr ? 'رد تلقائي على أسئلة اللاعبين' : 'Auto-Reply Player Questions'],
+                          ['autoHealMapIssues', isAr ? 'حل مشاكل الخرائط والمصادر تلقائياً' : 'Auto-Heal Map & Feed Failures'],
+                          ['autoVerifyMarkers', isAr ? 'تدقيق وترجمة علامات اللاعبين تلقائياً' : 'Auto-Verify & Translate Markers'],
+                          ['autoRefreshNews', isAr ? 'تحديث موجز الأخبار تلقائياً' : 'Auto-Refresh Brief Headlines'],
+                          ['autoSyncRepairsToGitHub', isAr ? 'رفع التحديثات تلقائياً إلى GitHub' : 'Auto-Push Updates to GitHub'],
+                        ] as const
+                      ).map(([field, labelText]) => (
+                        <label
+                          key={field}
+                          className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-950/75 border border-white/10 text-xs text-slate-200 cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={autopilotCfg[field]}
+                            onChange={(e) => handleToggleAutopilotSetting({ [field]: e.target.checked })}
+                            className="rounded accent-emerald-400"
+                          />
+                          <span>{labelText}</span>
+                        </label>
+                      ))}
+                    </div>
+
+                    {autopilotLog.length > 0 && (
+                      <div className="rounded-xl bg-slate-950/85 border border-white/10 p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-slate-300">
+                            {isAr
+                              ? `سجل القرارات التلقائية (${autopilotLog.length})`
+                              : `AI Director Autonomous Log (${autopilotLog.length})`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              clearAiAutopilotLog();
+                              setAutopilotLog([]);
+                            }}
+                            className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                          >
+                            {isAr ? 'مسح السجل' : 'Clear'}
+                          </button>
+                        </div>
+                        <div className="space-y-1.5 max-h-36 overflow-y-auto pe-1">
+                          {autopilotLog.slice(0, 12).map((entry) => (
+                            <div
+                              key={entry.id}
+                              className="flex items-center justify-between gap-2 text-[11px] border-t border-white/5 pt-1.5"
+                            >
+                              <span
+                                className={
+                                  entry.resolvedAutomatically ? 'text-emerald-300' : 'text-amber-300'
+                                }
+                              >
+                                {isAr ? entry.summaryAr : entry.summaryEn}
+                              </span>
+                              <span className="text-slate-500 font-mono tabular-nums shrink-0">
+                                {new Date(entry.timestampMs).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Multi-Account Isolated AI Keys + Encrypted Firestore Vault + Supervisor Triage + Autonomous Controller */}
+                  <AdminApiKeysPanel
+                    lang={lang}
+                    user={user}
+                    games={games}
+                    catalogOrder={catalogOrder}
+                    adSlots={draftAdSlots}
+                    adsConfig={adsConfig}
+                    newsItems={newsItems}
+                    onNewsItemsChange={onNewsItemsChange}
+                    onCatalogMutated={() => {
+                      onLocalCatalogChange?.();
+                      setSyncStatusRecord(loadOwnerGitHubSyncStatus());
+                    }}
+                    onNotice={setNotice}
+                  />
 
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                     {/* AI News Generator + Manual News Form */}

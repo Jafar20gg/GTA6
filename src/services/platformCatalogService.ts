@@ -438,6 +438,113 @@ export async function createExternalCustomMap(
   }
 }
 
+export async function saveCustomGameCloud(
+  input: Omit<SaveCustomGameInput, 'sortOrder'> & { gameId: string; sortOrder?: number },
+  user: User,
+): Promise<string> {
+  const gameId = input.gameId.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 40) || 'custom_game';
+  const path = `custom_games/${gameId}`;
+  const themePreset = sanitizeThemePreset(input.themePreset) || 'auto';
+  const genre = sanitizeGenre(input.genre) || 'open_world';
+  const sortOrder = Math.max(0, Math.min(10000, Math.round(input.sortOrder ?? 40)));
+
+  try {
+    const ref = doc(db, 'custom_games', gameId);
+    const existingSnap = await getDoc(ref);
+    const existing = existingSnap.exists() ? existingSnap.data() : null;
+    await setDoc(ref, {
+      gameId,
+      name: input.name.trim().slice(0, 80),
+      nameAr: (input.nameAr || input.name).trim().slice(0, 80),
+      shortName: (input.shortName || input.name).trim().slice(0, 30),
+      badgeText: (input.badgeText || 'Map').trim().slice(0, 24),
+      description: (input.description || '').trim().slice(0, 300),
+      descriptionAr: (input.descriptionAr || '').trim().slice(0, 300),
+      accentColor: /^#[0-9a-fA-F]{3,8}$/.test(input.accentColor) ? input.accentColor : '#fbbf24',
+      themePreset,
+      genre,
+      ...(input.releaseYear ? { releaseYear: Math.round(input.releaseYear) } : {}),
+      sortOrder,
+      authorUid: existing?.authorUid || user.uid,
+      createdAt: existing?.createdAt || serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return gameId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveCustomMapCloud(
+  input: {
+    gameId: string;
+    mapId: string;
+    name: string;
+    nameAr: string;
+    description?: string;
+    descriptionAr?: string;
+    sourceType?: MapSourceType;
+    sourceUrl: string;
+    backupSources?: MapBackupSource[];
+    dataFiles?: string[];
+    coordWidth: number;
+    coordHeight: number;
+    minZoom?: number;
+    maxNativeZoom?: number;
+    maxZoom?: number;
+    tileSize?: number;
+  },
+  user: User,
+): Promise<string> {
+  const gameId = input.gameId.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 40) || 'custom_game';
+  const mapId = input.mapId.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 40) || 'world';
+  const path = `custom_maps/${mapId}`;
+  const cleanBackups = sanitizeBackupSources(input.backupSources || []);
+  const cleanDataFiles = Array.isArray(input.dataFiles)
+    ? input.dataFiles
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && !s.includes('..') && (/^https?:\/\//i.test(s) || s.startsWith('./')))
+        .slice(0, 8)
+    : [];
+  const sourceType: 'image_url' | 'xyz_tiles' | 'iframe_embed' =
+    input.sourceType === 'xyz_tiles' || input.sourceType === 'iframe_embed'
+      ? input.sourceType
+      : 'image_url';
+  const sourceUrl = (input.sourceUrl || './assets/maps/urban_grid.jpg').trim().slice(0, 1000);
+
+  try {
+    const ref = doc(db, 'custom_maps', mapId);
+    const existingSnap = await getDoc(ref);
+    const existing = existingSnap.exists() ? existingSnap.data() : null;
+    await setDoc(ref, {
+      mapId,
+      gameId,
+      name: input.name.trim().slice(0, 80),
+      nameAr: (input.nameAr || input.name).trim().slice(0, 80),
+      description: (input.description || '').trim().slice(0, 300),
+      descriptionAr: (input.descriptionAr || '').trim().slice(0, 300),
+      sourceType,
+      sourceUrl,
+      ...(cleanBackups.length > 0 ? { backupSources: cleanBackups } : {}),
+      ...(cleanDataFiles.length > 0 ? { dataFiles: cleanDataFiles } : {}),
+      coordWidth: Math.max(100, Math.min(10000, Math.round(input.coordWidth || 8192))),
+      coordHeight: Math.max(100, Math.min(10000, Math.round(input.coordHeight || 8192))),
+      minZoom: Math.max(-6, Math.min(4, Math.round(input.minZoom ?? -3))),
+      maxNativeZoom: Math.max(0, Math.min(22, Math.round(input.maxNativeZoom ?? 4))),
+      maxZoom: Math.max(0, Math.min(22, Math.round(input.maxZoom ?? 6))),
+      tileSize: Math.max(128, Math.min(1024, Math.round(input.tileSize ?? 256))),
+      chunkCount: 0,
+      mimeType: '',
+      authorUid: existing?.authorUid || user.uid,
+      createdAt: existing?.createdAt || serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return mapId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export interface CreateUploadedMapInput {
   gameId: string;
   name: string;

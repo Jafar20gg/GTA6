@@ -396,6 +396,22 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidOwnerVault(data) {
+      return data.keys().hasAll([
+        'version', 'algorithm', 'salt', 'iv', 'ciphertext', 'keysCount', 'updatedBy', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'version', 'algorithm', 'salt', 'iv', 'ciphertext', 'keysCount', 'updatedBy', 'updatedAt'
+      ])
+      && data.version is int && data.version == 1
+      && data.algorithm is string && data.algorithm == 'AES-GCM'
+      && data.salt is string && data.salt.size() >= 8 && data.salt.size() <= 128
+      && data.iv is string && data.iv.size() >= 8 && data.iv.size() <= 64
+      && data.ciphertext is string && data.ciphertext.size() >= 8 && data.ciphertext.size() <= 65000
+      && data.keysCount is int && data.keysCount >= 0 && data.keysCount <= 60
+      && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+      && data.updatedAt is timestamp;
+    }
+
     // ---- Atomic Vote Count Transition Helper (Single Vote Lock) ----
     function isAtomicSingleVoteCreateOnMarker(markerId) {
       let votePath = /databases/$(database)/documents/community_markers/$(markerId)/votes/$(request.auth.uid);
@@ -747,6 +763,31 @@ service cloud.firestore {
         );
 
       allow delete: if false;
+    }
+
+    // ---- Owner-Only Encrypted Multi-Account AI Vault ----
+    match /owner_vault/{vaultId} {
+      allow get: if isAdmin() && isValidId(vaultId) && vaultId == 'ai_keys';
+      allow list: if false;
+
+      allow create: if isAdmin()
+        && isValidId(vaultId)
+        && vaultId == 'ai_keys'
+        && isValidOwnerVault(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(vaultId)
+        && vaultId == 'ai_keys'
+        && isValidOwnerVault(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'version', 'algorithm', 'salt', 'iv', 'ciphertext', 'keysCount', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(vaultId) && vaultId == 'ai_keys';
     }
   }
 }

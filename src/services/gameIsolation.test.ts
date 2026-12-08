@@ -54,6 +54,36 @@ import {
   shortHeadlinesToGameNewsItems,
   validateAndNormalizeGitHubPat,
 } from './aiCuratorAndSync';
+import { generateContentWithResilientRetry } from './geminiAdminService';
+import {
+  AUTOPILOT_6H_INTERVAL_MS,
+  autoHealMapFailureWithGemini,
+  autoReplyToQuestionWithGemini,
+  canRunBackgroundAutopilotSweep,
+  clearAiAutopilotLog,
+  getAutopilotScheduleInfo,
+  isAiAutopilotReady,
+  loadAiAutopilotLog,
+  loadAiAutopilotSettings,
+  markBackgroundAutopilotSweepNow,
+  saveAiAutopilotSettings,
+} from './aiAutopilotService';
+import {
+  clearIsolatedKeysLocal,
+  decryptKeysFromVault,
+  encryptKeysForVault,
+  getIsolatedKeys,
+  resolveChannelKeyCandidates,
+  saveIsolatedKeys,
+} from './strictIsolatedAgentHub';
+import {
+  clearResolvedSupervisorIssues,
+  loadSupervisorIssues,
+  resolveTargetChannel,
+  saveSupervisorIssues,
+  updateSupervisorIssueStatus,
+} from './supervisorAgent';
+import { autoImportCompleteGame } from './autonomousSiteController';
 import {
   addAnswerToLocalQuestion,
   addVisitorMarker,
@@ -1607,5 +1637,238 @@ describe('Multi-Game Strict Isolation', () => {
         }
       }
     }
+  });
+
+  it('retries Gemini 503 UNAVAILABLE spikes and fails over silently to gemini-3.1-flash-lite', async () => {
+    const calledModels: string[] = [];
+    const mockAi = {
+      models: {
+        generateContent: vi.fn(async (req: { model: string }) => {
+          calledModels.push(req.model);
+          if (req.model === 'gemini-4-hydrogen') {
+            throw new Error(
+              '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}',
+            );
+          }
+          return { text: '{"ok":true}' };
+        }),
+      },
+    } as unknown as Parameters<typeof generateContentWithResilientRetry>[0];
+
+    const res = await generateContentWithResilientRetry(mockAi, {
+      contents: 'test prompt',
+    });
+    expect(res.text).toBe('{"ok":true}');
+    expect(calledModels).toEqual([
+      'gemini-4-hydrogen',
+      'gemini-4-hydrogen',
+      'gemini-3.1-flash-lite',
+    ]);
+
+    const alwaysDownAi = {
+      models: {
+        generateContent: vi.fn(async () => {
+          throw new Error('503 UNAVAILABLE');
+        }),
+      },
+    } as unknown as Parameters<typeof generateContentWithResilientRetry>[0];
+
+    await expect(
+      generateContentWithResilientRetry(alwaysDownAi, { contents: 'test prompt' }),
+    ).rejects.toThrow(/503/);
+  });
+
+  it('persists AI Autopilot settings, isolates Arma Reforger, and self-heals map marker issues', async () => {
+    clearAiAutopilotLog();
+    saveOwnerGeminiKey('AIzaSyTestAutopilotKey123456');
+    const saved = saveAiAutopilotSettings({
+      enabled: true,
+      autoReplyQa: true,
+      autoHealMapIssues: true,
+      autoVerifyMarkers: true,
+      autoRefreshNews: false,
+      autoSyncRepairsToGitHub: false,
+    });
+    expect(saved.enabled).toBe(true);
+    expect(loadAiAutopilotSettings().autoRefreshNews).toBe(false);
+    expect(isAiAutopilotReady('autoReplyQa')).toBe(true);
+    expect(isAiAutopilotReady('autoRefreshNews')).toBe(false);
+
+    // Arma Reforger must remain isolated from community autopilot
+    const armaHeal = await autoHealMapFailureWithGemini({
+      event: {
+        resourceKind: 'map',
+        gameId: 'arma_reforger',
+        mapId: 'everon',
+        fromUrl: 'https://bad.example.com/a.jpg',
+        toUrl: './assets/everon.jpg',
+        usedBackupIndex: 0,
+        circuitTripped: true,
+        timestampMs: Date.now(),
+      },
+    });
+    expect(armaHeal.healed).toBe(false);
+
+    const armaReply = await autoReplyToQuestionWithGemini({
+      question: {
+        id: 'q_arma',
+        gameId: 'arma_reforger',
+        question: 'Test?',
+        authorUid: 'u1',
+        authorName: 'User',
+        answers: [],
+        helpfulCount: 0,
+        createdAtMs: 1,
+        updatedAtMs: 1,
+        sourceScope: 'local',
+      },
+      gameName: 'Arma Reforger',
+      locale: 'en',
+    });
+    expect(armaReply.ok).toBe(false);
+
+    // Self-heal out-of-bounds & duplicate markers on non-Arma map without calling live Gemini
+    addVisitorMarker({
+      gameId: 'gta6',
+      mapId: 'leonida',
+      title: 'Out Of Bounds Spot',
+      description: 'Test clamp',
+      category: 'secret',
+      x: 9999,
+      z: 500,
+    });
+    addVisitorMarker({
+      gameId: 'gta6',
+      mapId: 'leonida',
+      title: 'Dup Spot',
+      description: 'First',
+      category: 'treasure',
+      x: 400,
+      z: 400,
+    });
+    addVisitorMarker({
+      gameId: 'gta6',
+      mapId: 'leonida',
+      title: 'Dup Spot',
+      description: 'Second duplicate',
+      category: 'treasure',
+      x: 400,
+      z: 400,
+    });
+
+    const healRes = await autoHealMapFailureWithGemini({
+      event: {
+        resourceKind: 'map',
+        gameId: 'gta6',
+        mapId: 'leonida',
+        fromUrl: 'https://broken.example.com/leonida.jpg',
+        toUrl: './assets/leonida_map_web.jpg',
+        usedBackupIndex: 0,
+        circuitTripped: true,
+        timestampMs: Date.now(),
+      },
+      mapConfig: {
+        gameId: 'gta6',
+        mapId: 'leonida',
+        name: 'Leonida',
+        nameAr: 'ليونيدا',
+        sourceType: 'image_url',
+        imageUrl: './assets/leonida_map_web.jpg',
+        coordWidth: 8000,
+        coordHeight: 8000,
+        description: '',
+        descriptionAr: '',
+      },
+      apiKeyOverride: '',
+    });
+    expect(healRes.healed).toBe(true);
+    expect(healRes.repairedMarkersCount).toBe(2);
+    const repairedList = loadVisitorMarkers('gta6', 'leonida');
+    expect(repairedList.find((m) => m.title === 'Out Of Bounds Spot')?.x).toBe(8000);
+    expect(repairedList.filter((m) => m.title === 'Dup Spot')).toHaveLength(1);
+    expect(loadAiAutopilotLog().some((e) => e.kind === 'map_heal')).toBe(true);
+  });
+
+  it('enforces strict channel isolation, AES-GCM vault encryption, 6h autopilot schedule, supervisor triage, and Arma Reforger protection', async () => {
+    clearIsolatedKeysLocal();
+    saveSupervisorIssues([]);
+
+    saveIsolatedKeys([
+      {
+        id: 'k_sup_1',
+        accountName: 'Supervisor Key 1',
+        apiKey: 'AIzaSySupervisorSecret111',
+        channel: 'supervisor',
+        active: true,
+        requestsCount: 2,
+      },
+      {
+        id: 'k_news_1',
+        accountName: 'News Key 1',
+        apiKey: 'AIzaSyNewsSecret222222',
+        channel: 'news_publish',
+        active: true,
+        requestsCount: 0,
+      },
+      {
+        id: 'k_news_paused',
+        accountName: 'Paused News',
+        apiKey: 'AIzaSyNewsPaused333333',
+        channel: 'news_publish',
+        active: false,
+        requestsCount: 0,
+      },
+    ]);
+
+    expect(getIsolatedKeys()).toHaveLength(3);
+    // Strict channel isolation: news_publish only returns active news_publish keys; data_secrets gets nothing
+    const newsCandidates = resolveChannelKeyCandidates('news_publish');
+    expect(newsCandidates).toHaveLength(1);
+    expect(newsCandidates[0].accountName).toBe('News Key 1');
+    expect(resolveChannelKeyCandidates('data_secrets')).toHaveLength(0);
+
+    // AES-GCM encryption round-trip for Firestore Owner Vault
+    const envelope = await encryptKeysForVault(getIsolatedKeys(), 'MySecretPass123');
+    expect(envelope.algorithm).toBe('AES-GCM');
+    expect(envelope.ciphertext).not.toContain('AIzaSySupervisorSecret111');
+    const decrypted = await decryptKeysFromVault(envelope, 'MySecretPass123');
+    expect(decrypted).toHaveLength(3);
+    expect(decrypted[0].apiKey).toBe('AIzaSySupervisorSecret111');
+    await expect(decryptKeysFromVault(envelope, 'WrongPassphrase')).rejects.toThrow();
+
+    // 6-hour autopilot schedule verification
+    expect(AUTOPILOT_6H_INTERVAL_MS).toBe(6 * 60 * 60 * 1000);
+    const now = Date.now();
+    markBackgroundAutopilotSweepNow(now);
+    expect(canRunBackgroundAutopilotSweep(AUTOPILOT_6H_INTERVAL_MS)).toBe(false);
+    expect(getAutopilotScheduleInfo().intervalHours).toBe(6);
+
+    // Supervisor triage target channel mapping & status updates
+    expect(resolveTargetChannel('news')).toBe('news_publish');
+    expect(resolveTargetChannel('secrets_maps')).toBe('data_secrets');
+    expect(resolveTargetChannel('coding_bug')).toBe('auto_coding');
+    expect(resolveTargetChannel('key_failure')).toBe('health_guard');
+
+    saveSupervisorIssues([
+      {
+        id: 'iss_1',
+        domain: 'news',
+        sourceChannelOrKey: 'news_publish',
+        errorMessage: 'HTTP 429',
+        verifiedBySupervisor: true,
+        assignedTargetChannel: 'news_publish',
+        dispatchInstruction: 'Rotate news key',
+        status: 'dispatched',
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    updateSupervisorIssueStatus('iss_1', 'resolved', 'Switched to backup');
+    expect(loadSupervisorIssues()[0].status).toBe('resolved');
+    expect(clearResolvedSupervisorIssues()).toHaveLength(0);
+
+    // Arma Reforger must never be modified or auto-imported
+    await expect(autoImportCompleteGame({ gameTitle: 'Arma Reforger' })).rejects.toThrow(
+      /Arma Reforger/i,
+    );
   });
 });

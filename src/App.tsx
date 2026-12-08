@@ -69,6 +69,12 @@ import {
   saveLocalAdsConfig,
 } from './services/staticDataService';
 import { subscribeCircuitFailover } from './services/multiSourceService';
+import {
+  autoHealMapFailureWithGemini,
+  autoReplyToQuestionWithGemini,
+  isAiAutopilotReady,
+  runFullSiteAutopilotCycle,
+} from './services/aiAutopilotService';
 import { TerrainId } from './types';
 import {
   AdsConfig,
@@ -266,7 +272,7 @@ export default function App() {
     };
   }, []);
 
-  // Subscribe to multi-source circuit-breaker failover events for subtle toast feedback
+  // Subscribe to multi-source circuit-breaker failover events for subtle toast feedback & AI self-healing
   useEffect(() => {
     let hideTimer: ReturnType<typeof setTimeout> | null = null;
     const unsub = subscribeCircuitFailover((event) => {
@@ -278,6 +284,20 @@ export default function App() {
       hideTimer = setTimeout(() => {
         setFailoverToast((prev) => (prev === msg ? null : prev));
       }, 3600);
+
+      if (event.gameId !== 'arma_reforger' && isAiAutopilotReady('autoHealMapIssues')) {
+        void autoHealMapFailureWithGemini({
+          event,
+          activeGame: activeGameRef.current,
+          mapConfig: activeExploreMapRef.current ?? undefined,
+        }).then((healRes) => {
+          if (healRes.repairedMarkersCount > 0) {
+            setLocalCustomGames(loadLocalCustomGames());
+            setLocalCustomMaps(loadLocalCustomMaps());
+            setExploreRefreshNonce((n) => n + 1);
+          }
+        });
+      }
     });
     return () => {
       if (hideTimer) clearTimeout(hideTimer);
@@ -421,6 +441,57 @@ export default function App() {
       loadScopedJson<string>(activeGame.id, 'shell', 'active_map', activeGame.maps[0].mapId);
     return activeGame.maps.find((m) => m.mapId === chosenId) || activeGame.maps[0];
   }, [activeGame, selectedMapByGame]);
+
+  const activeGameRef = useRef(activeGame);
+  activeGameRef.current = activeGame;
+  const activeExploreMapRef = useRef(activeExploreMap);
+  activeExploreMapRef.current = activeExploreMap;
+
+  // Background 6-hour Autonomous AI Director sweep when signed-in owner is online
+  useEffect(() => {
+    if (!user || !isOwnerAdminEmail(user.email) || !isAiAutopilotReady()) return;
+    if (mergedGames.length === 0) return;
+    let cancelled = false;
+
+    const triggerSweep = () => {
+      if (cancelled) return;
+      void runFullSiteAutopilotCycle({
+        games: mergedGames,
+        activeGameId: activeGame.id,
+        activeExploreMap,
+        activeMapMarkers: activeExploreMarkers,
+        questions: activePortalQuestions,
+        newsItems,
+        catalogOrder,
+        adSlots,
+        adsConfig,
+        locale: uiLang,
+        user,
+        manual: false,
+      }).then((summary) => {
+        if (cancelled) return;
+        if (
+          summary.repliedCount > 0 ||
+          summary.auditedMarkersCount > 0 ||
+          summary.healedIssuesCount > 0 ||
+          summary.addedNewsCount > 0
+        ) {
+          refreshLocalCatalog();
+          if (activeGame.mode === 'community_explore') {
+            setLocalQuestions(loadLocalGameQuestions(activeGame.id));
+          }
+        }
+      });
+    };
+
+    const initialTimer = setTimeout(triggerSweep, 2800);
+    const intervalTimer = setInterval(triggerSweep, 6 * 60 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      clearTimeout(initialTimer);
+      clearInterval(intervalTimer);
+    };
+  }, [user?.uid, user?.email, activeGame.id]);
 
   // Clear explore markers list when leaving or switching explore map
   useEffect(() => {
@@ -794,16 +865,48 @@ export default function App() {
                   user={user}
                   helpfulVotedIds={helpfulQuestionIds}
                   onAskQuestion={async (questionText) => {
+                    let targetQuestion: GameQuestionRecord;
                     if (resolveActiveBackendProvider() === 'firebase' && user) {
-                      await createCloudGameQuestion(activeGame.id, questionText, user);
+                      const createdId = await createCloudGameQuestion(activeGame.id, questionText, user);
+                      targetQuestion = {
+                        id: createdId,
+                        gameId: activeGame.id,
+                        question: questionText,
+                        authorUid: user.uid,
+                        authorName: user.displayName || 'Explorer',
+                        answers: [],
+                        helpfulCount: 0,
+                        createdAtMs: Date.now(),
+                        updatedAtMs: Date.now(),
+                        sourceScope: 'cloud',
+                      };
                     } else {
-                      addVisitorQuestion({
+                      targetQuestion = addVisitorQuestion({
                         gameId: activeGame.id,
                         question: questionText,
                         authorName: user?.displayName || undefined,
                         authorUid: user?.uid || getOrCreateVisitorUid(),
                       });
                       setLocalQuestions(loadLocalGameQuestions(activeGame.id));
+                    }
+
+                    if (activeGame.id !== 'arma_reforger' && isAiAutopilotReady('autoReplyQa')) {
+                      void autoReplyToQuestionWithGemini({
+                        question: targetQuestion,
+                        gameName: activeGameName,
+                        locale: uiLang,
+                        user,
+                      }).then((res) => {
+                        if (res.ok) {
+                          setLocalQuestions(loadLocalGameQuestions(activeGame.id));
+                          setFailoverToast(
+                            uiLang === 'ar'
+                              ? 'نشر المدير الذكي (AI) إجابة فورية على استفسارك'
+                              : 'AI Director published an automatic answer',
+                          );
+                          setTimeout(() => setFailoverToast(null), 3500);
+                        }
+                      });
                     }
                   }}
                   onPostAnswer={async (questionId, answerText) => {

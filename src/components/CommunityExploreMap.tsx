@@ -95,6 +95,10 @@ import {
   fetchGameMapPackage,
   mergePackageIntoMapConfig,
 } from '../services/silentMapImporter';
+import {
+  autoAuditPendingMarkers,
+  isAiAutopilotReady,
+} from '../services/aiAutopilotService';
 import { resolveActiveBackendProvider } from '../config/backendConfig';
 import {
   addVisitorMarker,
@@ -1246,6 +1250,40 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
 
       markMarkerSubmittedNow();
       setCooldownSeconds(30);
+      if (mapConfig.gameId !== 'arma_reforger' && isAiAutopilotReady('autoVerifyMarkers')) {
+        const justSubmitted: CommunityMarkerRecord = {
+          id: newId,
+          gameId: mapConfig.gameId,
+          mapId: mapConfig.mapId,
+          title: cleanTitle,
+          description: draftDescription.trim(),
+          accessGuide: draftAccessGuide.trim(),
+          imageUrl: imgCheck.normalized,
+          category: draftCategory,
+          x: draftCoords.x,
+          z: draftCoords.z,
+          authorUid: user?.uid || getOrCreateVisitorUid(),
+          authorName: user?.displayName || 'Visitor',
+          confirmCount: 0,
+          rejectCount: 0,
+          moderationStatus: moderation.decision,
+          createdAtMs: Date.now(),
+          updatedAtMs: Date.now(),
+          sourceScope: provider === 'firebase' && user ? 'cloud' : 'local',
+        };
+        void autoAuditPendingMarkers({
+          gameId: mapConfig.gameId,
+          gameName: activeGame?.name || mapConfig.gameId,
+          mapId: mapConfig.mapId,
+          coordWidth: mapConfig.coordWidth,
+          coordHeight: mapConfig.coordHeight,
+          markers: [justSubmitted],
+        }).then((res) => {
+          if (res.auditedCount > 0) {
+            setVisitorMarkers(loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId));
+          }
+        });
+      }
       setDraftCoords(null);
       setDraftTitle('');
       setDraftDescription('');

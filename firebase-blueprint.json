@@ -593,6 +593,22 @@
         }
       },
       "required": ["gameId", "question", "authorUid", "authorName", "answers", "helpfulCount", "createdAt", "updatedAt"]
+    },
+    "OwnerAiVault": {
+      "title": "OwnerAiVault",
+      "description": "AES-GCM client-encrypted multi-account AI API key pool synced exclusively for the verified platform owner.",
+      "type": "object",
+      "properties": {
+        "version": { "type": "integer" },
+        "algorithm": { "type": "string", "enum": ["AES-GCM"] },
+        "salt": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "iv": { "type": "string", "minLength": 8, "maxLength": 64 },
+        "ciphertext": { "type": "string", "minLength": 8, "maxLength": 65000 },
+        "keysCount": { "type": "integer" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["version", "algorithm", "salt", "iv", "ciphertext", "keysCount", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -649,6 +665,12 @@
         "$ref": "#/entities/PlatformCatalogConfig"
       },
       "description": "Shared platform catalog ordering (`catalog`), owner multi-slot ad settings (`ads`), multilingual news feed (`news`), and counters (`stats`)."
+    },
+    "/owner_vault/{vaultId}": {
+      "schema": {
+        "$ref": "#/entities/OwnerAiVault"
+      },
+      "description": "Owner-only AES-GCM encrypted multi-account API key vault (`ai_keys`)."
     }
   }
 }

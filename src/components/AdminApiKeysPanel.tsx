@@ -1,0 +1,1048 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  AlertCircle,
+  Check,
+  Cloud,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  Plus,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  Terminal,
+  Trash2,
+  Unlock,
+} from 'lucide-react';
+import type {
+  AdsConfig,
+  AdSlotItem,
+  GameDefinition,
+  GameNewsItem,
+  PlatformLocale,
+} from '../types/multigame';
+import { isOwnerAdminEmail } from '../config/backendConfig';
+import {
+  autoImportCompleteGame,
+  executeAutonomousAdminCommand,
+} from '../services/autonomousSiteController';
+import {
+  clearResolvedSupervisorIssues,
+  loadSupervisorIssues,
+  SUPERVISOR_ISSUES_EVENT,
+  supervisorInspectAndDispatch,
+  SupervisorIssueReport,
+  triggerTargetChannelFix,
+  updateSupervisorIssueStatus,
+} from '../services/supervisorAgent';
+import {
+  CHANNEL_ROLE_DEFINITIONS,
+  getChannelSummaryStats,
+  getIsolatedKeys,
+  ISOLATED_KEYS_EVENT,
+  IsolatedApiKey,
+  loadChannelHubSettings,
+  loadEncryptedVaultEnvelopeFromFirestore,
+  loadRememberedVaultPassphrase,
+  maskApiKey,
+  saveChannelHubSettings,
+  saveEncryptedVaultToFirestore,
+  saveIsolatedKeys,
+  saveRememberedVaultPassphrase,
+  StrictAgentChannel,
+  unlockAndMergeCloudVault,
+} from '../services/strictIsolatedAgentHub';
+import {
+  loadLocalNewsItems,
+  loadOwnerGitHubSyncStatus,
+} from '../services/staticDataService';
+
+interface AdminApiKeysPanelProps {
+  lang: PlatformLocale;
+  user: User | null;
+  games: GameDefinition[];
+  catalogOrder: string[];
+  adSlots: AdSlotItem[];
+  adsConfig: AdsConfig;
+  newsItems: GameNewsItem[];
+  onNewsItemsChange?: (next: GameNewsItem[]) => void;
+  onCatalogMutated?: () => void;
+  onNotice?: (notice: { type: 'ok' | 'err'; text: string }) => void;
+}
+
+const SECTION_ACCENT_CLASSES: Record<StrictAgentChannel, string> = {
+  supervisor: 'border-amber-500/40',
+  data_secrets: 'border-sky-500/40',
+  news_publish: 'border-emerald-500/40',
+  auto_coding: 'border-violet-500/40',
+  health_guard: 'border-rose-500/40',
+};
+
+const SECTION_TITLE_COLORS: Record<StrictAgentChannel, string> = {
+  supervisor: 'text-amber-300',
+  data_secrets: 'text-sky-300',
+  news_publish: 'text-emerald-300',
+  auto_coding: 'text-violet-300',
+  health_guard: 'text-rose-300',
+};
+
+const ALL_CHANNELS: StrictAgentChannel[] = [
+  'supervisor',
+  'data_secrets',
+  'news_publish',
+  'auto_coding',
+  'health_guard',
+];
+
+export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
+  lang,
+  user,
+  games,
+  catalogOrder,
+  adSlots,
+  adsConfig,
+  newsItems,
+  onNewsItemsChange,
+  onCatalogMutated,
+  onNotice,
+}) => {
+  const isAr = lang === 'ar';
+  const isOwner = Boolean(user && isOwnerAdminEmail(user.email));
+
+  // Keys & Channel Hub State
+  const [keys, setKeys] = useState<IsolatedApiKey[]>(() => getIsolatedKeys());
+  const [hubSettings, setHubSettings] = useState(() => loadChannelHubSettings());
+  const [inputsByChannel, setInputsByChannel] = useState<
+    Record<StrictAgentChannel, { accountName: string; apiKey: string; showKey: boolean }>
+  >({
+    supervisor: { accountName: '', apiKey: '', showKey: false },
+    data_secrets: { accountName: '', apiKey: '', showKey: false },
+    news_publish: { accountName: '', apiKey: '', showKey: false },
+    auto_coding: { accountName: '', apiKey: '', showKey: false },
+    health_guard: { accountName: '', apiKey: '', showKey: false },
+  });
+
+  // Encrypted Cloud Vault State
+  const [vaultPassphrase, setVaultPassphrase] = useState(() => loadRememberedVaultPassphrase());
+  const [showPassphrase, setShowPassphrase] = useState(false);
+  const [cloudVaultBusy, setCloudVaultBusy] = useState(false);
+  const [cloudVaultExists, setCloudVaultExists] = useState<boolean | null>(null);
+  const [cloudKeysCount, setCloudKeysCount] = useState<number>(0);
+
+  // Autonomous Site Controller State
+  const [importGameTitle, setImportGameTitle] = useState('');
+  const [importingGame, setImportingGame] = useState(false);
+  const [adminCommand, setAdminCommand] = useState('');
+  const [runningCommand, setRunningCommand] = useState(false);
+
+  // Supervisor Issue Table State
+  const [issues, setIssues] = useState<SupervisorIssueReport[]>(() => loadSupervisorIssues());
+  const [issueStatusFilter, setIssueStatusFilter] = useState<'all' | SupervisorIssueReport['status']>('all');
+  const [issueSearch, setIssueSearch] = useState('');
+  const [issueBusyId, setIssueBusyId] = useState<string | null>(null);
+  const [runningTestInspect, setRunningTestInspect] = useState(false);
+
+  // Local section feedback banner
+  const [localMsg, setLocalMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const emitFeedback = (type: 'ok' | 'err', text: string) => {
+    setLocalMsg({ type, text });
+    onNotice?.({ type, text });
+  };
+
+  // Detect & optionally auto-unlock encrypted Firestore vault when Owner signs in
+  useEffect(() => {
+    if (!isOwner || !user) {
+      setCloudVaultExists(null);
+      return;
+    }
+    let cancelled = false;
+    void loadEncryptedVaultEnvelopeFromFirestore(user)
+      .then(async (env) => {
+        if (cancelled) return;
+        if (!env) {
+          setCloudVaultExists(false);
+          setCloudKeysCount(0);
+          return;
+        }
+        setCloudVaultExists(true);
+        setCloudKeysCount(env.keysCount || 0);
+        const remembered = loadRememberedVaultPassphrase();
+        if (remembered.trim().length >= 4) {
+          try {
+            const res = await unlockAndMergeCloudVault(remembered, user);
+            if (!cancelled && res.found) {
+              setKeys(res.keys);
+            }
+          } catch {
+            // Keep manual unlock button available if passphrase changed
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCloudVaultExists(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOwner, user?.uid]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onKeysUpdate = () => setKeys(getIsolatedKeys());
+    const onIssuesUpdate = () => setIssues(loadSupervisorIssues());
+    window.addEventListener(ISOLATED_KEYS_EVENT, onKeysUpdate);
+    window.addEventListener(SUPERVISOR_ISSUES_EVENT, onIssuesUpdate);
+    return () => {
+      window.removeEventListener(ISOLATED_KEYS_EVENT, onKeysUpdate);
+      window.removeEventListener(SUPERVISOR_ISSUES_EVENT, onIssuesUpdate);
+    };
+  }, []);
+
+  const channelStats = useMemo(() => getChannelSummaryStats(), [keys]);
+
+  const filteredIssues = useMemo(() => {
+    const q = issueSearch.trim().toLowerCase();
+    return issues.filter((issue) => {
+      if (issueStatusFilter !== 'all' && issue.status !== issueStatusFilter) return false;
+      if (!q) return true;
+      return (
+        issue.sourceChannelOrKey.toLowerCase().includes(q) ||
+        issue.errorMessage.toLowerCase().includes(q) ||
+        issue.dispatchInstruction.toLowerCase().includes(q)
+      );
+    });
+  }, [issues, issueStatusFilter, issueSearch]);
+
+  const syncKeysWithOptionalCloud = async (nextKeys: IsolatedApiKey[]) => {
+    const saved = saveIsolatedKeys(nextKeys);
+    setKeys(saved);
+    if (isOwner && user && vaultPassphrase.trim().length >= 4) {
+      try {
+        saveRememberedVaultPassphrase(vaultPassphrase);
+        const res = await saveEncryptedVaultToFirestore(saved, vaultPassphrase, user);
+        setCloudVaultExists(true);
+        setCloudKeysCount(res.keysCount);
+      } catch {
+        // Non-blocking background encryption sync
+      }
+    }
+  };
+
+  const updateSectionInput = (
+    channel: StrictAgentChannel,
+    patch: Partial<{ accountName: string; apiKey: string; showKey: boolean }>,
+  ) => {
+    setInputsByChannel((prev) => ({
+      ...prev,
+      [channel]: { ...prev[channel], ...patch },
+    }));
+  };
+
+  const handleSaveForSection = async (e: React.FormEvent, channel: StrictAgentChannel) => {
+    e.preventDefault();
+    const currentInput = inputsByChannel[channel];
+    const trimmedKey = currentInput.apiKey.trim();
+    const role = CHANNEL_ROLE_DEFINITIONS[channel];
+    const sectionTitle = isAr ? role.titleAr : role.titleEn;
+
+    if (trimmedKey.length < 10) {
+      emitFeedback(
+        'err',
+        isAr ? 'أدخل مفتاح API صالحاً لا يقل عن 10 أحرف.' : 'Enter a valid API key (min 10 chars).',
+      );
+      return;
+    }
+
+    const existingCount = keys.filter((k) => k.channel === channel).length;
+    const nextItem: IsolatedApiKey = {
+      id: `${channel}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      accountName: currentInput.accountName.trim() || `${sectionTitle} #${existingCount + 1}`,
+      apiKey: trimmedKey,
+      channel,
+      active: true,
+      requestsCount: 0,
+    };
+
+    const updated = [...keys, nextItem];
+    updateSectionInput(channel, { accountName: '', apiKey: '', showKey: false });
+    await syncKeysWithOptionalCloud(updated);
+    emitFeedback(
+      'ok',
+      isAr
+        ? `تم حفظ مفتاح "${nextItem.accountName}" داخل (${sectionTitle}).`
+        : `Saved "${nextItem.accountName}" inside (${sectionTitle}).`,
+    );
+  };
+
+  const handleToggleKeyActive = async (id: string) => {
+    const updated = keys.map((k) =>
+      k.id === id
+        ? { ...k, active: !k.active, lastError: undefined, cooldownUntilMs: undefined }
+        : k,
+    );
+    await syncKeysWithOptionalCloud(updated);
+  };
+
+  const handleDeleteKey = async (id: string) => {
+    const updated = keys.filter((k) => k.id !== id);
+    await syncKeysWithOptionalCloud(updated);
+  };
+
+  const handleToggleHubSetting = (patch: Partial<typeof hubSettings>) => {
+    const next = saveChannelHubSettings(patch);
+    setHubSettings(next);
+  };
+
+  const handleSaveCloudVault = async () => {
+    if (!isOwner || !user) {
+      emitFeedback(
+        'err',
+        isAr ? 'سجّل الدخول بحساب المالك أولاً للمزامنة مع Firestore.' : 'Sign in as Owner first.',
+      );
+      return;
+    }
+    if (vaultPassphrase.trim().length < 4) {
+      emitFeedback(
+        'err',
+        isAr
+          ? 'أدخل عبارة مرور للتشفير لا تقل عن 4 أحرف.'
+          : 'Enter a vault passphrase (at least 4 characters).',
+      );
+      return;
+    }
+    setCloudVaultBusy(true);
+    try {
+      saveRememberedVaultPassphrase(vaultPassphrase);
+      const res = await saveEncryptedVaultToFirestore(keys, vaultPassphrase, user);
+      setCloudVaultExists(true);
+      setCloudKeysCount(res.keysCount);
+      emitFeedback(
+        'ok',
+        isAr
+          ? `تم تشفير ومزامنة ${res.keysCount} مفتاحاً بأمان داخل Firestore.`
+          : `Encrypted and synced ${res.keysCount} keys to Firestore Owner Vault.`,
+      );
+    } catch (err) {
+      emitFeedback(
+        'err',
+        err instanceof Error ? err.message : 'Failed to sync encrypted vault.',
+      );
+    } finally {
+      setCloudVaultBusy(false);
+    }
+  };
+
+  const handleUnlockCloudVault = async () => {
+    if (!isOwner || !user) {
+      emitFeedback(
+        'err',
+        isAr ? 'سجّل الدخول بحساب المالك أولاً.' : 'Sign in as Owner first.',
+      );
+      return;
+    }
+    if (vaultPassphrase.trim().length < 4) {
+      emitFeedback(
+        'err',
+        isAr ? 'أدخل عبارة المرور لفك تشفير مفاتيحك من السحابة.' : 'Enter passphrase to decrypt cloud keys.',
+      );
+      return;
+    }
+    setCloudVaultBusy(true);
+    try {
+      saveRememberedVaultPassphrase(vaultPassphrase);
+      const res = await unlockAndMergeCloudVault(vaultPassphrase, user);
+      if (!res.found) {
+        emitFeedback(
+          'err',
+          isAr ? 'لا توجد خزنة مشفرة محفوظة في Firestore بعد.' : 'No cloud encrypted vault found yet.',
+        );
+      } else {
+        setKeys(res.keys);
+        setCloudVaultExists(true);
+        setCloudKeysCount(res.keys.length);
+        emitFeedback(
+          'ok',
+          isAr
+            ? `تم فك التشفير واستيراد المفاتيح بنجاح (${res.keys.length} إجمالاً).`
+            : `Unlocked and merged cloud keys (${res.keys.length} total).`,
+        );
+      }
+    } catch {
+      emitFeedback(
+        'err',
+        isAr
+          ? 'تعذر فك التشفير — تأكد من مطابقة عبارة المرور.'
+          : 'Decryption failed — check your vault passphrase.',
+      );
+    } finally {
+      setCloudVaultBusy(false);
+    }
+  };
+
+  const handleAutoImportGame = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!importGameTitle.trim()) return;
+    setImportingGame(true);
+    setLocalMsg(null);
+    try {
+      const res = await autoImportCompleteGame({
+        gameTitle: importGameTitle.trim(),
+        currentGames: games,
+        catalogOrder,
+        adSlots,
+        adsConfig,
+        newsItems,
+        user,
+      });
+      setImportGameTitle('');
+      setKeys(getIsolatedKeys());
+      onCatalogMutated?.();
+      emitFeedback(
+        'ok',
+        isAr
+          ? `تم استيراد "${res.game.nameAr}" (${res.markersAdded} نقطة سرية وكنز) عبر (${res.usedAccount})${res.syncedToGitHub ? ' + رفع فوري إلى GitHub' : ''}.`
+          : `Imported "${res.game.name}" (${res.markersAdded} secrets/markers) via (${res.usedAccount})${res.syncedToGitHub ? ' + pushed to GitHub' : ''}.`,
+      );
+    } catch (err) {
+      setIssues(loadSupervisorIssues());
+      emitFeedback(
+        'err',
+        err instanceof Error ? err.message : 'Auto-import failed.',
+      );
+    } finally {
+      setImportingGame(false);
+    }
+  };
+
+  const handleRunAdminCommand = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminCommand.trim()) return;
+    setRunningCommand(true);
+    setLocalMsg(null);
+    try {
+      const res = await executeAutonomousAdminCommand({
+        adminCommand: adminCommand.trim(),
+        currentGames: games,
+        catalogOrder,
+        adSlots,
+        adsConfig,
+        newsItems,
+        user,
+      });
+      setAdminCommand('');
+      setKeys(getIsolatedKeys());
+      if (res.addedNewsCount > 0) {
+        onNewsItemsChange?.(loadLocalNewsItems());
+      }
+      onCatalogMutated?.();
+      loadOwnerGitHubSyncStatus();
+      emitFeedback(
+        'ok',
+        isAr
+          ? `${res.summary} · منفذ عبر (${res.usedAccount})${res.syncedToGitHub ? ' · تم الرفع إلى GitHub' : ''}`
+          : `${res.summary} · via (${res.usedAccount})${res.syncedToGitHub ? ' · pushed to GitHub' : ''}`,
+      );
+    } catch (err) {
+      setIssues(loadSupervisorIssues());
+      emitFeedback(
+        'err',
+        err instanceof Error ? err.message : 'Command execution failed.',
+      );
+    } finally {
+      setRunningCommand(false);
+    }
+  };
+
+  const handleRetryIssue = async (issue: SupervisorIssueReport) => {
+    setIssueBusyId(issue.id);
+    try {
+      const updated = await triggerTargetChannelFix(issue);
+      setIssues(updated);
+      setKeys(getIsolatedKeys());
+    } finally {
+      setIssueBusyId(null);
+    }
+  };
+
+  const handleMarkIssueResolved = (id: string) => {
+    setIssues(updateSupervisorIssueStatus(id, 'resolved'));
+  };
+
+  const handleRunDiagnosticCheck = async () => {
+    setRunningTestInspect(true);
+    try {
+      await supervisorInspectAndDispatch({
+        domain: 'key_failure',
+        sourceChannelOrKey: 'فحص دوري للقنوات والمصادر',
+        errorMessage: 'فحص سلامة جاهزية مفاتيح القنوات وتوافر مصادر الخرائط',
+        contextDetails: `Active isolated keys: ${keys.filter((k) => k.active).length}`,
+      });
+      setIssues(loadSupervisorIssues());
+      setKeys(getIsolatedKeys());
+    } finally {
+      setRunningTestInspect(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6 rounded-xl border border-slate-800 bg-slate-950 p-4 text-slate-100">
+      {localMsg && (
+        <div
+          className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs ${
+            localMsg.type === 'ok'
+              ? 'border-emerald-700/60 bg-emerald-950/35 text-emerald-200'
+              : 'border-rose-700/60 bg-rose-950/35 text-rose-200'
+          }`}
+        >
+          <span>{localMsg.text}</span>
+          <button
+            type="button"
+            onClick={() => setLocalMsg(null)}
+            className="text-slate-400 hover:text-white cursor-pointer"
+          >
+            {isAr ? 'إخفاء' : 'Dismiss'}
+          </button>
+        </div>
+      )}
+
+      {/* 1. Autonomous Game Importer & Direct Admin Command Console */}
+      <div className="space-y-4 border-b border-slate-800 pb-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Terminal className="w-4 h-4 text-sky-400 shrink-0" />
+            <h3 className="text-sm font-semibold text-white">
+              {isAr
+                ? 'وحدة التحكم الذاتي (استيراد الألعاب والأوامر المباشرة + رفع GitHub)'
+                : 'Autonomous Site Controller (Auto-Import Games & Direct Commands)'}
+            </h3>
+          </div>
+          <span className="text-xs text-slate-400">
+            {isAr
+              ? 'تحديث فوري للمستودع مع عزل تام للعبة Arma Reforger'
+              : 'Immediate GitHub sync · Arma Reforger isolated'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          <form onSubmit={(e) => void handleAutoImportGame(e)} className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={importGameTitle}
+              onChange={(e) => setImportGameTitle(e.target.value)}
+              placeholder={
+                isAr
+                  ? 'اسم لعبة للاستيراد الكامل (مثل: Witcher 3 أو Red Dead 2)'
+                  : 'Game title to auto-import (e.g. Witcher 3)'
+              }
+              className="flex-1 min-h-[40px] rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+            />
+            <button
+              type="submit"
+              disabled={importingGame}
+              className="min-h-[40px] rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${importingGame ? 'animate-spin' : ''}`} />
+              <span>
+                {importingGame
+                  ? isAr
+                    ? 'جارٍ الاستيراد...'
+                    : 'Importing...'
+                  : isAr
+                  ? 'استيراد لعبة وخرائط وأسرار'
+                  : 'Auto-Import Game'}
+              </span>
+            </button>
+          </form>
+
+          <form onSubmit={(e) => void handleRunAdminCommand(e)} className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={adminCommand}
+              onChange={(e) => setAdminCommand(e.target.value)}
+              placeholder={
+                isAr
+                  ? 'أمر مباشر للوكيل (مثال: أضف 5 أماكن سرية في GTA 6 وحدث الأخبار)'
+                  : 'Direct admin command (e.g. Add 5 secrets to GTA 6 & refresh news)'
+              }
+              className="flex-1 min-h-[40px] rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+            />
+            <button
+              type="submit"
+              disabled={runningCommand}
+              className="min-h-[40px] rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-300 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>
+                {runningCommand
+                  ? isAr
+                    ? 'جارٍ التنفيذ...'
+                    : 'Executing...'
+                  : isAr
+                  ? 'تنفيذ ورفع فوري'
+                  : 'Execute & Push'}
+              </span>
+            </button>
+          </form>
+        </div>
+      </div>
+
+      {/* 2. Encrypted Cross-Device Firestore Vault Sync */}
+      <div className="space-y-3 border-b border-slate-800 pb-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
+            <h4 className="text-sm font-semibold text-white">
+              {isAr
+                ? 'خزنة المالك المشفّرة في Firestore (مزامنة آمنة بين الأجهزة)'
+                : 'Encrypted Owner Firestore Vault (Cross-Device Key Sync)'}
+            </h4>
+          </div>
+          <div className="flex items-center gap-2 text-xs text-slate-400 tabular-nums">
+            <span>
+              {!isOwner
+                ? isAr
+                  ? 'سجّل دخول المالك لتفعيل المزامنة السحابية'
+                  : 'Owner sign-in required for cloud sync'
+                : cloudVaultExists
+                ? isAr
+                  ? `السحابة: ${cloudKeysCount} مفتاح مشفّر (AES-GCM)`
+                  : `Cloud: ${cloudKeysCount} encrypted keys (AES-GCM)`
+                : isAr
+                ? 'لا توجد نسخة سحابية مشفرة بعد'
+                : 'No cloud encrypted vault yet'}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <div className="relative flex-1">
+            <input
+              type={showPassphrase ? 'text' : 'password'}
+              value={vaultPassphrase}
+              onChange={(e) => setVaultPassphrase(e.target.value)}
+              placeholder={
+                isAr
+                  ? 'عبارة مرور تشفير الخزنة (تُستخدم محلياً لفك/قفل المفاتيح)'
+                  : 'Vault encryption passphrase (min 4 chars)'
+              }
+              className="w-full min-h-[40px] rounded-lg border border-slate-700 bg-slate-900 ps-3 pe-10 py-2 text-xs text-white"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassphrase((v) => !v)}
+              aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
+              className="absolute inset-y-0 end-2.5 flex items-center text-slate-400 hover:text-white cursor-pointer"
+            >
+              {showPassphrase ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            disabled={cloudVaultBusy || !isOwner}
+            onClick={() => void handleSaveCloudVault()}
+            className="min-h-[40px] rounded-lg border border-emerald-700/70 bg-emerald-950/40 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-900/40 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5"
+          >
+            <Cloud className="w-3.5 h-3.5" />
+            <span>{isAr ? 'تشفير ومزامنة للسحابة' : 'Encrypt & Sync'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={cloudVaultBusy || !isOwner}
+            onClick={() => void handleUnlockCloudVault()}
+            className="min-h-[40px] rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5"
+          >
+            <Unlock className="w-3.5 h-3.5" />
+            <span>{isAr ? 'فتح واستيراد من السحابة' : 'Unlock from Cloud'}</span>
+          </button>
+        </div>
+
+        <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={hubSettings.rememberVaultPassphraseLocally}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              handleToggleHubSetting({ rememberVaultPassphraseLocally: checked });
+              if (checked && vaultPassphrase) {
+                saveRememberedVaultPassphrase(vaultPassphrase);
+              }
+            }}
+            className="rounded accent-emerald-400"
+          />
+          <span>
+            {isAr
+              ? 'حفظ عبارة المرور محلياً على هذا الجهاز لفتح المفاتيح تلقائياً'
+              : 'Remember passphrase on this trusted device'}
+          </span>
+        </label>
+      </div>
+
+      {/* 3. Dedicated Specialist AI Section Cards (Per-Section Role + Key Slot + Backup Keys) */}
+      <div className="space-y-4 border-b border-slate-800 pb-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-amber-400 shrink-0" />
+              <h3 className="text-sm font-semibold text-white">
+                {isAr
+                  ? 'أقسام الذكاء الاصطناعي ومفاتيح كل قسم'
+                  : 'Specialist AI Sections & Dedicated Key Slots'}
+              </h3>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-400">
+              {isAr
+                ? 'كل قسم له خانة مفتاح خاصة به وتعريف واضح لوظيفته ولا يتدخل في عمل قسم آخر.'
+                : 'Each section defines its strict scope and maintains its own dedicated API key slots.'}
+            </p>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={hubSettings.allowSupervisorHealthBackup}
+              onChange={(e) =>
+                handleToggleHubSetting({ allowSupervisorHealthBackup: e.target.checked })
+              }
+              className="rounded accent-amber-400"
+            />
+            <span>
+              {isAr
+                ? 'السماح باحتياط حارس الأداء للمشرف العام'
+                : 'Allow Health Guard backup for Supervisor'}
+            </span>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {ALL_CHANNELS.map((ch) => {
+            const role = CHANNEL_ROLE_DEFINITIONS[ch];
+            const sectionKeys = keys.filter((k) => k.channel === ch);
+            const stats = channelStats[ch];
+            const formVal = inputsByChannel[ch];
+
+            return (
+              <div
+                key={ch}
+                className={`space-y-3 rounded-xl border bg-slate-900/50 p-4 ${SECTION_ACCENT_CLASSES[ch]} ${
+                  ch === 'supervisor' ? 'lg:col-span-2' : ''
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h4 className={`text-sm font-bold ${SECTION_TITLE_COLORS[ch]}`}>
+                      {isAr ? role.titleAr : role.titleEn}
+                    </h4>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                      <strong className="text-white">{isAr ? 'شغلته: ' : 'Scope: '}</strong>
+                      {isAr ? role.jobAr : role.jobEn}
+                    </p>
+                  </div>
+                  <span className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap shrink-0">
+                    {isAr
+                      ? `مفعّل: ${stats.active}/${stats.total} · طلبات: ${stats.totalRequests}`
+                      : `Active: ${stats.active}/${stats.total} · Requests: ${stats.totalRequests}`}
+                  </span>
+                </div>
+
+                <form
+                  onSubmit={(e) => void handleSaveForSection(e, ch)}
+                  className="flex flex-col gap-2 sm:flex-row"
+                >
+                  <input
+                    type="text"
+                    placeholder={isAr ? 'اسم الحساب (اختياري)' : 'Account name (optional)'}
+                    value={formVal.accountName}
+                    onChange={(e) => updateSectionInput(ch, { accountName: e.target.value })}
+                    className="w-full min-h-[38px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 sm:w-36"
+                  />
+                  <div className="relative flex-1">
+                    <input
+                      type={formVal.showKey ? 'text' : 'password'}
+                      dir="ltr"
+                      placeholder={
+                        isAr ? 'الصق مفتاح الذكاء الاصطناعي لهذا القسم' : 'Paste API key for this section'
+                      }
+                      value={formVal.apiKey}
+                      onChange={(e) => updateSectionInput(ch, { apiKey: e.target.value })}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-700 bg-slate-950 ps-3 pe-9 py-1.5 text-xs font-mono text-slate-100"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => updateSectionInput(ch, { showKey: !formVal.showKey })}
+                      aria-label={formVal.showKey ? 'Hide API key' : 'Show API key'}
+                      className="absolute inset-y-0 end-2 flex items-center text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      {formVal.showKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                  <button
+                    type="submit"
+                    className="min-h-[38px] shrink-0 rounded-lg bg-amber-400 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300 whitespace-nowrap cursor-pointer inline-flex items-center justify-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{isAr ? 'حفظ المفتاح' : 'Save Key'}</span>
+                  </button>
+                </form>
+
+                {/* Saved keys belonging exclusively to this section */}
+                <div className="divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-slate-950/75 px-3">
+                  {sectionKeys.length === 0 ? (
+                    <p className="py-2.5 text-xs text-slate-400">
+                      {isAr
+                        ? 'لا يوجد مفتاح محفوظ لهذا القسم بعد. أضف مفتاحاً أعلاه.'
+                        : 'No key saved for this section yet.'}
+                    </p>
+                  ) : (
+                    sectionKeys.map((k) => (
+                      <div
+                        key={k.id}
+                        className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="font-medium text-slate-100">{k.accountName}</span>
+                          <span aria-hidden="true" className="text-slate-600">·</span>
+                          <span dir="ltr" className="font-mono text-slate-400">
+                            {maskApiKey(k.apiKey)}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-600">·</span>
+                          <span className="text-slate-400 tabular-nums">
+                            {isAr ? `طلبات: ${k.requestsCount}` : `Requests: ${k.requestsCount}`}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-600">·</span>
+                          <span className={k.active ? 'text-emerald-400' : 'text-slate-500'}>
+                            {k.active ? (isAr ? 'مفعّل' : 'Active') : isAr ? 'معطّل' : 'Paused'}
+                          </span>
+                          {k.lastError && (
+                            <>
+                              <span aria-hidden="true" className="text-slate-600">·</span>
+                              <span className="text-rose-400 truncate max-w-xs">{k.lastError}</span>
+                            </>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleKeyActive(k.id)}
+                            className="rounded border border-slate-700 px-2 py-0.5 text-slate-200 hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                          >
+                            {k.active ? (isAr ? 'تعطيل' : 'Pause') : isAr ? 'تفعيل' : 'Enable'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteKey(k.id)}
+                            aria-label={isAr ? 'حذف المفتاح' : 'Delete key'}
+                            className="rounded border border-rose-900/60 px-2 py-0.5 text-rose-400 hover:bg-rose-950/50 whitespace-nowrap cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>{isAr ? 'حذف' : 'Delete'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 4. Supervisor Issue Triage Table */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
+            <h4 className="text-sm font-semibold text-white">
+              {isAr
+                ? 'سجل بلاغات المشرف العام وحالة المشاكل'
+                : 'Supervisor Issue Reports & Specialist Dispatch'}
+            </h4>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={runningTestInspect}
+              onClick={() => void handleRunDiagnosticCheck()}
+              className="rounded border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              {runningTestInspect
+                ? isAr
+                  ? 'جارٍ الفحص...'
+                  : 'Inspecting...'
+                : isAr
+                ? 'فحص المشرف الآن'
+                : 'Run Supervisor Check'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setIssues(clearResolvedSupervisorIssues())}
+              className="rounded border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {isAr ? 'مسح المحلولة' : 'Clear Resolved'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setIssues(loadSupervisorIssues())}
+              className="rounded border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {isAr ? 'تحديث السجل' : 'Refresh'}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-1 rounded-lg bg-slate-900 p-1 w-fit">
+            {(
+              [
+                ['all', isAr ? 'الكل' : 'All'],
+                ['dispatched', isAr ? 'مُبلَّغ للمختص' : 'Dispatched'],
+                ['resolved', isAr ? 'تم الحل' : 'Resolved'],
+                ['needs_admin', isAr ? 'يحتاج مراجعة' : 'Needs Review'],
+              ] as const
+            ).map(([statusKey, label]) => (
+              <button
+                key={statusKey}
+                type="button"
+                onClick={() => setIssueStatusFilter(statusKey)}
+                className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  issueStatusFilter === statusKey
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <input
+            type="text"
+            value={issueSearch}
+            onChange={(e) => setIssueSearch(e.target.value)}
+            placeholder={isAr ? 'بحث في البلاغات...' : 'Search reports...'}
+            className="min-h-[34px] rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 text-xs text-white sm:w-64"
+          />
+        </div>
+
+        <div className="overflow-x-auto rounded-lg border border-slate-800">
+          <table className="w-full text-start text-xs">
+            <thead className="bg-slate-900 text-slate-300">
+              <tr>
+                <th className="px-3 py-2 text-start font-medium">
+                  {isAr ? 'المصدر / المشكلة' : 'Source / Issue'}
+                </th>
+                <th className="px-3 py-2 text-start font-medium">
+                  {isAr ? 'القسم المختص المُبلَّغ' : 'Assigned Channel'}
+                </th>
+                <th className="px-3 py-2 text-start font-medium">
+                  {isAr ? 'تعليمات المشرف والحل' : 'Supervisor Dispatch & Fix'}
+                </th>
+                <th className="px-3 py-2 text-start font-medium">
+                  {isAr ? 'الحالة' : 'Status'}
+                </th>
+                <th className="px-3 py-2 text-end font-medium">
+                  {isAr ? 'إجراء' : 'Action'}
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800 bg-slate-950">
+              {filteredIssues.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-3 py-6 text-center text-slate-400">
+                    {isAr
+                      ? 'لا توجد بلاغات مشاكل مطابقة حالياً. أي خطأ في الأخبار أو الخرائط أو المفاتيح سيظهر هنا تلقائياً.'
+                      : 'No matching issue reports right now. Any failure across news, maps, or keys will be triaged here automatically.'}
+                  </td>
+                </tr>
+              ) : (
+                filteredIssues.map((issue) => {
+                  const statusMeta =
+                    issue.status === 'resolved'
+                      ? {
+                          text: isAr ? 'تم الحل' : 'Resolved',
+                          cls: 'text-emerald-400',
+                          Icon: Check,
+                        }
+                      : issue.status === 'dispatched'
+                      ? {
+                          text: isAr ? 'مُبلَّغ للمختص' : 'Dispatched',
+                          cls: 'text-amber-400',
+                          Icon: RefreshCw,
+                        }
+                      : {
+                          text: isAr ? 'يحتاج مراجعة' : 'Needs Review',
+                          cls: 'text-rose-400',
+                          Icon: AlertCircle,
+                        };
+                  const StatusIcon = statusMeta.Icon;
+
+                  return (
+                    <tr key={issue.id} className="align-top hover:bg-slate-900/40">
+                      <td className="px-3 py-2.5">
+                        <div className="font-medium text-slate-200">{issue.sourceChannelOrKey}</div>
+                        <div className="text-slate-400 mt-0.5">{issue.errorMessage}</div>
+                        {issue.supervisorAccount && (
+                          <div className="text-slate-500 mt-0.5">
+                            {isAr ? `تحقق: ${issue.supervisorAccount}` : `Verified by: ${issue.supervisorAccount}`}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-sky-300 whitespace-nowrap">
+                        {isAr
+                          ? CHANNEL_ROLE_DEFINITIONS[issue.assignedTargetChannel]?.titleAr
+                          : CHANNEL_ROLE_DEFINITIONS[issue.assignedTargetChannel]?.titleEn}
+                      </td>
+                      <td className="max-w-xs px-3 py-2.5 text-slate-300">
+                        <div>{issue.dispatchInstruction}</div>
+                        {issue.resolutionNote && (
+                          <div className="mt-1 text-emerald-300/90">{issue.resolutionNote}</div>
+                        )}
+                      </td>
+                      <td className={`px-3 py-2.5 font-medium whitespace-nowrap ${statusMeta.cls}`}>
+                        <span className="inline-flex items-center gap-1">
+                          <StatusIcon className="w-3.5 h-3.5 shrink-0" />
+                          <span>{statusMeta.text}</span>
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap text-end">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={issueBusyId === issue.id}
+                            onClick={() => void handleRetryIssue(issue)}
+                            className="rounded border border-slate-700 px-2 py-1 text-slate-200 hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                          >
+                            {issueBusyId === issue.id
+                              ? isAr
+                                ? 'جارٍ...'
+                                : 'Retrying...'
+                              : isAr
+                              ? 'إعادة إرسال'
+                              : 'Retry'}
+                          </button>
+                          {issue.status !== 'resolved' && (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkIssueResolved(issue.id)}
+                              className="rounded border border-emerald-800/70 px-2 py-1 text-emerald-300 hover:bg-emerald-950/40 cursor-pointer"
+                            >
+                              {isAr ? 'تم الحل' : 'Resolved'}
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};
