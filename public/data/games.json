@@ -1612,5 +1612,17 @@
       ]
     }
   ],
+  "adsConfig": {
+    "enabled": false,
+    "mode": "banner",
+    "placement": "bottom_strip",
+    "title": "",
+    "imageUrl": "",
+    "linkUrl": "",
+    "adClient": "",
+    "adSlot": "",
+    "ads": [],
+    "updatedAtMs": 0
+  },
   "ads": []
 }

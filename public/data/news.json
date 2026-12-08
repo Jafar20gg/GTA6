@@ -1,7 +1,97 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-08T12:11:08.092Z",
+  "updatedAt": "2026-12-08T18:52:28.320Z",
   "items": [
+    {
+      "id": "hl_mxf22o5x_0",
+      "gameId": "gta6",
+      "category": "update",
+      "title": {
+        "en": "New Vice City beachfront safehouse location spotted in map leak.",
+        "ar": "رصد موقع مخبأ جديد على شاطئ فايس سيتي في تسريبات الخريطة."
+      },
+      "summary": {
+        "en": "New Vice City beachfront safehouse location spotted in map leak.",
+        "ar": "رصد موقع مخبأ جديد على شاطئ فايس سيتي في تسريبات الخريطة."
+      },
+      "publishedAt": "2026-12-08",
+      "aiGenerated": true
+    },
+    {
+      "id": "hl_mxf22o5x_1",
+      "gameId": "rdr2",
+      "category": "secret",
+      "title": {
+        "en": "Hidden gold bar stash uncovered inside abandoned Ambarino mine.",
+        "ar": "اكتشاف مخبأ سري لسبائك الذهب داخل منجم مهجور في أمبارينو."
+      },
+      "summary": {
+        "en": "Hidden gold bar stash uncovered inside abandoned Ambarino mine.",
+        "ar": "اكتشاف مخبأ سري لسبائك الذهب داخل منجم مهجور في أمبارينو."
+      },
+      "publishedAt": "2026-12-08",
+      "aiGenerated": true
+    },
+    {
+      "id": "hl_mxf22o5x_2",
+      "gameId": "elden_ring",
+      "category": "guide",
+      "title": {
+        "en": "Shadow of the Erdtree map patch adjusts Scadu Altus fast travel.",
+        "ar": "تحديث خريطة إلدن رينغ يعدل نقاط السفر السريع في سكادو ألتوس."
+      },
+      "summary": {
+        "en": "Shadow of the Erdtree map patch adjusts Scadu Altus fast travel.",
+        "ar": "تحديث خريطة إلدن رينغ يعدل نقاط السفر السريع في سكادو ألتوس."
+      },
+      "publishedAt": "2026-12-08",
+      "aiGenerated": true
+    },
+    {
+      "id": "hl_mxf22o5x_3",
+      "gameId": "gtav",
+      "category": "promo",
+      "title": {
+        "en": "Rare armored SUV spawn added near Vinewood Hills observatory.",
+        "ar": "إضافة ظهور سيارة دفع رباعي مصفحة نادرة قرب مرصد فاينوود هيلز."
+      },
+      "summary": {
+        "en": "Rare armored SUV spawn added near Vinewood Hills observatory.",
+        "ar": "إضافة ظهور سيارة دفع رباعي مصفحة نادرة قرب مرصد فاينوود هيلز."
+      },
+      "publishedAt": "2026-12-08",
+      "aiGenerated": true
+    },
+    {
+      "id": "hl_mxf22o5x_4",
+      "gameId": "witcher3",
+      "category": "secret",
+      "title": {
+        "en": "Secret submerged treasure chest found off Skellige northern coast.",
+        "ar": "العثور على صندوق كنز غارق سري قبالة الساحل الشمالي لسكيلج."
+      },
+      "summary": {
+        "en": "Secret submerged treasure chest found off Skellige northern coast.",
+        "ar": "العثور على صندوق كنز غارق سري قبالة الساحل الشمالي لسكيلج."
+      },
+      "publishedAt": "2026-12-08",
+      "aiGenerated": true
+    },
+    {
+      "id": "hl_mxf22o5x_5",
+      "gameId": "cyberpunk2077",
+      "category": "promo",
+      "title": {
+        "en": "Free secret Rayfield hypercar unlocked inside Dogtown parking vault.",
+        "ar": "فتح سيارة رايفيلد خارقة سرية مجاناً داخل قبو مواقف دوغتاون."
+      },
+      "summary": {
+        "en": "Free secret Rayfield hypercar unlocked inside Dogtown parking vault.",
+        "ar": "فتح سيارة رايفيلد خارقة سرية مجاناً داخل قبو مواقف دوغتاون."
+      },
+      "publishedAt": "2026-12-08",
+      "aiGenerated": true
+    },
     {
       "id": "news_gta6_leonida_6regions",
       "gameId": "gta6",
