@@ -692,11 +692,14 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       }
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err);
-      if (raw.includes('auth/operation-not-allowed')) {
+      if (
+        raw.includes('auth/operation-not-allowed') ||
+        raw.includes('PASSWORD_LOGIN_DISABLED')
+      ) {
         setAuthGateError(
           isAr
-            ? 'تسجيل الدخول بالبريد وكلمة المرور غير مفعّل في إعدادات Firebase Authentication — يمكنك الدخول عبر Google أدناه أو تفعيل Email/Password في Firebase Console.'
-            : 'Email/Password sign-in is not enabled in Firebase Authentication — use Google Sign-In below or enable Email/Password in Firebase Console.',
+            ? 'تسجيل الدخول بالبريد وكلمة المرور غير مفعّل في Firebase Console — فعّل مزود Email/Password أو اعتمد على زر تسجيل الدخول عبر Google أعلاه.'
+            : 'Email/Password sign-in is currently disabled in Firebase Console — enable Email/Password or use the Google Sign-In button above.',
         );
       } else if (
         raw.includes('auth/invalid-credential') ||
@@ -705,14 +708,14 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       ) {
         setAuthGateError(
           isAr
-            ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة.'
-            : 'Invalid email or password.',
+            ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة، أو لم يتم ربط كلمة مرور بالحساب بعد — استخدم زر Google أعلاه للدخول الفوري.'
+            : 'Invalid email or password, or password is not linked yet — use Google Sign-In above.',
         );
       } else {
         setAuthGateError(
           isAr
-            ? 'تعذر تسجيل الدخول بالبريد الإلكتروني. حاول مجدداً أو استخدم تسجيل الدخول عبر Google.'
-            : 'Email sign-in failed. Please retry or use Google Sign-In below.',
+            ? 'تعذر إتمام تسجيل الدخول بالبريد الإلكتروني. يمكنك استخدام زر تسجيل الدخول عبر Google أعلاه.'
+            : 'Could not complete Email Sign-In. Please use the Google Sign-In option above.',
         );
       }
     } finally {
@@ -737,11 +740,20 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       await sendAdminPasswordReset(cleanEmail);
       setAuthGateNotice(
         isAr
-          ? `تم إرسال رابط تعيين / تغيير كلمة المرور إلى ${cleanEmail}.`
-          : `Password reset/setup link sent to ${cleanEmail}.`,
+          ? `تم إرسال رابط تعيين / تغيير كلمة المرور إلى ${cleanEmail}. افتحه مباشرة في المتصفح.`
+          : `Password reset/setup link sent to ${cleanEmail}. Open it directly in your browser.`,
       );
     } catch (err) {
-      setAuthGateError(err instanceof Error ? err.message : String(err));
+      const raw = err instanceof Error ? err.message : String(err);
+      setAuthGateError(
+        raw.includes('auth/operation-not-allowed') || raw.includes('PASSWORD_LOGIN_DISABLED')
+          ? isAr
+            ? 'مزود Email/Password غير مفعّل في Firebase Console — يمكنك الدخول مباشرة عبر زر Google أعلاه.'
+            : 'Email/Password provider is disabled in Firebase Console — sign in directly with Google above.'
+          : isAr
+          ? 'تعذر إرسال رابط التعيين حالياً. تأكد من إعدادات البريد في Firebase أو استخدم Google للدخول.'
+          : 'Could not send reset link right now. Check Firebase Auth settings or sign in with Google.',
+      );
     } finally {
       setAuthGateBusy(false);
     }
@@ -2824,6 +2836,27 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                 </p>
               )}
 
+              <button
+                type="button"
+                disabled={authGateBusy}
+                onClick={() => void handleOwnerGoogleSignIn()}
+                data-testid="admin-google-signin-btn"
+                className="w-full min-h-[46px] rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-amber-500/15 transition-colors"
+              >
+                <LogIn className="w-4 h-4 shrink-0" />
+                <span>
+                  {isAr
+                    ? `تسجيل الدخول عبر Google (${BACKEND_CONFIG.ownerAdminEmail})`
+                    : `Sign In with Google (${BACKEND_CONFIG.ownerAdminEmail})`}
+                </span>
+              </button>
+
+              <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                <div className="h-px flex-1 bg-white/10" />
+                <span>{isAr ? 'أو بالبريد وكلمة المرور' : 'OR WITH EMAIL & PASSWORD'}</span>
+                <div className="h-px flex-1 bg-white/10" />
+              </div>
+
               <form onSubmit={(e) => void handleOwnerEmailSignIn(e)} className="space-y-3">
                 <div className="space-y-1">
                   <label
@@ -2891,9 +2924,9 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                   type="submit"
                   disabled={authGateBusy}
                   data-testid="admin-email-signin-btn"
-                  className="w-full min-h-[46px] rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-amber-500/15 transition-colors"
+                  className="w-full min-h-[44px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 disabled:opacity-60 text-white font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
                 >
-                  <LogIn className="w-4 h-4 shrink-0" />
+                  <LogIn className="w-4 h-4 shrink-0 text-amber-300" />
                   <span>
                     {authGateBusy
                       ? isAr
@@ -2906,31 +2939,10 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                 </button>
               </form>
 
-              <div className="flex items-center gap-3 text-[11px] text-slate-500">
-                <div className="h-px flex-1 bg-white/10" />
-                <span>{isAr ? 'أو' : 'OR'}</span>
-                <div className="h-px flex-1 bg-white/10" />
-              </div>
-
-              <button
-                type="button"
-                disabled={authGateBusy}
-                onClick={() => void handleOwnerGoogleSignIn()}
-                data-testid="admin-google-signin-btn"
-                className="w-full min-h-[44px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 disabled:opacity-60 text-white font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
-              >
-                <LogIn className="w-4 h-4 shrink-0 text-amber-300" />
-                <span>
-                  {isAr
-                    ? `تسجيل الدخول عبر Google (${BACKEND_CONFIG.ownerAdminEmail})`
-                    : `Sign In with Google (${BACKEND_CONFIG.ownerAdminEmail})`}
-                </span>
-              </button>
-
               <p className="text-[11px] text-center text-slate-500 leading-relaxed">
                 {isAr
-                  ? 'بوابة خاصة بالمالك — تفتح عبر ?admin=owner أو #owner-panel-99 أو زر الإدارة أسفل الصفحة.'
-                  : 'Private owner gate — accessible via ?admin=owner, #owner-panel-99, or the footer admin button.'}
+                  ? 'بوابة مخفية خاصة بالمالك — تفتح عبر #owner-gate-99 أو #owner-panel-99 أو 7 نقرات على رقم الإصدار أسفل الصفحة.'
+                  : 'Private owner gate — accessible via #owner-gate-99, #owner-panel-99, or 7 rapid taps on the footer version.'}
               </p>
             </div>
           </div>

@@ -5,7 +5,6 @@ import {
   Compass,
   Crosshair,
   Layers,
-  Lock,
   Play,
   Route,
   ShieldCheck,
@@ -101,6 +100,22 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   ];
 
   const [genreFilter, setGenreFilter] = useState<'all' | GameGenreCategory>('all');
+  const [footerTapCount, setFooterTapCount] = useState(0);
+  const [footerTapDeadline, setFooterTapDeadline] = useState(0);
+
+  const handleFooterSecretTap = () => {
+    if (!onOpenAdmin) return;
+    const now = Date.now();
+    const nextCount = now <= footerTapDeadline ? footerTapCount + 1 : 1;
+    if (nextCount >= 7) {
+      setFooterTapCount(0);
+      setFooterTapDeadline(0);
+      onOpenAdmin();
+    } else {
+      setFooterTapCount(nextCount);
+      setFooterTapDeadline(now + 2500);
+    }
+  };
   const featuredGames = games.slice(0, 6);
   const filteredCatalogGames = useMemo(
     () =>
@@ -362,37 +377,31 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
       </main>
 
-      {/* Clean Footer */}
+      {/* Clean Footer (Visitor-safe; 7 rapid taps on version opens hidden owner gate) */}
       <footer className="border-t border-white/10 bg-slate-950/60 py-4 px-4 sm:px-6">
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
           <span>{t.footerIsolationNote}</span>
-          {onOpenAdmin && (
+          <div className="flex items-center gap-3">
+            {isOwner && onOpenAdmin && (
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                data-testid="landing-admin-entry-btn"
+                className="min-h-[32px] px-2.5 rounded-lg border bg-amber-400/15 border-amber-400/35 text-amber-300 hover:bg-amber-400/25 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>{lang === 'ar' ? 'لوحة الإدارة' : 'Admin Panel'}</span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={onOpenAdmin}
-              data-testid="landing-admin-entry-btn"
-              className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                isOwner
-                  ? 'bg-amber-400/15 border-amber-400/35 text-amber-300 hover:bg-amber-400/25'
-                  : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-slate-200 hover:border-white/20'
-              }`}
+              onClick={handleFooterSecretTap}
+              data-testid="footer-version-trigger"
+              className="text-[11px] font-mono tabular-nums text-slate-600 hover:text-slate-500 select-none bg-transparent border-0 p-1 cursor-default"
             >
-              {isOwner ? (
-                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-              ) : (
-                <Lock className="w-3 h-3 shrink-0" />
-              )}
-              <span>
-                {isOwner
-                  ? lang === 'ar'
-                    ? 'لوحة الإدارة'
-                    : 'Admin Panel'
-                  : lang === 'ar'
-                    ? 'دخول الإدارة'
-                    : 'Admin'}
-              </span>
+              v2.20
             </button>
-          )}
+          </div>
         </div>
       </footer>
     </div>

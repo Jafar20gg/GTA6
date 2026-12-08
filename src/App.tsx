@@ -107,13 +107,20 @@ import { LandingPage } from './components/LandingPage';
 import { FirebaseErrorBoundary } from './components/FirebaseErrorBoundary';
 import { AdBannerBar } from './components/AdBannerBar';
 import { OfflineIndicator } from './components/PWAStatusBar';
+import { CustomPasswordReset } from './components/CustomPasswordReset';
 
 export const OWNER_SECRET_HASH = '#owner-panel-99';
+export const OWNER_ALT_SECRET_HASH = '#owner-gate-99';
 
 function hasOwnerAdminEntryInLocation(): boolean {
   try {
     const hash = window.location.hash.toLowerCase();
-    if (hash === OWNER_SECRET_HASH || hash.startsWith(`${OWNER_SECRET_HASH}/`)) {
+    if (
+      hash === OWNER_SECRET_HASH ||
+      hash.startsWith(`${OWNER_SECRET_HASH}/`) ||
+      hash === OWNER_ALT_SECRET_HASH ||
+      hash.startsWith(`${OWNER_ALT_SECRET_HASH}/`)
+    ) {
       return true;
     }
     const params = new URLSearchParams(window.location.search);
@@ -126,13 +133,18 @@ function hasOwnerAdminEntryInLocation(): boolean {
       adminParam === 'owner' ||
       panelParam === 'owner' ||
       panelParam === 'owner-panel-99' ||
+      panelParam === 'owner-gate-99' ||
       ownerParam === '1' ||
       ownerParam === '99'
     ) {
       return true;
     }
     const cleanPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
-    if (cleanPath === '/admin' || cleanPath === '/owner-panel-99') {
+    if (
+      cleanPath === '/admin' ||
+      cleanPath === '/owner-panel-99' ||
+      cleanPath === '/owner-gate-99'
+    ) {
       return true;
     }
     return false;
@@ -145,7 +157,11 @@ function stripOwnerAdminEntryFromUrl(): void {
   try {
     const url = new URL(window.location.href);
     let changed = false;
-    if (url.hash.toLowerCase().startsWith(OWNER_SECRET_HASH)) {
+    const lowerHash = url.hash.toLowerCase();
+    if (
+      lowerHash.startsWith(OWNER_SECRET_HASH) ||
+      lowerHash.startsWith(OWNER_ALT_SECRET_HASH)
+    ) {
       url.hash = '';
       changed = true;
     }
@@ -156,7 +172,11 @@ function stripOwnerAdminEntryFromUrl(): void {
       }
     }
     const cleanPath = url.pathname.replace(/\/+$/, '').toLowerCase();
-    if (cleanPath === '/admin' || cleanPath === '/owner-panel-99') {
+    if (
+      cleanPath === '/admin' ||
+      cleanPath === '/owner-panel-99' ||
+      cleanPath === '/owner-gate-99'
+    ) {
       url.pathname = '/';
       changed = true;
     }
@@ -210,6 +230,13 @@ export default function App() {
 
   // Platform overlays & search focus
   const [isHubOpen, setIsHubOpen] = useState<boolean>(false);
+  const [showPasswordReset, setShowPasswordReset] = useState<boolean>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('mode') === 'resetPassword';
+    } catch {
+      return false;
+    }
+  });
   const [adminModal, setAdminModal] = useState<{
     open: boolean;
     tab: AdminModalTab;
@@ -625,6 +652,13 @@ export default function App() {
   const handleSelectLang = useCallback((next: PlatformLocale) => {
     setUiLang(next);
     savePlatformLocale(next);
+    try {
+      document.documentElement.lang = next;
+      document.documentElement.dir = isRtlLocale(next) ? 'rtl' : 'ltr';
+      document.documentElement.setAttribute('translate', 'no');
+    } catch {
+      // ignore DOM errors in non-browser tests
+    }
   }, []);
 
   const handleSignIn = useCallback(async (): Promise<User | null> => {
@@ -1167,6 +1201,19 @@ export default function App() {
           onLocalCatalogChange={refreshLocalCatalog}
           questions={activePortalQuestions}
         />
+        {showPasswordReset && (
+          <CustomPasswordReset
+            lang={uiLang}
+            onDone={(openLoginGate) => {
+              setShowPasswordReset(false);
+              if (openLoginGate) {
+                setShowLanding(false);
+                setIsHubOpen(false);
+                setAdminModal({ open: true, tab: 'analytics' });
+              }
+            }}
+          />
+        )}
         <OfflineIndicator lang={uiLang} />
       </FirebaseErrorBoundary>
     </div>
