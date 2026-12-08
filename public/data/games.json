@@ -136,6 +136,33 @@
           "maxZoom": 3,
           "description": "Interactive exploration map covering Vice City, Leonida Keys, Grassrivers, Port Gellhorn, Ambrosia & Mount Kalaga.",
           "descriptionAr": "خريطة استكشاف تفاعلية تشمل فايس سيتي، جزر ليونيدا كيز، جراس ريفرز، بورت جيلهورن، أمبروزيا، وجبل كالاغا."
+        },
+        {
+          "gameId": "gta6",
+          "mapId": "gta6_cta9r",
+          "name": "GTA6",
+          "nameAr": "GTA6",
+          "dataFile": "./data/maps/gta6_gta6_cta9r.json",
+          "dataFiles": [
+            "https://jeanropke.github.io/GTAVIMap/"
+          ],
+          "sourceType": "iframe_embed",
+          "imageUrl": "https://jeanropke.github.io/GTAVIMap/",
+          "sourceUrl": "https://jeanropke.github.io/GTAVIMap/",
+          "backupSources": [
+            {
+              "sourceType": "iframe_embed",
+              "sourceUrl": "https://jeanropke.github.io/GTAVIMap/"
+            }
+          ],
+          "coordWidth": 8000,
+          "coordHeight": 8000,
+          "minZoom": -3,
+          "maxNativeZoom": 5,
+          "maxZoom": 7,
+          "tileSize": 256,
+          "description": "",
+          "descriptionAr": ""
         }
       ]
     },
