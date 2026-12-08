@@ -1,7 +1,141 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-08T18:52:28.320Z",
+  "updatedAt": "2026-12-08T18:54:32.043Z",
   "items": [
+    {
+      "id": "news_gta6_leonida_6regions",
+      "gameId": "gta6",
+      "category": "secret",
+      "title": {
+        "en": "GTA 6: Neon Hypercar Spawns & All 6 Leonida Region Vaults Live",
+        "ar": "GTA 6: أماكن السيارات الخارقة ومخابئ ليونيدا الست الآن على الخريطة",
+        "fr": "GTA 6 : Hypercars néon et coffres des 6 régions de Leonida en ligne",
+        "es": "GTA 6: Hiperdeportivos y bóvedas en las 6 regiones de Leonida",
+        "tr": "GTA 6: Neon Süper Araç Noktaları ve 6 Leonida Bölge Kasası Yayında"
+      },
+      "summary": {
+        "en": "Includes Vice City exotic spawn, Grassrivers airboat, Keys sunken yacht & Kalaga bunker.",
+        "ar": "نقطة السيارة المصفحة في Vice City، القارب الهوائي في Grassrivers، وملجأ جبل كالاغا.",
+        "fr": "Inclut le garage Vice City, l’hydroglisseur Grassrivers et le bunker du mont Kalaga.",
+        "es": "Incluye aparición nocturna en Vice City, hidrodeslizador y búnker del monte Kalaga.",
+        "tr": "Vice City gece garajı, Grassrivers teknesi ve Mount Kalaga sığınağı haritada."
+      },
+      "imageUrl": "./assets/items/item_rare_vehicle.jpg",
+      "publishedAt": "2026-12-07",
+      "pinned": true
+    },
+    {
+      "id": "news_cyberpunk_hypercars_dogtown",
+      "gameId": "cyberpunk2077",
+      "category": "update",
+      "title": {
+        "en": "Cyberpunk 2077: Free Caliburn & Type-66 Hoon Locations Mapped",
+        "ar": "Cyberpunk 2077: خريطة سيارات البادلاندز المجانية ونقاط Relic في دوغتاون",
+        "fr": "Cyberpunk 2077 : Voitures gratuites Caliburn et Type-66 Hoon cartographiées",
+        "es": "Cyberpunk 2077: Ubicación de los coches gratis Caliburn y Type-66 Hoon",
+        "tr": "Cyberpunk 2077: Ücretsiz Caliburn ve Type-66 Hoon Konumları Eklendi"
+      },
+      "summary": {
+        "en": "Badlands tunnel hypercar, Watson weaponized Hoon car, and Dogtown Relic terminals.",
+        "ar": "أسرع سيارة مجانية في النفق الصحراوي مع محطات Relic السرية داخل Dogtown.",
+        "fr": "Hypercar du tunnel des Badlands, Hoon armée à Watson et terminaux Relic à Dogtown.",
+        "es": "Hiperdeportivo del túnel, coche armado Type-66 Hoon y terminales Relic en Dogtown.",
+        "tr": "Badlands tünelindeki ücretsiz hiper araç ve Dogtown Relic terminalleri."
+      },
+      "imageUrl": "./assets/items/item_secret_bunker.jpg",
+      "publishedAt": "2026-12-07",
+      "pinned": true
+    },
+    {
+      "id": "hl_mxf269ic_0",
+      "gameId": "gtav",
+      "category": "promo",
+      "title": {
+        "en": "Rare armored Pegassi Ignus spawns near Vinewood Hills after new map tweak.",
+        "ar": "ظهور سيارة بيغاسي إغنوس المدرعة النادرة قرب تلال فاينوود بعد التعديل الجديد."
+      },
+      "summary": {
+        "en": "Rare armored Pegassi Ignus spawns near Vinewood Hills after new map tweak.",
+        "ar": "ظهور سيارة بيغاسي إغنوس المدرعة النادرة قرب تلال فاينوود بعد التعديل الجديد."
+      },
+      "publishedAt": "2026-12-08",
+      "aiGenerated": true
+    },
+    {
+      "id": "hl_mxf269ic_1",
+      "gameId": "elden_ring",
+      "category": "secret",
+      "title": {
+        "en": "Hidden illusory wall discovered in Shadow Keep revealing a secret talisman.",
+        "ar": "اكتشاف جدار وهمي مخفي في قلعة الظلال يكشف عن تميمة سرية جديدة."
+      },
+      "summary": {
+        "en": "Hidden illusory wall discovered in Shadow Keep revealing a secret talisman.",
+        "ar": "اكتشاف جدار وهمي مخفي في قلعة الظلال يكشف عن تميمة سرية جديدة."
+      },
+      "publishedAt": "2026-12-08",
+      "aiGenerated": true
+    },
+    {
+      "id": "hl_mxf269ic_2",
+      "gameId": "rdr2",
+      "category": "secret",
+      "title": {
+        "en": "Lost gold bullion stash uncovered inside the burned cabin north of Valentine.",
+        "ar": "العثور على مخبأ سبائك ذهب مفقودة داخل الكوخ المحترق شمال فالنتين."
+      },
+      "summary": {
+        "en": "Lost gold bullion stash uncovered inside the burned cabin north of Valentine.",
+        "ar": "العثور على مخبأ سبائك ذهب مفقودة داخل الكوخ المحترق شمال فالنتين."
+      },
+      "publishedAt": "2026-12-08",
+      "aiGenerated": true
+    },
+    {
+      "id": "hl_mxf269ic_3",
+      "gameId": "cyberpunk2077",
+      "category": "guide",
+      "title": {
+        "en": "Patch 2.13 fixes Dogtown fast-travel terminals and restores missing alley loot.",
+        "ar": "التحديث 2.13 يصلح نقاط التنقل في دوغتاون ويعيد غنائم الأزقة المفقودة."
+      },
+      "summary": {
+        "en": "Patch 2.13 fixes Dogtown fast-travel terminals and restores missing alley loot.",
+        "ar": "التحديث 2.13 يصلح نقاط التنقل في دوغتاون ويعيد غنائم الأزقة المفقودة."
+      },
+      "publishedAt": "2026-12-08",
+      "aiGenerated": true
+    },
+    {
+      "id": "hl_mxf269ic_4",
+      "gameId": "zelda_totk",
+      "category": "update",
+      "title": {
+        "en": "New sky island coordinates mapped above Hebra Peak with three Zonai shrines.",
+        "ar": "تحديد إحداثيات جزيرة سماوية جديدة فوق قمة هيبرا تضم ثلاثة معابد زوناي."
+      },
+      "summary": {
+        "en": "New sky island coordinates mapped above Hebra Peak with three Zonai shrines.",
+        "ar": "تحديد إحداثيات جزيرة سماوية جديدة فوق قمة هيبرا تضم ثلاثة معابد زوناي."
+      },
+      "publishedAt": "2026-12-08",
+      "aiGenerated": true
+    },
+    {
+      "id": "hl_mxf269ic_5",
+      "gameId": "dayz",
+      "category": "update",
+      "title": {
+        "en": "Sakhal bunker access routes updated with fresh military convoy spawn zones.",
+        "ar": "تحديث طرق الوصول لمخبأ سخال مع مناطق ظهور جديدة للقوافل العسكرية."
+      },
+      "summary": {
+        "en": "Sakhal bunker access routes updated with fresh military convoy spawn zones.",
+        "ar": "تحديث طرق الوصول لمخبأ سخال مع مناطق ظهور جديدة للقوافل العسكرية."
+      },
+      "publishedAt": "2026-12-08",
+      "aiGenerated": true
+    },
     {
       "id": "hl_mxf22o5x_0",
       "gameId": "gta6",
@@ -91,50 +225,6 @@
       },
       "publishedAt": "2026-12-08",
       "aiGenerated": true
-    },
-    {
-      "id": "news_gta6_leonida_6regions",
-      "gameId": "gta6",
-      "category": "secret",
-      "title": {
-        "en": "GTA 6: Neon Hypercar Spawns & All 6 Leonida Region Vaults Live",
-        "ar": "GTA 6: أماكن السيارات الخارقة ومخابئ ليونيدا الست الآن على الخريطة",
-        "fr": "GTA 6 : Hypercars néon et coffres des 6 régions de Leonida en ligne",
-        "es": "GTA 6: Hiperdeportivos y bóvedas en las 6 regiones de Leonida",
-        "tr": "GTA 6: Neon Süper Araç Noktaları ve 6 Leonida Bölge Kasası Yayında"
-      },
-      "summary": {
-        "en": "Includes Vice City exotic spawn, Grassrivers airboat, Keys sunken yacht & Kalaga bunker.",
-        "ar": "نقطة السيارة المصفحة في Vice City، القارب الهوائي في Grassrivers، وملجأ جبل كالاغا.",
-        "fr": "Inclut le garage Vice City, l’hydroglisseur Grassrivers et le bunker du mont Kalaga.",
-        "es": "Incluye aparición nocturna en Vice City, hidrodeslizador y búnker del monte Kalaga.",
-        "tr": "Vice City gece garajı, Grassrivers teknesi ve Mount Kalaga sığınağı haritada."
-      },
-      "imageUrl": "./assets/items/item_rare_vehicle.jpg",
-      "publishedAt": "2026-12-07",
-      "pinned": true
-    },
-    {
-      "id": "news_cyberpunk_hypercars_dogtown",
-      "gameId": "cyberpunk2077",
-      "category": "update",
-      "title": {
-        "en": "Cyberpunk 2077: Free Caliburn & Type-66 Hoon Locations Mapped",
-        "ar": "Cyberpunk 2077: خريطة سيارات البادلاندز المجانية ونقاط Relic في دوغتاون",
-        "fr": "Cyberpunk 2077 : Voitures gratuites Caliburn et Type-66 Hoon cartographiées",
-        "es": "Cyberpunk 2077: Ubicación de los coches gratis Caliburn y Type-66 Hoon",
-        "tr": "Cyberpunk 2077: Ücretsiz Caliburn ve Type-66 Hoon Konumları Eklendi"
-      },
-      "summary": {
-        "en": "Badlands tunnel hypercar, Watson weaponized Hoon car, and Dogtown Relic terminals.",
-        "ar": "أسرع سيارة مجانية في النفق الصحراوي مع محطات Relic السرية داخل Dogtown.",
-        "fr": "Hypercar du tunnel des Badlands, Hoon armée à Watson et terminaux Relic à Dogtown.",
-        "es": "Hiperdeportivo del túnel, coche armado Type-66 Hoon y terminales Relic en Dogtown.",
-        "tr": "Badlands tünelindeki ücretsiz hiper araç ve Dogtown Relic terminalleri."
-      },
-      "imageUrl": "./assets/items/item_secret_bunker.jpg",
-      "publishedAt": "2026-12-07",
-      "pinned": true
     },
     {
       "id": "ai_gta6_mxenqzy4_0",
@@ -573,48 +663,6 @@
       },
       "imageUrl": "./assets/items/item_mystery_anomaly.jpg",
       "publishedAt": "2026-12-06"
-    },
-    {
-      "id": "news_starfield_mantis_ship",
-      "gameId": "starfield",
-      "category": "guide",
-      "title": {
-        "en": "Starfield: Mantis Lair & Secret Razorleaf Stealth Starship Mapped",
-        "ar": "Starfield: الحصول على سفينة Razorleaf ودرع Mantis الأسطوري",
-        "fr": "Starfield : Repaire de Mantis et vaisseau secret Razorleaf",
-        "es": "Starfield: Guarida de Mantis y nave secreta Razorleaf",
-        "tr": "Starfield: Mantis İninde Gizli Razorleaf Uzay Gemisi Konumu"
-      },
-      "summary": {
-        "en": "T-Y-R-A-N-N-I-S puzzle solution plus early Mark I Lodge basement armor.",
-        "ar": "حل لغز بلاط Denebola I-b ودرع قبو New Atlantis من بداية اللعبة.",
-        "fr": "Solution du puzzle T-Y-R-A-N-N-I-S et armure Mark I du sous-sol de la Loge.",
-        "es": "Solución al puzle T-Y-R-A-N-N-I-S y armadura inicial Mark I en la Logia.",
-        "tr": "Denebola I-b bulmaca çözümü ve erken Mark I zırh kasası."
-      },
-      "imageUrl": "./assets/items/item_starship_gear.jpg",
-      "publishedAt": "2026-12-05"
-    },
-    {
-      "id": "news_arma_fcs_isolation",
-      "gameId": "arma_reforger",
-      "category": "guide",
-      "title": {
-        "en": "Arma Reforger: Ballistic FCS Precision for Everon, Arland & Kolguyev",
-        "ar": "Arma Reforger: حاسبة الهاون والشبكة التكتيكية لـ 3 خرائط معزولة بالكامل",
-        "fr": "Arma Reforger : Précision balistique FCS sur 3 cartes dédiées",
-        "es": "Arma Reforger: Precisión balística FCS para 3 mapas aislados",
-        "tr": "Arma Reforger: 3 Arazi İçin İzole Balistik Topçu Hesaplayıcısı"
-      },
-      "summary": {
-        "en": "Dedicated isolated ballistic computer preserving all grid markers and fire missions.",
-        "ar": "بيئة تكتيكية مستقلة بالكامل لحسابات السمت والمسافة وخطط النيران.",
-        "fr": "Calculateur d’artillerie isolé conservant tous vos repères et missions de tir.",
-        "es": "Calculadora balística aislada que protege todos tus marcadores y misiones.",
-        "tr": "Tüm ızgara işaretlerinizi koruyan tamamen izole balistik hesaplayıcı."
-      },
-      "imageUrl": "./assets/previews/hero_maps.jpg",
-      "publishedAt": "2026-12-04"
     }
   ]
 }
