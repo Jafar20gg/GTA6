@@ -24,6 +24,7 @@ interface AgentChatRequestBody {
   history?: ChatTurn[];
   platformSummary?: string;
   lang?: 'ar' | 'en';
+  jsonOutput?: boolean;
 }
 
 function getGeminiClient(): GoogleGenAI | null {
@@ -121,6 +122,7 @@ async function startServer() {
         contents,
         config: {
           systemInstruction,
+          ...(body.jsonOutput ? { responseMimeType: 'application/json' } : {}),
         },
       });
 

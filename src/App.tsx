@@ -103,6 +103,12 @@ import { AdminModalTab, PlatformAdminModal } from './components/PlatformAdminMod
 import { ArmaReforgerWorkspace } from './components/ArmaReforgerWorkspace';
 import { CommunityExploreMap, ExploreFocusRequest } from './components/CommunityExploreMap';
 import { IframeMapWorkspace } from './components/IframeMapWorkspace';
+import { UnifiedGameMapCanvas } from './components/UnifiedGameMapCanvas';
+import {
+  buildUnifiedMapPayload,
+  persistDiscoveredSecretsToGameStores,
+  saveUnifiedGameMap,
+} from './services/autoMapSecretsInjector';
 import { LandingPage } from './components/LandingPage';
 import { FirebaseErrorBoundary } from './components/FirebaseErrorBoundary';
 import { AdBannerBar } from './components/AdBannerBar';
@@ -911,6 +917,7 @@ export default function App() {
                   markers={activeExploreMarkers}
                   lang={uiLang}
                   themeTokens={activeTheme}
+                  onSecretsUpdated={refreshLocalCatalog}
                   onViewOnMap={(target) => {
                     if (target.mapId && activeGame.maps?.some((m) => m.mapId === target.mapId)) {
                       setSelectedMapByGame((prev) => ({ ...prev, [activeGame.id]: target.mapId }));
@@ -1094,32 +1101,47 @@ export default function App() {
                   );
                 })()
               ) : (
-                <div className="flex-1 flex items-center justify-center p-6 bg-[#070b11]">
-                  <div
-                    data-double-frame={activeTheme.isDoubleFrame ? 'true' : 'false'}
-                    data-tactical-grid={activeTheme.isTacticalGrid ? 'true' : 'false'}
-                    className="game-theme-card max-w-md w-full p-6 text-center space-y-4 shadow-2xl"
-                  >
-                    <h2 className="text-lg font-bold text-white">{activeGameName}</h2>
-                    <p className="text-xs sm:text-sm text-slate-400">
-                      {t.noMapDesc}
-                    </p>
+                <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#070b11]">
+                  <div className="max-w-5xl mx-auto space-y-4">
+                    <UnifiedGameMapCanvas
+                      mapData={buildUnifiedMapPayload({
+                        game: activeGame,
+                        mapConfig: null,
+                        markers: activeExploreMarkers,
+                        lang: uiLang === 'tr' ? 'en' : uiLang,
+                      })}
+                      lang={uiLang === 'tr' ? 'en' : uiLang}
+                      heightClassName="h-[58vh] min-h-[380px]"
+                      onMapChange={(updated) => {
+                        saveUnifiedGameMap(updated);
+                        persistDiscoveredSecretsToGameStores({
+                          gameId: activeGame.id,
+                          mapId: updated.mapId || 'main',
+                          items: updated.markers,
+                          coordWidth: updated.coordWidth,
+                          coordHeight: updated.coordHeight,
+                        });
+                        refreshLocalCatalog();
+                      }}
+                    />
                     {isOwner && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setAdminModal({ open: true, tab: 'maps', gameId: activeGame.id })
-                        }
-                        style={{
-                          backgroundColor: activeTheme.accent,
-                          color: '#090d14',
-                          borderRadius: activeTheme.radiusControl,
-                        }}
-                        className="w-full min-h-[44px] hover:opacity-90 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
-                      >
-                        <Plus className="w-4 h-4" />
-                        <span>{t.addFirstMap}</span>
-                      </button>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAdminModal({ open: true, tab: 'maps', gameId: activeGame.id })
+                          }
+                          style={{
+                            backgroundColor: activeTheme.accent,
+                            color: '#090d14',
+                            borderRadius: activeTheme.radiusControl,
+                          }}
+                          className="min-h-[40px] px-4 hover:opacity-90 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span>{t.addFirstMap}</span>
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>

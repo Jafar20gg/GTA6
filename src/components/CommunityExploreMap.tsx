@@ -30,6 +30,8 @@ import {
   ChevronRight,
   Ruler,
   Minus,
+  Sparkles,
+  LayoutGrid,
 } from 'lucide-react';
 import {
   CommunityMarkerCategory,
@@ -132,6 +134,15 @@ import {
   fetchSupabaseMapMarkers,
   updateSupabaseMarkerVoteCounts,
 } from '../services/supabaseAdapter';
+import {
+  buildUnifiedMapPayload,
+  discoverAndInjectNewSecrets,
+  loadUnifiedGameMap,
+  persistDiscoveredSecretsToGameStores,
+  saveUnifiedGameMap,
+  UnifiedGameMapPayload,
+} from '../services/autoMapSecretsInjector';
+import { UnifiedGameMapCanvas } from './UnifiedGameMapCanvas';
 
 export interface ExploreFocusRequest {
   markerId?: string;
@@ -175,6 +186,46 @@ function escapeHtml(raw: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function mountTacticalGridLayer(map: L.Map): L.GridLayer {
+  const GridLayerClass = L.GridLayer.extend({
+    createTile(coords: L.Coords) {
+      const tile = document.createElement('canvas');
+      const size = this.getTileSize();
+      tile.width = size.x;
+      tile.height = size.y;
+      const ctx = tile.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#0b1220';
+        ctx.fillRect(0, 0, size.x, size.y);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+        ctx.lineWidth = 1;
+        const step = 40;
+        for (let x = 0; x < size.x; x += step) {
+          ctx.beginPath();
+          ctx.moveTo(x + 0.5, 0);
+          ctx.lineTo(x + 0.5, size.y);
+          ctx.stroke();
+        }
+        for (let y = 0; y < size.y; y += step) {
+          ctx.beginPath();
+          ctx.moveTo(0, y + 0.5);
+          ctx.lineTo(size.x, y + 0.5);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.16)';
+        ctx.strokeRect(0.5, 0.5, size.x - 1, size.y - 1);
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.45)';
+        ctx.font = '10px "JetBrains Mono", monospace';
+        ctx.fillText(`${coords.x},${coords.y}`, 8, 16);
+      }
+      return tile;
+    },
+  });
+  const layer = new (GridLayerClass as unknown as new () => L.GridLayer)();
+  layer.addTo(map);
+  return layer;
 }
 
 export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
@@ -282,7 +333,9 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [imageReady, setImageReady] = useState<boolean>(false);
   const [imageFailed, setImageFailed] = useState<boolean>(false);
-  const [sourceErrorMsg, setSourceErrorMsg] = useState<string | null>(null);
+  const [usingGridFallback, setUsingGridFallback] = useState<boolean>(false);
+  const [unifiedCanvasMode, setUnifiedCanvasMode] = useState<boolean>(false);
+  const [scanningSecrets, setScanningSecrets] = useState<boolean>(false);
   const [fallbackIframeUrl, setFallbackIframeUrl] = useState<string | null>(null);
 
   // Interaction & rich form states
@@ -407,7 +460,19 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     setActiveRouteId(null);
     setRouteDraftMode(false);
     setRouteDraftIds([]);
-    setVisitorMarkers(loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId));
+    setVisitorMarkers(() => {
+      const savedUnified = loadUnifiedGameMap(mapConfig.gameId);
+      if (savedUnified?.markers?.length) {
+        persistDiscoveredSecretsToGameStores({
+          gameId: mapConfig.gameId,
+          mapId: mapConfig.mapId,
+          items: savedUnified.markers,
+          coordWidth: mapConfig.coordWidth,
+          coordHeight: mapConfig.coordHeight,
+        });
+      }
+      return loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId);
+    });
     setVisitorRoutes(loadVisitorRoutes(mapConfig.gameId, mapConfig.mapId));
     setVisitorVotes(loadVisitorVotes(mapConfig.gameId, mapConfig.mapId));
     setHiddenStaticIds(loadHiddenStaticMarkerIds(mapConfig.gameId, mapConfig.mapId));
@@ -554,7 +619,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
 
     setImageReady(false);
     setImageFailed(false);
-    setSourceErrorMsg(null);
+    setUsingGridFallback(false);
     setFallbackIframeUrl(null);
 
     const bounds = L.latLngBounds(
@@ -595,20 +660,14 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         );
         if (cancelled) return;
 
-        if (!bestSource) {
-          setImageFailed(true);
-          setSourceErrorMsg(mapConfig.sourceUrl || mapConfig.imageUrl);
-          return;
-        }
-
-        if (bestSource.sourceType === 'iframe_embed') {
+        if (bestSource?.sourceType === 'iframe_embed') {
           setFallbackIframeUrl(bestSource.sourceUrl);
           setImageReady(true);
           return;
         }
 
-        const isXyz = bestSource.sourceType === 'xyz_tiles';
-        const resolvedUrl = bestSource.sourceUrl;
+        const isXyz = bestSource?.sourceType === 'xyz_tiles';
+        const resolvedUrl = bestSource?.sourceUrl || '';
         const tileSize = mapConfig.tileSize || 256;
         const worldSpan = Math.max(mapConfig.coordWidth, mapConfig.coordHeight);
 
@@ -639,7 +698,11 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         activeMap = map;
         mapInstanceRef.current = map;
 
-        if (isXyz) {
+        if (!bestSource || !resolvedUrl) {
+          mountTacticalGridLayer(map);
+          setUsingGridFallback(true);
+          setImageReady(true);
+        } else if (isXyz) {
           let loadedTiles = 0;
           let failedTiles = 0;
           const tileLayer = L.tileLayer(resolvedUrl, {
@@ -677,11 +740,20 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                   timestampMs: Date.now(),
                 });
                 map.removeLayer(tileLayer);
-                L.imageOverlay(safeImg, bounds, { interactive: false }).addTo(map);
+                const fallbackOverlay = L.imageOverlay(safeImg, bounds, { interactive: false }).addTo(map);
+                fallbackOverlay.on('error', () => {
+                  if (!cancelled) {
+                    map.removeLayer(fallbackOverlay);
+                    mountTacticalGridLayer(map);
+                    setUsingGridFallback(true);
+                  }
+                });
                 setImageReady(true);
               } else {
-                setImageFailed(true);
-                setSourceErrorMsg(resolvedUrl);
+                map.removeLayer(tileLayer);
+                mountTacticalGridLayer(map);
+                setUsingGridFallback(true);
+                setImageReady(true);
               }
             }
           });
@@ -724,8 +796,10 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                 overlay.setUrl(fallbackLocal);
                 setImageReady(true);
               } else {
-                setImageFailed(true);
-                setSourceErrorMsg(resolvedUrl);
+                map.removeLayer(overlay);
+                mountTacticalGridLayer(map);
+                setUsingGridFallback(true);
+                setImageReady(true);
               }
             }
           });
@@ -746,12 +820,28 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           safeInvalidateSize(map);
         });
         window.addEventListener('resize', handleResize);
-      } catch (err) {
+      } catch {
         if (!cancelled) {
-          setImageFailed(true);
-          setSourceErrorMsg(
-            err instanceof Error ? err.message : mapConfig.sourceUrl || mapConfig.imageUrl,
-          );
+          try {
+            const fallbackMap = L.map(container, {
+              crs: L.CRS.Simple,
+              minZoom: -4,
+              maxZoom: 3,
+              zoomControl: false,
+              attributionControl: false,
+            });
+            activeMap = fallbackMap;
+            mapInstanceRef.current = fallbackMap;
+            mountTacticalGridLayer(fallbackMap);
+            routesLayerRef.current = L.layerGroup().addTo(fallbackMap);
+            markersLayerRef.current = L.layerGroup().addTo(fallbackMap);
+            rulerLayerRef.current = L.layerGroup().addTo(fallbackMap);
+            fallbackMap.fitBounds(bounds, { padding: [0, 0] });
+            setUsingGridFallback(true);
+            setImageReady(true);
+          } catch {
+            setImageFailed(true);
+          }
         }
       }
     };
@@ -1087,6 +1177,51 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       return next;
     });
   }, []);
+
+  const unifiedPayload = useMemo<UnifiedGameMapPayload>(
+    () =>
+      buildUnifiedMapPayload({
+        game: activeGame || {
+          id: mapConfig.gameId,
+          name: mapConfig.name,
+          nameAr: mapConfig.nameAr,
+          shortName: mapConfig.gameId,
+          badgeText: mapConfig.gameId,
+          mode: 'community_explore',
+          storageNamespace: mapConfig.gameId,
+        },
+        mapConfig,
+        markers,
+        lang: lang === 'tr' ? 'en' : lang,
+      }),
+    [activeGame, mapConfig, markers, lang],
+  );
+
+  const handleDiscoverNewSecrets = useCallback(async () => {
+    if (mapConfig.gameId === 'arma_reforger' || scanningSecrets) return;
+    setScanningSecrets(true);
+    try {
+      const langKey = lang === 'tr' ? 'en' : lang;
+      const { addedCount } = await discoverAndInjectNewSecrets(unifiedPayload, langKey);
+      if (addedCount > 0) {
+        setVisitorMarkers(loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId));
+        setModerationToast(
+          isAr
+            ? `تم اكتشاف وإضافة ${addedCount} مكان سري جديد على الخريطة.`
+            : `Discovered and added ${addedCount} new secret spot(s) to the map.`,
+        );
+      } else {
+        setModerationToast(
+          isAr
+            ? 'تم الفحص؛ لا توجد أماكن سرية جديدة إضافية حالياً.'
+            : 'Scan complete; no additional new secrets found right now.',
+        );
+      }
+      setTimeout(() => setModerationToast(null), 5000);
+    } finally {
+      setScanningSecrets(false);
+    }
+  }, [mapConfig.gameId, mapConfig.mapId, scanningSecrets, lang, unifiedPayload, isAr]);
 
   const handleDraftImageFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1530,39 +1665,60 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         }}
       />
 
-      {/* Full-Screen Leaflet Canvas (or Automatic Fallback Iframe if all image sources fell back to iframe) */}
-      <div ref={mapContainerRef} className={`w-full h-full z-0 ${fallbackIframeUrl ? 'hidden' : ''}`} />
-      {fallbackIframeUrl && (
-        <iframe
-          src={fallbackIframeUrl}
-          title={mapTitle}
-          sandbox="allow-scripts allow-same-origin allow-popups"
-          referrerPolicy="no-referrer-when-downgrade"
-          className="w-full h-full border-0 bg-[#070b11] z-0"
-        />
-      )}
-
-      {/* Initial Map Loading Overlay */}
-      {!imageReady && !imageFailed && (
-        <div className="absolute inset-0 z-[500] flex items-center justify-center bg-[#070b11]/80 pointer-events-none">
-          <div className="px-4 py-2.5 rounded-2xl bg-slate-950/85 backdrop-blur-xl border border-white/10 text-xs font-semibold text-slate-200 shadow-2xl">
-            {t.exploreStatusLoadingMap}
+      {/* Full-Screen Leaflet Canvas (or Automatic Fallback Iframe / Unified Canvas) */}
+      {unifiedCanvasMode || imageFailed ? (
+        <div
+          className={`w-full h-full overflow-y-auto bg-[#070b11] px-3 sm:px-6 pb-6 ${
+            hasPortalTabs || !ui.showTopBar ? 'pt-14 sm:pt-16' : 'pt-28 sm:pt-32'
+          }`}
+        >
+          <div className="max-w-5xl mx-auto">
+            <UnifiedGameMapCanvas
+              mapData={unifiedPayload}
+              lang={lang === 'tr' ? 'en' : lang}
+              heightClassName="h-[62vh] min-h-[380px]"
+              onMapChange={(updated) => {
+                saveUnifiedGameMap(updated);
+                persistDiscoveredSecretsToGameStores({
+                  gameId: mapConfig.gameId,
+                  mapId: mapConfig.mapId,
+                  items: updated.markers,
+                  coordWidth: mapConfig.coordWidth,
+                  coordHeight: mapConfig.coordHeight,
+                });
+                setVisitorMarkers(loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId));
+              }}
+            />
           </div>
         </div>
-      )}
+      ) : (
+        <>
+          <div ref={mapContainerRef} className={`w-full h-full z-0 ${fallbackIframeUrl ? 'hidden' : ''}`} />
+          {fallbackIframeUrl && (
+            <iframe
+              src={fallbackIframeUrl}
+              title={mapTitle}
+              sandbox="allow-scripts allow-same-origin allow-popups"
+              referrerPolicy="no-referrer-when-downgrade"
+              className="w-full h-full border-0 bg-[#070b11] z-0"
+            />
+          )}
 
-      {imageFailed && (
-        <div className="absolute inset-0 z-[500] flex items-center justify-center bg-[#070b11]/90 p-6">
-          <div className="max-w-sm rounded-2xl bg-slate-900 border border-rose-500/40 p-5 text-center space-y-2">
-            <AlertCircle className="w-7 h-7 text-rose-400 mx-auto" />
-            <p className="text-sm font-bold text-white">
-              {t.exploreMapFallbackNotice}
-            </p>
-            <p className="text-xs text-slate-400 break-all">
-              {sourceErrorMsg || mapConfig.sourceUrl || mapConfig.imageUrl}
-            </p>
-          </div>
-        </div>
+          {/* Initial Map Loading Overlay */}
+          {!imageReady && (
+            <div className="absolute inset-0 z-[500] flex items-center justify-center bg-[#070b11]/80 pointer-events-none">
+              <div className="px-4 py-2.5 rounded-2xl bg-slate-950/85 backdrop-blur-xl border border-white/10 text-xs font-semibold text-slate-200 shadow-2xl">
+                {t.exploreStatusLoadingMap}
+              </div>
+            </div>
+          )}
+
+          {usingGridFallback && (
+            <div className="pointer-events-none absolute bottom-20 start-3 sm:start-4 z-[600] rounded-lg border border-slate-700/80 bg-slate-950/85 px-2.5 py-1 text-[11px] font-mono text-slate-300 backdrop-blur-md">
+              {isAr ? 'وضع شبكة الإحداثيات التكتيكية' : 'Tactical Coordinate Grid Mode'}
+            </div>
+          )}
+        </>
       )}
 
       {/* Explore Ruler Banner */}
@@ -1685,6 +1841,49 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                   </span>
                 )}
               </button>
+            )}
+
+            {ui.showFilterBar && mapConfig.gameId !== 'arma_reforger' && (
+              <>
+                <button
+                  type="button"
+                  disabled={scanningSecrets}
+                  onClick={() => void handleDiscoverNewSecrets()}
+                  className="min-h-[38px] px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 border border-emerald-400 text-xs font-bold shadow-lg flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {scanningSecrets
+                      ? isAr
+                        ? 'جاري البحث...'
+                        : 'Scanning...'
+                      : isAr
+                        ? '+ جلب وإضافة أماكن سرية جديدة'
+                        : '+ Scan New Secrets'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setUnifiedCanvasMode((v) => !v)}
+                  className={`min-h-[38px] px-3 rounded-xl backdrop-blur-xl border text-xs font-bold shadow-lg flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    unifiedCanvasMode
+                      ? 'bg-amber-400 text-slate-950 border-amber-300'
+                      : 'bg-slate-950/75 hover:bg-slate-900/90 text-slate-100 border-white/10'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">
+                    {unifiedCanvasMode
+                      ? isAr
+                        ? 'الخريطة التفاعلية'
+                        : 'Interactive Map'
+                      : isAr
+                        ? 'العارض الموحّد'
+                        : 'Unified Canvas'}
+                  </span>
+                </button>
+              </>
             )}
 
             {isMyMarkersOnly && (

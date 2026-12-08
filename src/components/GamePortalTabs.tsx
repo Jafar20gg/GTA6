@@ -35,6 +35,10 @@ import {
 import { checkBrowserSubmissionRateLimit } from '../services/aiModeratorService';
 import { getMarkerVerificationStatus } from '../services/gameIsolation';
 import { resolveRelativeAssetUrl } from '../services/staticDataService';
+import {
+  buildUnifiedMapPayload,
+  discoverAndInjectNewSecrets,
+} from '../services/autoMapSecretsInjector';
 import { NewsFeedSection } from './NewsFeedSection';
 import { NewsHeadlinesTicker } from './NewsHeadlinesTicker';
 
@@ -141,6 +145,7 @@ interface SecretsTabViewProps {
   lang: PlatformLocale;
   themeTokens: GameThemeTokens;
   onViewOnMap: (target: { mapId: string; x: number; z: number; markerId?: string }) => void;
+  onSecretsUpdated?: () => void;
 }
 
 const CATEGORY_FALLBACK_IMAGE: Record<CommunityMarkerCategory, string> = {
@@ -165,6 +170,7 @@ export const SecretsTabView: React.FC<SecretsTabViewProps> = ({
   lang,
   themeTokens,
   onViewOnMap,
+  onSecretsUpdated,
 }) => {
   const rtl = isRtlLocale(lang);
   const t = getPlatformText(lang);
@@ -172,6 +178,40 @@ export const SecretsTabView: React.FC<SecretsTabViewProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<'all' | CommunityMarkerCategory>('all');
   const [difficultyFilter, setDifficultyFilter] = useState<'all' | 'easy' | 'medium' | 'hard'>('all');
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  const [scanningSecrets, setScanningSecrets] = useState(false);
+  const [scanStatusNote, setScanStatusNote] = useState('');
+
+  const handleScanSecrets = async () => {
+    if (activeGame.id === 'arma_reforger' || scanningSecrets) return;
+    setScanningSecrets(true);
+    setScanStatusNote('');
+    try {
+      const langKey = lang === 'tr' ? 'en' : lang;
+      const payload = buildUnifiedMapPayload({
+        game: activeGame,
+        mapConfig: activeGame.maps?.[0] || null,
+        markers,
+        lang: langKey,
+      });
+      const { addedCount } = await discoverAndInjectNewSecrets(payload, langKey);
+      if (addedCount > 0) {
+        onSecretsUpdated?.();
+        setScanStatusNote(
+          lang === 'ar'
+            ? `تم اكتشاف وإضافة ${addedCount} مكان سري جديد إلى القائمة والخريطة.`
+            : `Discovered and added ${addedCount} new secret(s) to the list and map.`,
+        );
+      } else {
+        setScanStatusNote(
+          lang === 'ar'
+            ? 'تم الفحص؛ لا توجد أماكن سرية جديدة إضافية حالياً.'
+            : 'Scan complete; no additional new secrets found right now.',
+        );
+      }
+    } finally {
+      setScanningSecrets(false);
+    }
+  };
 
   const curatedSecrets: GameSecretGuide[] = useMemo(
     () => activeGame.secrets || [],
@@ -278,8 +318,34 @@ export const SecretsTabView: React.FC<SecretsTabViewProps> = ({
                 );
               })}
             </div>
+
+            {activeGame.id !== 'arma_reforger' && (
+              <button
+                type="button"
+                disabled={scanningSecrets}
+                onClick={() => void handleScanSecrets()}
+                className="min-h-[38px] px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {scanningSecrets
+                    ? lang === 'ar'
+                      ? 'جاري البحث...'
+                      : 'Scanning...'
+                    : lang === 'ar'
+                      ? '+ جلب وإضافة أماكن سرية جديدة'
+                      : '+ Scan New Secrets'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
+
+        {scanStatusNote && (
+          <div className="rounded-xl border border-emerald-800/60 bg-emerald-950/30 px-3.5 py-2 text-xs text-emerald-300">
+            {scanStatusNote}
+          </div>
+        )}
 
         {/* Category Filter Strip (Secrets, Treasures, Mysteries, Rare Vehicles, POIs) */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
