@@ -108,12 +108,14 @@ import { FirebaseErrorBoundary } from './components/FirebaseErrorBoundary';
 import { AdBannerBar } from './components/AdBannerBar';
 import { OfflineIndicator } from './components/PWAStatusBar';
 
+export const OWNER_SECRET_HASH = '#owner-panel-99';
+
 export default function App() {
   const initialBuiltinIds = useMemo(() => GAMES_REGISTRY.map((g) => g.id), []);
 
   const [showLanding, setShowLanding] = useState<boolean>(() => {
     try {
-      return window.location.hash !== '#admin';
+      return window.location.hash !== OWNER_SECRET_HASH;
     } catch {
       return true;
     }
@@ -123,9 +125,7 @@ export default function App() {
   );
   const [activeArmaTerrainId, setActiveArmaTerrainId] = useState<TerrainId>('everon');
   const [selectedMapByGame, setSelectedMapByGame] = useState<Record<string, string>>({});
-  const [uiLang, setUiLang] = useState<PlatformLocale>(() =>
-    loadPlatformLocale(StorageService.loadSettings().language),
-  );
+  const [uiLang, setUiLang] = useState<PlatformLocale>(() => loadPlatformLocale('ar'));
   const t = useMemo(() => getPlatformText(uiLang), [uiLang]);
 
   const [user, setUser] = useState<User | null>(null);
@@ -182,10 +182,10 @@ export default function App() {
 
   const hasManuallySwitchedRef = useRef<boolean>(false);
 
-  // Secret #admin URL hash listener
+  // Discreet owner-only URL hash listener (no visible admin links or buttons for visitors)
   useEffect(() => {
     const syncAdminHash = () => {
-      if (window.location.hash === '#admin') {
+      if (window.location.hash === OWNER_SECRET_HASH) {
         setShowLanding(false);
         setIsHubOpen(false);
         setAdminModal({ open: true, tab: 'analytics' });
@@ -315,7 +315,7 @@ export default function App() {
   const handleCloseAdminModal = useCallback(() => {
     setAdminModal((prev) => ({ ...prev, open: false }));
     try {
-      if (window.location.hash === '#admin') {
+      if (window.location.hash === OWNER_SECRET_HASH) {
         window.history.replaceState(null, '', window.location.pathname + window.location.search);
       }
     } catch {
@@ -338,7 +338,7 @@ export default function App() {
     setDismissedAdIds([]);
     refreshLocalCatalog();
     try {
-      if (window.location.hash === '#admin') {
+      if (window.location.hash === OWNER_SECRET_HASH) {
         window.history.replaceState(null, '', window.location.pathname + window.location.search);
       }
     } catch {
@@ -414,11 +414,15 @@ export default function App() {
     }
   }, [mergedGames]);
 
-  // Keep document language and RTL/LTR direction in sync across all games
+  // Keep document language, title, and RTL/LTR direction in sync across all games
   useEffect(() => {
     document.documentElement.lang = uiLang;
     document.documentElement.dir = isRtlLocale(uiLang) ? 'rtl' : 'ltr';
-  }, [uiLang]);
+    document.documentElement.setAttribute('translate', 'no');
+    if (t.brandTitle) {
+      document.title = t.brandTitle;
+    }
+  }, [uiLang, t.brandTitle]);
 
   const newsItems = useMemo(
     () => mergeNewsItems(staticNews, cloudNews, localNews),
@@ -1066,9 +1070,6 @@ export default function App() {
           onSelectArmaTerrain={handleSelectArmaTerrain}
           onSelectExploreMap={handleSelectExploreMap}
           onQuickJumpGame={handleQuickJumpFromLanding}
-          onOpenAdminPanel={(tab = 'analytics', gameId) =>
-            setAdminModal({ open: true, tab, gameId })
-          }
           adsConfig={adsConfig}
           adSlots={adSlots}
           lang={uiLang}

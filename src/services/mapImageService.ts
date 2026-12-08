@@ -14,40 +14,144 @@ export const MAX_CHUNKS_PER_MAP = 20;
 
 const resolvedBlobCache = new Map<string, string>();
 
-export function validateExternalMapUrl(
-  rawUrl: string,
-  requireXyzPlaceholders = false,
-): { valid: boolean; normalized: string; error?: string } {
-  const trimmed = rawUrl.trim();
-  if (trimmed.length < 3 || trimmed.length > 1000) {
-    return { valid: false, normalized: '', error: 'URL or path length must be between 3 and 1000 characters.' };
-  }
+const GOOGLE_REDIRECT_PATHS = new Set(['/url', '/amp/s']);
 
-  // Reject dangerous URI schemes and parent-directory traversal
-  if (/^(javascript|data|vbscript|file):/i.test(trimmed) || trimmed.includes('..')) {
+export function isGoogleRedirectUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    const isGoogleDomain = host === 'google.com' || host.endsWith('.google.com') || /^www\.google\.[a-z.]{2,}$/i.test(host);
+    return isGoogleDomain && (GOOGLE_REDIRECT_PATHS.has(parsed.pathname) || parsed.pathname === '/url');
+  } catch {
+    return false;
+  }
+}
+
+export function unwrapGoogleRedirectUrl(rawUrl: string, maxDepth = 3): { url: string; wasRedirectWrapper: boolean } {
+  let current = rawUrl.trim();
+  let wasRedirectWrapper = false;
+  for (let i = 0; i < maxDepth; i += 1) {
+    if (!isGoogleRedirectUrl(current)) break;
+    wasRedirectWrapper = true;
+    try {
+      const parsed = new URL(current);
+      const nextTarget = parsed.searchParams.get('q') || parsed.searchParams.get('url') || '';
+      if (!nextTarget || !nextTarget.trim()) {
+        return { url: '', wasRedirectWrapper: true };
+      }
+      current = nextTarget.trim();
+    } catch {
+      return { url: '', wasRedirectWrapper: true };
+    }
+  }
+  if (isGoogleRedirectUrl(current)) {
+    return { url: '', wasRedirectWrapper: true };
+  }
+  return { url: current, wasRedirectWrapper };
+}
+
+export function sanitizeInternalOrDirectUrl(
+  rawUrl: string,
+  options: { allowHttp?: boolean; allowRelative?: boolean } = {},
+): { valid: boolean; normalized: string; wasRedirectWrapper: boolean; error?: string } {
+  const { allowHttp = false, allowRelative = true } = options;
+  const unwrapped = unwrapGoogleRedirectUrl(rawUrl);
+  const trimmed = unwrapped.url.trim();
+
+  if (!trimmed) {
     return {
       valid: false,
       normalized: '',
+      wasRedirectWrapper: unwrapped.wasRedirectWrapper,
+      error: unwrapped.wasRedirectWrapper
+        ? 'Blocked Google redirect wrapper URL without a valid destination.'
+        : 'URL cannot be empty.',
+    };
+  }
+
+  if (trimmed.length < 3 || trimmed.length > 1000) {
+    return {
+      valid: false,
+      normalized: '',
+      wasRedirectWrapper: unwrapped.wasRedirectWrapper,
+      error: 'URL or path length must be between 3 and 1000 characters.',
+    };
+  }
+
+  if (/^(javascript|data|vbscript|file|blob):/i.test(trimmed) || trimmed.includes('..')) {
+    return {
+      valid: false,
+      normalized: '',
+      wasRedirectWrapper: unwrapped.wasRedirectWrapper,
       error: 'Unsafe URI scheme or path traversal is not allowed.',
     };
   }
 
-  const isHttp = /^https?:\/\//i.test(trimmed);
   const isRelative =
-    trimmed.startsWith('./') ||
-    trimmed.startsWith('maps/') ||
-    trimmed.startsWith('assets/') ||
-    trimmed.startsWith('data/');
+    allowRelative &&
+    (trimmed.startsWith('./') ||
+      trimmed.startsWith('maps/') ||
+      trimmed.startsWith('assets/') ||
+      trimmed.startsWith('data/'));
 
-  if (!isHttp && !isRelative) {
+  if (isRelative) {
+    const normalized = trimmed.startsWith('./') ? trimmed : `./${trimmed}`;
+    return { valid: true, normalized, wasRedirectWrapper: unwrapped.wasRedirectWrapper };
+  }
+
+  const schemeOk = allowHttp ? /^https?:\/\//i.test(trimmed) : /^https:\/\//i.test(trimmed);
+  if (!schemeOk) {
     return {
       valid: false,
       normalized: '',
-      error: 'Use https:// URL or a relative path such as ./maps/... or ./assets/...',
+      wasRedirectWrapper: unwrapped.wasRedirectWrapper,
+      error: allowHttp
+        ? 'Use https:// URL or a relative path such as ./maps/... or ./assets/...'
+        : 'Only https:// URLs or internal ./ paths are permitted.',
     };
   }
 
-  const normalized = !isHttp && !trimmed.startsWith('./') ? `./${trimmed}` : trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (isDisallowedPrivateHost(parsed.hostname)) {
+      return {
+        valid: false,
+        normalized: '',
+        wasRedirectWrapper: unwrapped.wasRedirectWrapper,
+        error: 'Private or loopback hosts are not allowed.',
+      };
+    }
+    const normalizedUrl = parsed
+      .toString()
+      .replace(/%7Bz%7D/gi, '{z}')
+      .replace(/%7Bx%7D/gi, '{x}')
+      .replace(/%7By%7D/gi, '{y}');
+    return {
+      valid: true,
+      normalized: normalizedUrl,
+      wasRedirectWrapper: unwrapped.wasRedirectWrapper,
+    };
+  } catch {
+    return {
+      valid: false,
+      normalized: '',
+      wasRedirectWrapper: unwrapped.wasRedirectWrapper,
+      error: 'Invalid URL format.',
+    };
+  }
+}
+
+export function validateExternalMapUrl(
+  rawUrl: string,
+  requireXyzPlaceholders = false,
+): { valid: boolean; normalized: string; error?: string } {
+  const checked = sanitizeInternalOrDirectUrl(rawUrl, { allowHttp: true, allowRelative: true });
+  if (!checked.valid) {
+    return { valid: false, normalized: '', error: checked.error };
+  }
+  const normalized = checked.normalized;
 
   if (requireXyzPlaceholders) {
     const hasZ = normalized.includes('{z}');
@@ -90,38 +194,22 @@ function isDisallowedPrivateHost(hostname: string): boolean {
 export function validateIframeEmbedUrl(
   rawUrl: string,
 ): { valid: boolean; normalized: string; error?: string } {
-  const trimmed = rawUrl.trim();
-  if (trimmed.length < 10 || trimmed.length > 1000) {
+  const checked = sanitizeInternalOrDirectUrl(rawUrl, { allowHttp: false, allowRelative: false });
+  if (!checked.valid) {
     return {
       valid: false,
       normalized: '',
-      error: 'Iframe URL must be between 10 and 1000 characters.',
+      error: checked.error || 'Iframe embed URLs must use https:// for security.',
     };
   }
-  if (!/^https:\/\//i.test(trimmed)) {
+  if (checked.normalized.length < 10) {
     return {
       valid: false,
       normalized: '',
-      error: 'Iframe embed URLs must use https:// for security.',
+      error: 'Iframe URL must be at least 10 characters.',
     };
   }
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:' || isDisallowedPrivateHost(parsed.hostname)) {
-      return {
-        valid: false,
-        normalized: '',
-        error: 'Private or loopback hosts are not allowed for iframe embeds.',
-      };
-    }
-    return { valid: true, normalized: parsed.toString() };
-  } catch {
-    return {
-      valid: false,
-      normalized: '',
-      error: 'Invalid https:// URL format.',
-    };
-  }
+  return { valid: true, normalized: checked.normalized };
 }
 
 export function buildDataUrlFromChunks(chunks: string[], mimeType = 'image/jpeg'): string {

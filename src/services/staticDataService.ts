@@ -37,6 +37,7 @@ import {
   recordProviderFailure,
   recordProviderSuccess,
 } from './multiSourceService';
+import { sanitizeInternalOrDirectUrl } from './mapImageService';
 import {
   fetchGameMapPackage,
   importAndMergeGameSecrets,
@@ -1119,6 +1120,14 @@ function sanitizePlacement(val: unknown): AdBannerPlacement {
   return 'bottom_strip';
 }
 
+export function sanitizeDirectLinkUrl(rawUrl: unknown): string {
+  if (typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  const checked = sanitizeInternalOrDirectUrl(trimmed, { allowHttp: true, allowRelative: false });
+  return checked.valid ? checked.normalized.slice(0, 1000) : '';
+}
+
 export function normalizeAdSlotItem(raw: Partial<AdSlotItem>, fallbackIdx = 0): AdSlotItem {
   return {
     id:
@@ -1130,7 +1139,7 @@ export function normalizeAdSlotItem(raw: Partial<AdSlotItem>, fallbackIdx = 0): 
     placement: sanitizePlacement(raw.placement),
     title: typeof raw.title === 'string' ? raw.title.slice(0, 120) : '',
     imageUrl: typeof raw.imageUrl === 'string' ? raw.imageUrl.slice(0, 1000) : '',
-    linkUrl: typeof raw.linkUrl === 'string' ? raw.linkUrl.slice(0, 1000) : '',
+    linkUrl: sanitizeDirectLinkUrl(raw.linkUrl),
     adClient: typeof raw.adClient === 'string' ? raw.adClient.slice(0, 40) : '',
     adSlot: typeof raw.adSlot === 'string' ? raw.adSlot.slice(0, 40) : '',
     updatedAtMs: Number(raw.updatedAtMs) || 0,
@@ -1246,7 +1255,7 @@ export function loadLocalAdsConfig(): AdsConfig {
       placement: sanitizePlacement(parsed.placement),
       title: typeof parsed.title === 'string' ? parsed.title.slice(0, 120) : '',
       imageUrl: typeof parsed.imageUrl === 'string' ? parsed.imageUrl.slice(0, 1000) : '',
-      linkUrl: typeof parsed.linkUrl === 'string' ? parsed.linkUrl.slice(0, 1000) : '',
+      linkUrl: sanitizeDirectLinkUrl(parsed.linkUrl),
       adClient: typeof parsed.adClient === 'string' ? parsed.adClient.slice(0, 40) : '',
       adSlot: typeof parsed.adSlot === 'string' ? parsed.adSlot.slice(0, 40) : '',
       ads: Array.isArray(parsed.ads) ? normalizeAdSlots(parsed.ads) : [],
@@ -1396,14 +1405,12 @@ export function normalizeNewsItem(raw: Partial<GameNewsItem>, idx = 0): GameNews
     ? (raw.category as NewsCategory)
     : 'update';
 
-  const safeImageUrl =
-    typeof raw.imageUrl === 'string' && /^(https?:\/\/|\.\/)/i.test(raw.imageUrl.trim()) && !raw.imageUrl.includes('..')
-      ? raw.imageUrl.trim().slice(0, 1000)
-      : '';
-  const safeLinkUrl =
-    typeof raw.linkUrl === 'string' && /^https?:\/\//i.test(raw.linkUrl.trim())
-      ? raw.linkUrl.trim().slice(0, 1000)
-      : '';
+  const imgCheck =
+    typeof raw.imageUrl === 'string' && raw.imageUrl.trim()
+      ? sanitizeInternalOrDirectUrl(raw.imageUrl, { allowHttp: true, allowRelative: true })
+      : null;
+  const safeImageUrl = imgCheck?.valid ? imgCheck.normalized.slice(0, 1000) : '';
+  const safeLinkUrl = sanitizeDirectLinkUrl(raw.linkUrl);
 
   return {
     id:

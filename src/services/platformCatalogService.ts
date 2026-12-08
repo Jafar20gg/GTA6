@@ -76,6 +76,7 @@ import {
   normalizeAdSlots,
   normalizeNewsItem,
   resolveRelativeAssetUrl,
+  sanitizeDirectLinkUrl,
 } from './staticDataService';
 
 const LOCAL_GAME_ORDER_KEY = 'multigame_local_game_order_v1';
@@ -1448,7 +1449,7 @@ export function subscribeToAdsConfig(
         placement,
         title: typeof d.title === 'string' ? d.title : '',
         imageUrl: typeof d.imageUrl === 'string' ? d.imageUrl : '',
-        linkUrl: typeof d.linkUrl === 'string' ? d.linkUrl : '',
+        linkUrl: sanitizeDirectLinkUrl(d.linkUrl),
         adClient: typeof d.adClient === 'string' ? d.adClient : '',
         adSlot: typeof d.adSlot === 'string' ? d.adSlot : '',
         ...(slots ? { ads: slots } : {}),
@@ -1480,7 +1481,7 @@ export async function saveAdsConfigToCloud(
         : 'bottom_strip',
     title: (s.title || '').trim().slice(0, 120),
     imageUrl: (s.imageUrl || '').trim().slice(0, 1000),
-    linkUrl: (s.linkUrl || '').trim().slice(0, 1000),
+    linkUrl: sanitizeDirectLinkUrl(s.linkUrl),
     adClient: (s.adClient || '').trim().slice(0, 40),
     adSlot: (s.adSlot || '').trim().slice(0, 40),
   }));
@@ -1493,7 +1494,7 @@ export async function saveAdsConfigToCloud(
       placement: primary.placement,
       title: (primary.title || '').trim().slice(0, 120),
       imageUrl: (primary.imageUrl || '').trim().slice(0, 1000),
-      linkUrl: (primary.linkUrl || '').trim().slice(0, 1000),
+      linkUrl: sanitizeDirectLinkUrl(primary.linkUrl),
       adClient: (primary.adClient || '').trim().slice(0, 40),
       adSlot: (primary.adSlot || '').trim().slice(0, 40),
       ads: slots,

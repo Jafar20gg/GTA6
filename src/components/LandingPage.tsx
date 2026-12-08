@@ -1,12 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { User } from 'firebase/auth';
 import {
   ArrowLeft,
   ArrowRight,
   Compass,
   Crosshair,
   Layers,
-  Lock,
   Play,
   Route,
   ShieldCheck,
@@ -18,7 +16,6 @@ import {
   GameNewsItem,
   PlatformLocale,
 } from '../types/multigame';
-import { isOwnerAdminEmail } from '../config/backendConfig';
 import { getPlatformText, isRtlLocale } from '../i18n/platformI18n';
 import { getThemeCssVariables, resolveGameTheme } from '../services/gameThemeService';
 import { resolveRelativeAssetUrl } from '../services/staticDataService';
@@ -42,8 +39,8 @@ interface LandingPageProps {
   onEnterHub: () => void;
   onResumeLastMap: () => void;
   onQuickJumpGame: (gameId: string, targetTab?: 'maps' | 'secrets') => void;
-  onOpenAdmin: () => void;
-  user: User | null;
+  onOpenAdmin?: () => void;
+  user?: unknown;
 }
 
 export const LandingPage: React.FC<LandingPageProps> = ({
@@ -60,12 +57,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onEnterHub,
   onResumeLastMap,
   onQuickJumpGame,
-  onOpenAdmin,
-  user,
 }) => {
   const isRtl = isRtlLocale(lang);
   const t = getPlatformText(lang);
-  const isOwner = Boolean(user && isOwnerAdminEmail(user.email));
   const heroImgUrl = useMemo(() => resolveRelativeAssetUrl('./assets/previews/hero_maps.jpg'), []);
   const EnterArrow = isRtl ? ArrowLeft : ArrowRight;
 
@@ -142,25 +136,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton lang={lang} accentColor={lastAccentColor} />
             <LanguageSelector locale={lang} onChange={onSelectLang} />
-
-            <button
-              type="button"
-              onClick={onOpenAdmin}
-              data-testid="landing-admin-btn"
-              title={t.ownerPanelLabel}
-              className={`min-h-[40px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                isOwner
-                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/35 text-emerald-200'
-                  : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-200'
-              }`}
-            >
-              {isOwner ? (
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-              ) : (
-                <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              )}
-              <span className="hidden sm:inline">{t.adminBtnLabel}</span>
-            </button>
 
             <button
               type="button"
@@ -381,19 +356,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
       </main>
 
-      {/* Clean Footer with Discreet Owner Lock */}
+      {/* Clean Footer */}
       <footer className="border-t border-white/10 bg-slate-950/60 py-4 px-4 sm:px-6">
         <div className="max-w-6xl mx-auto flex items-center justify-between gap-3 text-xs text-slate-500">
           <span>{t.footerIsolationNote}</span>
-          <button
-            type="button"
-            onClick={onOpenAdmin}
-            aria-label={t.ownerPanelLabel}
-            title={t.ownerPanelLabel}
-            className="min-w-[36px] min-h-[36px] rounded-lg text-slate-600 hover:text-slate-200 hover:bg-white/5 flex items-center justify-center transition-colors cursor-pointer"
-          >
-            <Lock className="w-3.5 h-3.5" />
-          </button>
         </div>
       </footer>
     </div>

@@ -16,9 +16,12 @@ import { grantStorage } from './storageConsent';
 import { GAMES_REGISTRY } from '../data/games';
 import {
   computeNormalizedBounds,
+  isGoogleRedirectUrl,
   probeIframeSource,
   resolveBestMapSourceWithFallback,
   sanitizeBackupSources,
+  sanitizeInternalOrDirectUrl,
+  unwrapGoogleRedirectUrl,
   validateExternalMapUrl,
   validateIframeEmbedUrl,
   validateMarkerImageUrl,
@@ -122,6 +125,7 @@ import {
   parseImportedMarkersCsv,
   resetPlatformMultiGameData,
   resolveRelativeAssetUrl,
+  sanitizeDirectLinkUrl,
   saveLocalAdSlots,
   saveOwnerGeminiKey,
   saveOwnerGitHubSyncStatus,
@@ -134,6 +138,7 @@ import {
   getPlatformText,
   isRtlLocale,
   loadPlatformLocale,
+  normalizeBriefHeadline,
   pickLocalizedText,
   PLATFORM_LOCALES,
   savePlatformLocale,
@@ -1870,5 +1875,43 @@ describe('Multi-Game Strict Isolation', () => {
     await expect(autoImportCompleteGame({ gameTitle: 'Arma Reforger' })).rejects.toThrow(
       /Arma Reforger/i,
     );
+  });
+
+  it('unwraps or blocks Google redirect URLs, defaults locale to Arabic, and prevents mid-word headline clipping', () => {
+    // 1. Default locale is Arabic ('ar') when no saved preference exists
+    localStorage.clear();
+    expect(loadPlatformLocale()).toBe('ar');
+
+    // 2. Clean word-boundary headline truncation without mid-word slice
+    const arabicHeadline =
+      'قبو سري جديد في مستنقعات ليونيدا يخبئ سيارة خارقة نادرة جداً للاعبين المستكشفين';
+    const briefAr = normalizeBriefHeadline(arabicHeadline, 52);
+    expect(briefAr.length).toBeLessThanOrEqual(52);
+    expect(briefAr.endsWith('…')).toBe(true);
+    // Ensure last word before ellipsis isn't cut in the middle
+    const withoutEllipsis = briefAr.slice(0, -1);
+    expect(arabicHeadline.startsWith(`${withoutEllipsis} `)).toBe(true);
+
+    // 3. Google redirect wrapper unwrapping & dangerous target blocking
+    const googleWrappedValid =
+      'https://www.google.com/url?sa=E&q=https%3A%2F%2Fmapgenie.io%2Fgta-6';
+    expect(isGoogleRedirectUrl(googleWrappedValid)).toBe(true);
+    const unwrappedValid = unwrapGoogleRedirectUrl(googleWrappedValid);
+    expect(unwrappedValid.wasRedirectWrapper).toBe(true);
+    expect(unwrappedValid.url).toBe('https://mapgenie.io/gta-6');
+
+    const sanitizedValid = sanitizeInternalOrDirectUrl(googleWrappedValid);
+    expect(sanitizedValid.valid).toBe(true);
+    expect(sanitizedValid.normalized).toBe('https://mapgenie.io/gta-6');
+
+    const googleWrappedEmpty = 'https://www.google.com/url?sa=E&q=';
+    expect(sanitizeInternalOrDirectUrl(googleWrappedEmpty).valid).toBe(false);
+    expect(validateIframeEmbedUrl(googleWrappedEmpty).valid).toBe(false);
+
+    const googleWrappedXss = 'https://www.google.com/url?sa=E&q=javascript:alert(1)';
+    expect(sanitizeDirectLinkUrl(googleWrappedXss)).toBe('');
+
+    const googleWrappedPrivateIp = 'https://www.google.com/url?q=https://127.0.0.1/secret';
+    expect(sanitizeDirectLinkUrl(googleWrappedPrivateIp)).toBe('');
   });
 });

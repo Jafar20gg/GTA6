@@ -16,6 +16,7 @@ import {
   getNewsCategoryLabel,
   getPlatformText,
   isRtlLocale,
+  normalizeBriefHeadline,
   pickLocalizedText,
 } from '../i18n/platformI18n';
 import { resolveRelativeAssetUrl } from '../services/staticDataService';
@@ -36,6 +37,7 @@ export const NewsHeadlinesTicker: React.FC<NewsHeadlinesTickerProps> = ({
   const isRtl = isRtlLocale(locale);
   const t = getPlatformText(locale);
   const [isPaused, setIsPaused] = useState(false);
+  const [mobileCursor, setMobileCursor] = useState(0);
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
@@ -45,9 +47,22 @@ export const NewsHeadlinesTicker: React.FC<NewsHeadlinesTickerProps> = ({
   );
 
   const headlineItems = useMemo(() => items.slice(0, 12), [items]);
+  const safeMobileCursor =
+    headlineItems.length > 0 ? mobileCursor % headlineItems.length : 0;
+  const mobileItem = headlineItems[safeMobileCursor] || null;
+  const mobileGame = mobileItem ? gameById[mobileItem.gameId] : undefined;
+
   const activeItem =
     activeIndex !== null && headlineItems[activeIndex] ? headlineItems[activeIndex] : null;
   const activeGame = activeItem ? gameById[activeItem.gameId] : undefined;
+
+  useEffect(() => {
+    if (headlineItems.length <= 1 || isPaused || activeIndex !== null) return;
+    const timer = window.setInterval(() => {
+      setMobileCursor((prev) => (prev + 1) % headlineItems.length);
+    }, 6500);
+    return () => window.clearInterval(timer);
+  }, [headlineItems.length, isPaused, activeIndex]);
 
   useEffect(() => {
     if (activeIndex === null) return;
@@ -80,11 +95,20 @@ export const NewsHeadlinesTicker: React.FC<NewsHeadlinesTickerProps> = ({
     return null;
   }
 
+  const stepMobilePrev = () => {
+    setMobileCursor((prev) => (prev - 1 + headlineItems.length) % headlineItems.length);
+  };
+
+  const stepMobileNext = () => {
+    setMobileCursor((prev) => (prev + 1) % headlineItems.length);
+  };
+
   const renderHeadlineStripItem = (item: GameNewsItem, idx: number, isClone: boolean) => {
     const game = gameById[item.gameId];
     const accent = game?.accentColor || '#fbbf24';
     const gameTitle = game ? (isRtl ? game.nameAr : game.shortName || game.name) : item.gameId;
-    const headlineText = pickLocalizedText(item.title, locale);
+    const rawHeadline = pickLocalizedText(item.title, locale);
+    const headlineText = normalizeBriefHeadline(rawHeadline, 64);
 
     return (
       <div
@@ -95,7 +119,7 @@ export const NewsHeadlinesTicker: React.FC<NewsHeadlinesTickerProps> = ({
           type="button"
           tabIndex={isClone ? -1 : 0}
           onClick={() => setActiveIndex(idx)}
-          className="min-h-[36px] px-3 py-1 rounded-lg hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 inline-flex items-center gap-2 text-xs whitespace-nowrap transition-colors cursor-pointer group"
+          className="min-h-[38px] px-3 py-1 rounded-lg hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 inline-flex items-center gap-2 text-xs whitespace-nowrap transition-colors cursor-pointer group"
         >
           <span className="font-bold shrink-0" style={{ color: accent }}>
             {gameTitle}
@@ -103,15 +127,15 @@ export const NewsHeadlinesTicker: React.FC<NewsHeadlinesTickerProps> = ({
           <span className="text-slate-600 shrink-0" aria-hidden="true">
             ·
           </span>
-          <span className="text-slate-100 group-hover:text-amber-300 font-medium transition-colors max-w-[300px] sm:max-w-[420px] truncate">
+          <span className="text-slate-100 group-hover:text-amber-300 font-medium transition-colors">
             {headlineText}
           </span>
           {item.publishedAt && (
             <>
-              <span className="text-slate-600 shrink-0 hidden sm:inline" aria-hidden="true">
+              <span className="text-slate-600 shrink-0" aria-hidden="true">
                 ·
               </span>
-              <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0 hidden sm:inline">
+              <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
                 {formatNewsDate(item.publishedAt, locale)}
               </span>
             </>
@@ -124,47 +148,126 @@ export const NewsHeadlinesTicker: React.FC<NewsHeadlinesTickerProps> = ({
     );
   };
 
+  const mobileGameTitle = mobileGame
+    ? isRtl
+      ? mobileGame.nameAr
+      : mobileGame.shortName || mobileGame.name
+    : mobileItem?.gameId || '';
+  const mobileHeadlineText = mobileItem
+    ? normalizeBriefHeadline(pickLocalizedText(mobileItem.title, locale), 60)
+    : '';
+
   return (
     <>
       <section
         dir={isRtl ? 'rtl' : 'ltr'}
         aria-label={t.newsHeadlinesTitle}
-        className="rounded-2xl bg-slate-900/80 border border-white/10 px-2.5 sm:px-3 py-1.5 flex items-center gap-2.5 overflow-hidden"
+        className="rounded-2xl bg-slate-900/85 border border-white/10 overflow-hidden"
       >
-        {/* Static Section Identifier */}
-        <div className="flex items-center gap-2 pe-2.5 border-e border-white/10 shrink-0">
-          <Newspaper className="w-4 h-4 text-amber-300 shrink-0" />
-          <span className="text-xs font-bold text-white whitespace-nowrap">
-            {t.newsHeadlinesTitle}
-          </span>
-        </div>
+        {/* Mobile Layout: Clean Unclipped Single-Headline Reader with 44px Prev/Next Touch Controls */}
+        {mobileItem && (
+          <div className="md:hidden p-2.5 flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2 px-1">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Newspaper className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span className="text-[11px] font-bold text-amber-300 truncate">
+                  {t.newsHeadlinesTitle}
+                </span>
+                <span className="text-slate-600 shrink-0" aria-hidden="true">
+                  ·
+                </span>
+                <span
+                  className="text-[11px] font-bold truncate"
+                  style={{ color: mobileGame?.accentColor || '#fbbf24' }}
+                >
+                  {mobileGameTitle}
+                </span>
+              </div>
 
-        {/* Auto-Scrolling Brief Headlines Viewport */}
-        <div className="news-marquee-viewport flex-1 min-w-0 overflow-hidden relative">
-          <div
-            className="news-marquee-track items-center"
-            data-rtl={isRtl ? 'true' : 'false'}
-            data-paused={isPaused || activeIndex !== null ? 'true' : 'false'}
-          >
-            <div className="flex items-center shrink-0">
-              {headlineItems.map((item, idx) => renderHeadlineStripItem(item, idx, false))}
+              <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                {safeMobileCursor + 1} / {headlineItems.length}
+              </span>
             </div>
-            <div className="flex items-center shrink-0" aria-hidden="true">
-              {headlineItems.map((item, idx) => renderHeadlineStripItem(item, idx, true))}
+
+            <div className="flex items-center gap-1.5 min-w-0">
+              {headlineItems.length > 1 && (
+                <button
+                  type="button"
+                  onClick={stepMobilePrev}
+                  aria-label={isRtl ? 'الخبر السابق' : 'Previous headline'}
+                  className="min-w-[44px] min-h-[44px] rounded-xl bg-white/5 hover:bg-white/10 active:bg-white/15 border border-white/10 text-slate-200 flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                >
+                  {isRtl ? (
+                    <ChevronRight className="w-4 h-4" />
+                  ) : (
+                    <ChevronLeft className="w-4 h-4" />
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setActiveIndex(safeMobileCursor)}
+                data-testid="mobile-headline-btn"
+                className="min-w-0 flex-1 min-h-[44px] px-2.5 py-1.5 rounded-xl bg-slate-950/60 hover:bg-slate-950 border border-white/10 text-start flex items-center cursor-pointer transition-colors"
+              >
+                <span className="text-xs font-semibold text-slate-100 leading-snug line-clamp-2 w-full">
+                  {mobileHeadlineText}
+                </span>
+              </button>
+
+              {headlineItems.length > 1 && (
+                <button
+                  type="button"
+                  onClick={stepMobileNext}
+                  aria-label={isRtl ? 'الخبر التالي' : 'Next headline'}
+                  className="min-w-[44px] min-h-[44px] rounded-xl bg-white/5 hover:bg-white/10 active:bg-white/15 border border-white/10 text-slate-200 flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                >
+                  {isRtl ? (
+                    <ChevronLeft className="w-4 h-4" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4" />
+                  )}
+                </button>
+              )}
             </div>
           </div>
-        </div>
+        )}
 
-        {/* Pause / Resume Scroll Control */}
-        <button
-          type="button"
-          onClick={() => setIsPaused((prev) => !prev)}
-          aria-label={isPaused ? t.newsResumeScroll : t.newsPauseScroll}
-          title={isPaused ? t.newsResumeScroll : t.newsPauseScroll}
-          className="min-w-[36px] min-h-[36px] rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white flex items-center justify-center shrink-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-        >
-          {isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-        </button>
+        {/* Desktop Layout: Smooth Horizontal Ticker with Normalized Brief Titles */}
+        <div className="hidden md:flex px-3 py-1.5 items-center gap-2.5 overflow-hidden">
+          <div className="flex items-center gap-2 pe-2.5 border-e border-white/10 shrink-0">
+            <Newspaper className="w-4 h-4 text-amber-300 shrink-0" />
+            <span className="text-xs font-bold text-white whitespace-nowrap">
+              {t.newsHeadlinesTitle}
+            </span>
+          </div>
+
+          <div className="news-marquee-viewport flex-1 min-w-0 overflow-hidden relative">
+            <div
+              className="news-marquee-track items-center"
+              data-rtl={isRtl ? 'true' : 'false'}
+              data-paused={isPaused || activeIndex !== null ? 'true' : 'false'}
+            >
+              <div className="flex items-center shrink-0">
+                {headlineItems.map((item, idx) => renderHeadlineStripItem(item, idx, false))}
+              </div>
+              <div className="flex items-center shrink-0" aria-hidden="true">
+                {headlineItems.map((item, idx) => renderHeadlineStripItem(item, idx, true))}
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setIsPaused((prev) => !prev)}
+            aria-label={isPaused ? t.newsResumeScroll : t.newsPauseScroll}
+            title={isPaused ? t.newsResumeScroll : t.newsPauseScroll}
+            className="min-w-[36px] min-h-[36px] rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white flex items-center justify-center shrink-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+          >
+            {isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+          </button>
+        </div>
       </section>
 
       {/* In-App Full News Modal (Zero External Redirects) */}
@@ -250,7 +353,7 @@ export const NewsHeadlinesTicker: React.FC<NewsHeadlinesTickerProps> = ({
                   type="button"
                   onClick={() => setActiveIndex(null)}
                   aria-label={t.dismissLabel}
-                  className="min-w-[40px] min-h-[40px] rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
+                  className="min-w-[44px] min-h-[44px] rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -273,8 +376,8 @@ export const NewsHeadlinesTicker: React.FC<NewsHeadlinesTickerProps> = ({
                             : (prev - 1 + headlineItems.length) % headlineItems.length,
                         )
                       }
-                      aria-label="Previous headline"
-                      className="min-w-[40px] min-h-[40px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 flex items-center justify-center cursor-pointer"
+                      aria-label={isRtl ? 'الخبر السابق' : 'Previous headline'}
+                      className="min-w-[44px] min-h-[44px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 flex items-center justify-center cursor-pointer"
                     >
                       {isRtl ? (
                         <ChevronRight className="w-4 h-4" />
@@ -292,8 +395,8 @@ export const NewsHeadlinesTicker: React.FC<NewsHeadlinesTickerProps> = ({
                           prev === null ? 0 : (prev + 1) % headlineItems.length,
                         )
                       }
-                      aria-label="Next headline"
-                      className="min-w-[40px] min-h-[40px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 flex items-center justify-center cursor-pointer"
+                      aria-label={isRtl ? 'الخبر التالي' : 'Next headline'}
+                      className="min-w-[44px] min-h-[44px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 flex items-center justify-center cursor-pointer"
                     >
                       {isRtl ? (
                         <ChevronLeft className="w-4 h-4" />
@@ -315,7 +418,7 @@ export const NewsHeadlinesTicker: React.FC<NewsHeadlinesTickerProps> = ({
                         setActiveIndex(null);
                         onOpenGame(gid, 'secrets');
                       }}
-                      className="min-h-[40px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-xs font-bold text-slate-100 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                      className="min-h-[44px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-xs font-bold text-slate-100 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                     >
                       <Compass className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                       <span>{t.newsGoToSecrets}</span>
@@ -329,7 +432,7 @@ export const NewsHeadlinesTicker: React.FC<NewsHeadlinesTickerProps> = ({
                       setActiveIndex(null);
                       onOpenGame(gid, 'maps');
                     }}
-                    className="min-h-[40px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    className="min-h-[44px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                   >
                     <MapPin className="w-3.5 h-3.5 shrink-0" />
                     <span>{t.newsOpenMap}</span>

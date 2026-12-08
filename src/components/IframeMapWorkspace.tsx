@@ -715,7 +715,7 @@ export const IframeMapWorkspace: React.FC<IframeMapWorkspaceProps> = ({
               key={`${activeEmbedUrl}:${iframeReloadNonce}`}
               src={activeEmbedUrl}
               title={mapTitle}
-              sandbox="allow-scripts allow-same-origin allow-popups"
+              sandbox="allow-scripts allow-same-origin"
               referrerPolicy="no-referrer-when-downgrade"
               loading="lazy"
               onError={() => {

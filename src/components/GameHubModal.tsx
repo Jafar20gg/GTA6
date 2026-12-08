@@ -4,14 +4,11 @@ import {
   X,
   Crosshair,
   Compass,
-  Lock,
   LogIn,
   LogOut,
-  Plus,
   Layers,
   Image as ImageIcon,
   Search,
-  ShieldCheck,
 } from 'lucide-react';
 import { TERRAINS } from '../data/maps';
 import { TerrainId } from '../types';
@@ -24,7 +21,6 @@ import {
   GameNewsItem,
   PlatformLocale,
 } from '../types/multigame';
-import { isOwnerAdminEmail } from '../config/backendConfig';
 import { getPlatformText, isRtlLocale } from '../i18n/platformI18n';
 import { getMarkerVerificationStatus } from '../services/gameIsolation';
 import { getThemeCssVariables, resolveGameTheme } from '../services/gameThemeService';
@@ -40,7 +36,6 @@ import { AdBannerBar } from './AdBannerBar';
 import { LanguageSelector } from './LanguageSelector';
 import { NewsFeedSection } from './NewsFeedSection';
 import { PWAInstallButton } from './PWAStatusBar';
-import type { AdminModalTab } from './PlatformAdminModal';
 
 interface GamePreviewSummary {
   markersTotal: number;
@@ -60,7 +55,6 @@ interface GameHubModalProps {
   onSelectArmaTerrain: (terrainId: TerrainId) => void;
   onSelectExploreMap: (gameId: GameId, mapId: string) => void;
   onQuickJumpGame: (gameId: string, targetTab?: 'maps' | 'secrets') => void;
-  onOpenAdminPanel: (initialTab?: AdminModalTab, preselectedGameId?: string) => void;
   adsConfig?: AdsConfig;
   adSlots?: AdSlotItem[];
   lang: PlatformLocale;
@@ -82,7 +76,6 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
   onSelectArmaTerrain,
   onSelectExploreMap,
   onQuickJumpGame,
-  onOpenAdminPanel,
   adsConfig,
   adSlots,
   lang,
@@ -177,7 +170,6 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
   if (!isOpen) return null;
   const isRtl = isRtlLocale(lang);
   const t = getPlatformText(lang);
-  const isOwner = Boolean(user && isOwnerAdminEmail(user.email));
   const armaTerrains = Object.values(TERRAINS);
 
   return (
@@ -221,28 +213,6 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
                 <span>{t.hubSignIn}</span>
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenAdminPanel('analytics');
-              }}
-              data-testid="hub-admin-btn"
-              title={t.ownerPanelLabel}
-              className={`min-h-[40px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                isOwner
-                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/35 text-emerald-200'
-                  : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-200'
-              }`}
-            >
-              {isOwner ? (
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-              ) : (
-                <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              )}
-              <span className="hidden sm:inline">{t.adminBtnLabel}</span>
-            </button>
 
             <PWAInstallButton lang={lang} />
             <LanguageSelector locale={lang} onChange={onSelectLang} compact />
@@ -450,20 +420,6 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
                             </button>
                           );
                         })}
-                        {isOwner && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onClose();
-                              onOpenAdminPanel('maps', game.id);
-                            }}
-                            style={{ borderRadius: gTheme.radiusControl }}
-                            className="min-h-[44px] px-3 py-2 border border-dashed border-white/20 hover:border-white/40 text-xs font-semibold text-slate-300 hover:text-white flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5 shrink-0" />
-                            <span>{t.hubAddMap}</span>
-                          </button>
-                        )}
                       </div>
                     ) : (
                       <div className="text-xs text-slate-500">{t.hubNoMaps}</div>
@@ -487,21 +443,9 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
           />
         </div>
 
-        {/* Footer with Discreet Owner-Only Lock Entry */}
+        {/* Clean Footer */}
         <div className="px-4 sm:px-6 py-3 border-t border-white/10 bg-slate-950/60 flex items-center justify-between gap-3 shrink-0">
           <p className="text-xs text-slate-400">{t.footerIsolationNote}</p>
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onOpenAdminPanel('analytics');
-            }}
-            aria-label={t.ownerPanelLabel}
-            title={t.ownerPanelLabel}
-            className="min-w-[36px] min-h-[36px] rounded-lg text-slate-600 hover:text-slate-200 hover:bg-white/5 flex items-center justify-center transition-colors cursor-pointer"
-          >
-            <Lock className="w-3.5 h-3.5" />
-          </button>
         </div>
       </div>
     </div>

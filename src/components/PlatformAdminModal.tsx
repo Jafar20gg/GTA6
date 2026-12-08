@@ -67,9 +67,8 @@ import {
 import {
   authorizeGoogleDriveAccess,
   getInMemoryDriveAccessToken,
-  signInAdminWithEmail,
 } from '../firebase';
-import { BACKEND_CONFIG, isOwnerAdminEmail } from '../config/backendConfig';
+import { isOwnerAdminEmail } from '../config/backendConfig';
 import {
   formatNewsDate,
   getNewsCategoryLabel,
@@ -325,8 +324,6 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   const [previewTarget, setPreviewTarget] = useState<'map' | 'games' | 'news' | null>(null);
 
   // --- Owner Auth Gate State ---
-  const [authEmail, setAuthEmail] = useState(BACKEND_CONFIG.ownerAdminEmail);
-  const [authPassword, setAuthPassword] = useState('');
   const [authGateBusy, setAuthGateBusy] = useState(false);
   const [authGateError, setAuthGateError] = useState<string | null>(null);
 
@@ -617,39 +614,25 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
 
   if (!isOpen) return null;
 
-  // --- Owner Auth Gate Handlers ---
-  const handleEmailPasswordLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // --- Owner Auth Gate Handler (Google Sign-In Primary) ---
+  const handleOwnerGoogleSignIn = async () => {
     setAuthGateBusy(true);
     setAuthGateError(null);
     try {
-      const loggedIn = await signInAdminWithEmail(authEmail, authPassword);
-      if (!isOwnerAdminEmail(loggedIn.email)) {
+      const signedIn = await onRequestSignIn();
+      if (signedIn && !isOwnerAdminEmail(signedIn.email)) {
         setAuthGateError(
           isAr
-            ? 'هذا الحساب مسجل بنجاح لكنه لا يملك صلاحية المالك.'
-            : 'Signed in, but this email does not have owner permissions.',
-        );
-      } else {
-        setAuthPassword('');
-      }
-    } catch (err) {
-      const code = err instanceof Error ? err.message : '';
-      if (code.includes('invalid-credential') || code.includes('wrong-password')) {
-        setAuthGateError(
-          isAr ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة.' : 'Invalid email or password.',
-        );
-      } else if (code.includes('operation-not-allowed')) {
-        setAuthGateError(
-          isAr
-            ? 'دخول البريد وكلمة المرور غير مفعّل في Firebase بعد — استخدم زر Google أدناه.'
-            : 'Email/Password sign-in is not enabled in Firebase Console yet — use Google Sign-In below.',
-        );
-      } else {
-        setAuthGateError(
-          isAr ? 'تعذر تسجيل الدخول، يرجى المحاولة أو استخدام Google.' : 'Sign-in failed; try again or use Google.',
+            ? 'هذا الحساب لا يملك صلاحية المالك — سجّل الدخول بحساب Google المصرّح للمالك.'
+            : 'This Google account does not have owner permissions — sign in with the authorized owner account.',
         );
       }
+    } catch {
+      setAuthGateError(
+        isAr
+          ? 'تعذر فتح نافذة تسجيل الدخول بحساب Google، يرجى المحاولة مجدداً.'
+          : 'Could not complete Google Sign-In. Please try again.',
+      );
     } finally {
       setAuthGateBusy(false);
     }
@@ -2688,23 +2671,23 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
         {/* OWNER AUTHENTICATION GATE */}
         {!isOwner ? (
           <div className="p-6 sm:p-10 overflow-y-auto flex-1 flex items-center justify-center">
-            <div className="w-full max-w-md rounded-2xl bg-slate-900/75 border border-white/10 p-6 space-y-5 shadow-xl">
-              <div className="space-y-1.5 text-center">
+            <div className="w-full max-w-md rounded-2xl bg-slate-900/80 border border-white/10 p-6 sm:p-7 space-y-5 shadow-2xl">
+              <div className="space-y-2 text-center">
                 <div className="w-12 h-12 rounded-2xl bg-amber-400/15 border border-amber-400/30 text-amber-300 flex items-center justify-center mx-auto mb-2">
                   <Lock className="w-6 h-6" />
                 </div>
-                <h3 className="text-base font-bold text-white">
-                  {isAr ? 'تسجيل دخول المدير (المالك فقط)' : 'Owner Admin Sign-In'}
+                <h3 className="text-base sm:text-lg font-bold text-white">
+                  {isAr ? 'تسجيل دخول المالك' : 'Owner Admin Sign-In'}
                 </h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
                   {isAr
-                    ? 'سجّل الدخول بالبريد الإلكتروني وكلمة المرور الخاصة بالمشرف أو بحساب Google المصرّح له.'
-                    : 'Sign in with your administrator email and password or authorized Google account.'}
+                    ? 'الوصول مخصّص لمالك المنصة فقط عبر تسجيل الدخول الموثّق بحساب Google.'
+                    : 'Access is restricted to the verified platform owner via Google Sign-In.'}
                 </p>
               </div>
 
               {user && !isOwner && (
-                <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-200 space-y-2">
+                <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3.5 text-xs text-rose-200 space-y-2.5">
                   <p>
                     {isAr
                       ? `الحساب الحالي (${user.email}) لا يملك صلاحية الإدارة.`
@@ -2713,81 +2696,43 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                   <button
                     type="button"
                     onClick={() => void onSignOut()}
-                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
                   >
                     {isAr ? 'تسجيل الخروج والتبديل' : 'Sign Out & Switch Account'}
                   </button>
                 </div>
               )}
 
+              {authGateError && (
+                <p className="text-xs text-rose-300 bg-rose-950/40 border border-rose-900/50 rounded-xl px-3.5 py-2.5 text-center">
+                  {authGateError}
+                </p>
+              )}
+
               <button
                 type="button"
                 disabled={authGateBusy}
-                onClick={() => void onRequestSignIn()}
+                onClick={() => void handleOwnerGoogleSignIn()}
                 data-testid="admin-google-signin-btn"
-                className="w-full min-h-[46px] rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-amber-500/15"
+                className="w-full min-h-[48px] rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-amber-500/15 transition-colors"
               >
                 <LogIn className="w-4 h-4 shrink-0" />
-                <span>{isAr ? 'الدخول السريع بحساب Google للمالك' : 'Continue with Owner Google Account'}</span>
-              </button>
-
-              <div className="relative flex items-center py-1">
-                <div className="flex-grow border-t border-white/10" />
-                <span className="shrink mx-3 text-[11px] text-slate-500">
-                  {isAr ? 'أو بالبريد الإلكتروني وكلمة المرور' : 'OR EMAIL & PASSWORD'}
-                </span>
-                <div className="flex-grow border-t border-white/10" />
-              </div>
-
-              <form onSubmit={(e) => void handleEmailPasswordLogin(e)} className="space-y-3">
-                <div>
-                  <label className="text-xs font-semibold text-slate-300 block mb-1">
-                    {isAr ? 'البريد الإلكتروني للمشرف' : 'Admin Email'}
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    dir="ltr"
-                    value={authEmail}
-                    onChange={(e) => setAuthEmail(e.target.value)}
-                    className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-semibold text-slate-300 block mb-1">
-                    {isAr ? 'كلمة المرور' : 'Password'}
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    dir="ltr"
-                    value={authPassword}
-                    onChange={(e) => setAuthPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-sm"
-                  />
-                </div>
-
-                {authGateError && (
-                  <p className="text-xs text-rose-300 bg-rose-950/40 border border-rose-900/50 rounded-lg px-3 py-2">
-                    {authGateError}
-                  </p>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={authGateBusy}
-                  className="w-full min-h-[42px] rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white font-bold text-xs sm:text-sm cursor-pointer disabled:opacity-60"
-                >
+                <span>
                   {authGateBusy
                     ? isAr
-                      ? 'جارٍ التحقق...'
-                      : 'Verifying...'
+                      ? 'جارٍ التحقق عبر Google...'
+                      : 'Verifying via Google...'
                     : isAr
-                    ? 'دخول بالبريد وكلمة المرور'
-                    : 'Sign In with Email & Password'}
-                </button>
-              </form>
+                    ? 'تسجيل الدخول عبر Google للمالك'
+                    : 'Sign In with Owner Google Account'}
+                </span>
+              </button>
+
+              <p className="text-[11px] text-center text-slate-500 leading-relaxed">
+                {isAr
+                  ? 'بوابة مخفية خاصة بالمالك — تفتح فقط عبر الرابط السري المخصّص.'
+                  : 'Private owner gate — accessible exclusively via the secret URL hash.'}
+              </p>
             </div>
           </div>
         ) : (

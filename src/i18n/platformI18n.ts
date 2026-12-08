@@ -27,7 +27,7 @@ export function isRtlLocale(locale: PlatformLocale): boolean {
   return locale === 'ar';
 }
 
-export function loadPlatformLocale(fallback: PlatformLocale = 'en'): PlatformLocale {
+export function loadPlatformLocale(fallback: PlatformLocale = 'ar'): PlatformLocale {
   try {
     const storage =
       typeof window !== 'undefined' && window.localStorage
@@ -57,6 +57,15 @@ export function savePlatformLocale(locale: PlatformLocale): void {
   } catch {
     // ignore storage write errors
   }
+}
+
+export function normalizeBriefHeadline(rawText: string, maxChars = 62): string {
+  const collapsed = (rawText || '').replace(/\s+/g, ' ').trim();
+  if (!collapsed || collapsed.length <= maxChars) return collapsed;
+  const sliced = collapsed.slice(0, maxChars - 1);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const cleanCut = lastSpace >= Math.floor(maxChars * 0.55) ? sliced.slice(0, lastSpace) : sliced;
+  return `${cleanCut.trim()}…`;
 }
 
 export function pickLocalizedText(
