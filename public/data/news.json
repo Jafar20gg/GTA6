@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-08T12:10:07.764Z",
+  "updatedAt": "2026-12-08T12:11:08.092Z",
   "items": [
     {
       "id": "news_gta6_leonida_6regions",
@@ -45,6 +45,48 @@
       "imageUrl": "./assets/items/item_secret_bunker.jpg",
       "publishedAt": "2026-12-07",
       "pinned": true
+    },
+    {
+      "id": "ai_gta6_mxenqzy4_0",
+      "gameId": "gta6",
+      "category": "update",
+      "title": {
+        "en": "GTA 6 Today's Patch Adds New Leonida Map Markers",
+        "ar": "تحديث GTA 6 اليوم يضيف علامات جديدة لخريطة ليونيدا",
+        "fr": "La MAJ GTA 6 du jour ajoute des repères à Leonida",
+        "es": "El parche de hoy de GTA 6 suma marcadores en Leonida",
+        "tr": "Bugünkü GTA 6 Yaması Yeni Leonida Harita İşaretleri Ekliyor"
+      },
+      "summary": {
+        "en": "Latest GTA 6 update refreshes Vice City hotspots, safehouses, and fast-travel routes.",
+        "ar": "التحديث الجديد يحدث مواقع فايس سيتي والمخابئ وطرق التنقل السريع.",
+        "fr": "Le patch actualise les zones clés de Vice City, les planques et trajets rapides.",
+        "es": "La actualización renueva puntos clave de Vice City, refugios y viajes rápidos.",
+        "tr": "Son güncelleme Vice City noktalarını, sığınakları ve hızlı seyahat rotalarını yeniler."
+      },
+      "publishedAt": "2026-12-08",
+      "aiGenerated": true
+    },
+    {
+      "id": "ai_gta6_mxenqzy4_1",
+      "gameId": "gta6",
+      "category": "guide",
+      "title": {
+        "en": "New GTA 6 Update Reveals Rare Vehicle Spawn Spots",
+        "ar": "تحديث GTA 6 الجديد يكشف مواقع ظهور المركبات النادرة",
+        "fr": "La mise à jour GTA 6 révèle des spawns de véhicules rares",
+        "es": "La actualización de GTA 6 revela spawns de autos raros",
+        "tr": "Yeni GTA 6 Güncellemesi Nadir Araç Konumlarını Gösteriyor"
+      },
+      "summary": {
+        "en": "Track today's updated supercar spawns and hidden heist gear across the map.",
+        "ar": "تتبع مواقع السيارات الخارقة المحدثة اليوم ومعدات السطو المخفية على الخريطة.",
+        "fr": "Repérez les supercars mises à jour aujourd'hui et l'équipement de braquage caché.",
+        "es": "Rastrea los nuevos puntos de superdeportivos y equipo de atraco oculto hoy.",
+        "tr": "Bugün güncellenen süper araç noktalarını ve gizli soygun ekipmanlarını takip edin."
+      },
+      "publishedAt": "2026-12-08",
+      "aiGenerated": true
     },
     {
       "id": "ai_gta6_mxenq6ht_0",
