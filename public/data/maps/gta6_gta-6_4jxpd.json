@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "gameId": "gta6",
+  "mapId": "gta-6_4jxpd",
+  "mapConfig": {
+    "gameId": "gta6",
+    "mapId": "gta-6_4jxpd",
+    "name": "gta-6",
+    "nameAr": "gta-6",
+    "dataFile": "./data/maps/gta6_gta-6_4jxpd.json",
+    "dataFiles": [
+      "https://www.ign.com/maps/gta-6/leonida"
+    ],
+    "sourceType": "iframe_embed",
+    "imageUrl": "https://www.ign.com/maps/gta-6/leonida",
+    "sourceUrl": "https://www.ign.com/maps/gta-6/leonida",
+    "backupSources": [
+      {
+        "sourceType": "iframe_embed",
+        "sourceUrl": "https://www.ign.com/maps/gta-6/leonida"
+      }
+    ],
+    "coordWidth": 8000,
+    "coordHeight": 8000,
+    "minZoom": -3,
+    "maxNativeZoom": 5,
+    "maxZoom": 7,
+    "tileSize": 256,
+    "description": "",
+    "descriptionAr": ""
+  },
+  "markers": []
+}
