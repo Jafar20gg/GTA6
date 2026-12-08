@@ -2929,8 +2929,8 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
 
               <p className="text-[11px] text-center text-slate-500 leading-relaxed">
                 {isAr
-                  ? 'بوابة مخفية خاصة بالمالك — تفتح فقط عبر الرابط السري المخصّص.'
-                  : 'Private owner gate — accessible exclusively via the secret URL hash.'}
+                  ? 'بوابة خاصة بالمالك — تفتح عبر ?admin=owner أو #owner-panel-99 أو زر الإدارة أسفل الصفحة.'
+                  : 'Private owner gate — accessible via ?admin=owner, #owner-panel-99, or the footer admin button.'}
               </p>
             </div>
           </div>

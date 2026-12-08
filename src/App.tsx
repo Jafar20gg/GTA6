@@ -110,16 +110,68 @@ import { OfflineIndicator } from './components/PWAStatusBar';
 
 export const OWNER_SECRET_HASH = '#owner-panel-99';
 
+function hasOwnerAdminEntryInLocation(): boolean {
+  try {
+    const hash = window.location.hash.toLowerCase();
+    if (hash === OWNER_SECRET_HASH || hash.startsWith(`${OWNER_SECRET_HASH}/`)) {
+      return true;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const adminParam = (params.get('admin') || '').trim().toLowerCase();
+    const panelParam = (params.get('panel') || '').trim().toLowerCase();
+    const ownerParam = (params.get('owner') || '').trim().toLowerCase();
+    if (
+      adminParam === '1' ||
+      adminParam === 'true' ||
+      adminParam === 'owner' ||
+      panelParam === 'owner' ||
+      panelParam === 'owner-panel-99' ||
+      ownerParam === '1' ||
+      ownerParam === '99'
+    ) {
+      return true;
+    }
+    const cleanPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    if (cleanPath === '/admin' || cleanPath === '/owner-panel-99') {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function stripOwnerAdminEntryFromUrl(): void {
+  try {
+    const url = new URL(window.location.href);
+    let changed = false;
+    if (url.hash.toLowerCase().startsWith(OWNER_SECRET_HASH)) {
+      url.hash = '';
+      changed = true;
+    }
+    for (const key of ['admin', 'panel', 'owner']) {
+      if (url.searchParams.has(key)) {
+        url.searchParams.delete(key);
+        changed = true;
+      }
+    }
+    const cleanPath = url.pathname.replace(/\/+$/, '').toLowerCase();
+    if (cleanPath === '/admin' || cleanPath === '/owner-panel-99') {
+      url.pathname = '/';
+      changed = true;
+    }
+    if (changed) {
+      window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+    }
+  } catch {
+    // ignore history errors
+  }
+}
+
 export default function App() {
   const initialBuiltinIds = useMemo(() => GAMES_REGISTRY.map((g) => g.id), []);
 
-  const [showLanding, setShowLanding] = useState<boolean>(() => {
-    try {
-      return window.location.hash !== OWNER_SECRET_HASH;
-    } catch {
-      return true;
-    }
-  });
+  const [showLanding, setShowLanding] = useState<boolean>(() => !hasOwnerAdminEntryInLocation());
   const [activeGameId, setActiveGameId] = useState<GameId>(() =>
     loadActiveGameId(initialBuiltinIds),
   );
@@ -182,18 +234,22 @@ export default function App() {
 
   const hasManuallySwitchedRef = useRef<boolean>(false);
 
-  // Discreet owner-only URL hash listener (no visible admin links or buttons for visitors)
+  // Discreet owner-only URL entry listener (supports #owner-panel-99, ?admin=owner, /admin, /owner-panel-99)
   useEffect(() => {
-    const syncAdminHash = () => {
-      if (window.location.hash === OWNER_SECRET_HASH) {
+    const syncAdminEntry = () => {
+      if (hasOwnerAdminEntryInLocation()) {
         setShowLanding(false);
         setIsHubOpen(false);
-        setAdminModal({ open: true, tab: 'analytics' });
+        setAdminModal((prev) => (prev.open ? prev : { open: true, tab: 'analytics' }));
       }
     };
-    syncAdminHash();
-    window.addEventListener('hashchange', syncAdminHash);
-    return () => window.removeEventListener('hashchange', syncAdminHash);
+    syncAdminEntry();
+    window.addEventListener('hashchange', syncAdminEntry);
+    window.addEventListener('popstate', syncAdminEntry);
+    return () => {
+      window.removeEventListener('hashchange', syncAdminEntry);
+      window.removeEventListener('popstate', syncAdminEntry);
+    };
   }, []);
 
   // Load static games.json + record visit + Subscribe to Firebase Auth & Optional Cloud Catalog/Ads
@@ -314,13 +370,7 @@ export default function App() {
 
   const handleCloseAdminModal = useCallback(() => {
     setAdminModal((prev) => ({ ...prev, open: false }));
-    try {
-      if (window.location.hash === OWNER_SECRET_HASH) {
-        window.history.replaceState(null, '', window.location.pathname + window.location.search);
-      }
-    } catch {
-      // ignore history errors
-    }
+    stripOwnerAdminEntryFromUrl();
   }, []);
 
   const handleSafePlatformReset = useCallback(() => {
@@ -337,13 +387,7 @@ export default function App() {
     setLocalNews(loadLocalNewsItems());
     setDismissedAdIds([]);
     refreshLocalCatalog();
-    try {
-      if (window.location.hash === OWNER_SECRET_HASH) {
-        window.history.replaceState(null, '', window.location.pathname + window.location.search);
-      }
-    } catch {
-      // ignore
-    }
+    stripOwnerAdminEntryFromUrl();
   }, [refreshLocalCatalog]);
 
   const handleDismissAd = useCallback((adId?: string) => {
@@ -760,6 +804,8 @@ export default function App() {
                 onSelectLang={handleSelectLang}
                 onOpenGameHub={() => setIsHubOpen(true)}
                 onOpenLanding={() => setShowLanding(true)}
+                isOwner={isOwner}
+                onOpenAdmin={() => setAdminModal({ open: true, tab: 'analytics' })}
                 searchItems={searchItems}
                 onSelectSearchResult={handleSelectSearchResult}
               />

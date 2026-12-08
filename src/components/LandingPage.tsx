@@ -5,10 +5,12 @@ import {
   Compass,
   Crosshair,
   Layers,
+  Lock,
   Play,
   Route,
   ShieldCheck,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import {
   AdSlotItem,
   GameDefinition,
@@ -16,6 +18,7 @@ import {
   GameNewsItem,
   PlatformLocale,
 } from '../types/multigame';
+import { isOwnerAdminEmail } from '../config/backendConfig';
 import { getPlatformText, isRtlLocale } from '../i18n/platformI18n';
 import { getThemeCssVariables, resolveGameTheme } from '../services/gameThemeService';
 import { resolveRelativeAssetUrl } from '../services/staticDataService';
@@ -40,7 +43,7 @@ interface LandingPageProps {
   onResumeLastMap: () => void;
   onQuickJumpGame: (gameId: string, targetTab?: 'maps' | 'secrets') => void;
   onOpenAdmin?: () => void;
-  user?: unknown;
+  user?: User | null;
 }
 
 export const LandingPage: React.FC<LandingPageProps> = ({
@@ -57,7 +60,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onEnterHub,
   onResumeLastMap,
   onQuickJumpGame,
+  onOpenAdmin,
+  user,
 }) => {
+  const isOwner = Boolean(user && isOwnerAdminEmail(user.email));
   const isRtl = isRtlLocale(lang);
   const t = getPlatformText(lang);
   const heroImgUrl = useMemo(() => resolveRelativeAssetUrl('./assets/previews/hero_maps.jpg'), []);
@@ -358,8 +364,35 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
       {/* Clean Footer */}
       <footer className="border-t border-white/10 bg-slate-950/60 py-4 px-4 sm:px-6">
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3 text-xs text-slate-500">
+        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
           <span>{t.footerIsolationNote}</span>
+          {onOpenAdmin && (
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              data-testid="landing-admin-entry-btn"
+              className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                isOwner
+                  ? 'bg-amber-400/15 border-amber-400/35 text-amber-300 hover:bg-amber-400/25'
+                  : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-slate-200 hover:border-white/20'
+              }`}
+            >
+              {isOwner ? (
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Lock className="w-3 h-3 shrink-0" />
+              )}
+              <span>
+                {isOwner
+                  ? lang === 'ar'
+                    ? 'لوحة الإدارة'
+                    : 'Admin Panel'
+                  : lang === 'ar'
+                    ? 'دخول الإدارة'
+                    : 'Admin'}
+              </span>
+            </button>
+          )}
         </div>
       </footer>
     </div>
