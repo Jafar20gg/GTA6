@@ -508,187 +508,13 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
         </div>
       )}
 
-      {/* 1. Autonomous Game Importer & Direct Admin Command Console */}
-      <div className="space-y-4 border-b border-slate-800 pb-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Terminal className="w-4 h-4 text-sky-400 shrink-0" />
-            <h3 className="text-sm font-semibold text-white">
-              {isAr
-                ? 'وحدة التحكم الذاتي (استيراد الألعاب والأوامر المباشرة + رفع GitHub)'
-                : 'Autonomous Site Controller (Auto-Import Games & Direct Commands)'}
-            </h3>
-          </div>
-          <span className="text-xs text-slate-400">
-            {isAr
-              ? 'تحديث فوري للمستودع مع عزل تام للعبة Arma Reforger'
-              : 'Immediate GitHub sync · Arma Reforger isolated'}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          <form onSubmit={(e) => void handleAutoImportGame(e)} className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={importGameTitle}
-              onChange={(e) => setImportGameTitle(e.target.value)}
-              placeholder={
-                isAr
-                  ? 'اسم لعبة للاستيراد الكامل (مثل: Witcher 3 أو Red Dead 2)'
-                  : 'Game title to auto-import (e.g. Witcher 3)'
-              }
-              className="flex-1 min-h-[40px] rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
-            />
-            <button
-              type="submit"
-              disabled={importingGame}
-              className="min-h-[40px] rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${importingGame ? 'animate-spin' : ''}`} />
-              <span>
-                {importingGame
-                  ? isAr
-                    ? 'جارٍ الاستيراد...'
-                    : 'Importing...'
-                  : isAr
-                  ? 'استيراد لعبة وخرائط وأسرار'
-                  : 'Auto-Import Game'}
-              </span>
-            </button>
-          </form>
-
-          <form onSubmit={(e) => void handleRunAdminCommand(e)} className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={adminCommand}
-              onChange={(e) => setAdminCommand(e.target.value)}
-              placeholder={
-                isAr
-                  ? 'أمر مباشر للوكيل (مثال: أضف 5 أماكن سرية في GTA 6 وحدث الأخبار)'
-                  : 'Direct admin command (e.g. Add 5 secrets to GTA 6 & refresh news)'
-              }
-              className="flex-1 min-h-[40px] rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
-            />
-            <button
-              type="submit"
-              disabled={runningCommand}
-              className="min-h-[40px] rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-300 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5"
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>
-                {runningCommand
-                  ? isAr
-                    ? 'جارٍ التنفيذ...'
-                    : 'Executing...'
-                  : isAr
-                  ? 'تنفيذ ورفع فوري'
-                  : 'Execute & Push'}
-              </span>
-            </button>
-          </form>
-        </div>
-      </div>
-
-      {/* 2. Encrypted Cross-Device Firestore Vault Sync */}
-      <div className="space-y-3 border-b border-slate-800 pb-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
-            <h4 className="text-sm font-semibold text-white">
-              {isAr
-                ? 'خزنة المالك المشفّرة في Firestore (مزامنة آمنة بين الأجهزة)'
-                : 'Encrypted Owner Firestore Vault (Cross-Device Key Sync)'}
-            </h4>
-          </div>
-          <div className="flex items-center gap-2 text-xs text-slate-400 tabular-nums">
-            <span>
-              {!isOwner
-                ? isAr
-                  ? 'سجّل دخول المالك لتفعيل المزامنة السحابية'
-                  : 'Owner sign-in required for cloud sync'
-                : cloudVaultExists
-                ? isAr
-                  ? `السحابة: ${cloudKeysCount} مفتاح مشفّر (AES-GCM)`
-                  : `Cloud: ${cloudKeysCount} encrypted keys (AES-GCM)`
-                : isAr
-                ? 'لا توجد نسخة سحابية مشفرة بعد'
-                : 'No cloud encrypted vault yet'}
-            </span>
-          </div>
-        </div>
-
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-          <div className="relative flex-1">
-            <input
-              type={showPassphrase ? 'text' : 'password'}
-              value={vaultPassphrase}
-              onChange={(e) => setVaultPassphrase(e.target.value)}
-              placeholder={
-                isAr
-                  ? 'عبارة مرور تشفير الخزنة (تُستخدم محلياً لفك/قفل المفاتيح)'
-                  : 'Vault encryption passphrase (min 4 chars)'
-              }
-              className="w-full min-h-[40px] rounded-lg border border-slate-700 bg-slate-900 ps-3 pe-10 py-2 text-xs text-white"
-            />
-            <button
-              type="button"
-              onClick={() => setShowPassphrase((v) => !v)}
-              aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
-              className="absolute inset-y-0 end-2.5 flex items-center text-slate-400 hover:text-white cursor-pointer"
-            >
-              {showPassphrase ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-            </button>
-          </div>
-
-          <button
-            type="button"
-            disabled={cloudVaultBusy || !isOwner}
-            onClick={() => void handleSaveCloudVault()}
-            className="min-h-[40px] rounded-lg border border-emerald-700/70 bg-emerald-950/40 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-900/40 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5"
-          >
-            <Cloud className="w-3.5 h-3.5" />
-            <span>{isAr ? 'تشفير ومزامنة للسحابة' : 'Encrypt & Sync'}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={cloudVaultBusy || !isOwner}
-            onClick={() => void handleUnlockCloudVault()}
-            className="min-h-[40px] rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5"
-          >
-            <Unlock className="w-3.5 h-3.5" />
-            <span>{isAr ? 'فتح واستيراد من السحابة' : 'Unlock from Cloud'}</span>
-          </button>
-        </div>
-
-        <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={hubSettings.rememberVaultPassphraseLocally}
-            onChange={(e) => {
-              const checked = e.target.checked;
-              handleToggleHubSetting({ rememberVaultPassphraseLocally: checked });
-              if (checked && vaultPassphrase) {
-                saveRememberedVaultPassphrase(vaultPassphrase);
-              }
-            }}
-            className="rounded accent-emerald-400"
-          />
-          <span>
-            {isAr
-              ? 'حفظ عبارة المرور محلياً على هذا الجهاز لفتح المفاتيح تلقائياً'
-              : 'Remember passphrase on this trusted device'}
-          </span>
-        </label>
-      </div>
-
-      {/* 3. Dedicated Specialist AI Section Cards (Per-Section Role + Key Slot + Backup Keys) */}
+      {/* 1. Dedicated Specialist AI Section Cards FIRST (Per-Section Role + Key Slot + Backup Keys) */}
       <div className="space-y-4 border-b border-slate-800 pb-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-amber-400 shrink-0" />
-              <h3 className="text-sm font-semibold text-white">
+              <h3 className="text-sm sm:text-base font-bold text-white">
                 {isAr
                   ? 'أقسام الذكاء الاصطناعي ومفاتيح كل قسم'
                   : 'Specialist AI Sections & Dedicated Key Slots'}
@@ -757,7 +583,7 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
                     placeholder={isAr ? 'اسم الحساب (اختياري)' : 'Account name (optional)'}
                     value={formVal.accountName}
                     onChange={(e) => updateSectionInput(ch, { accountName: e.target.value })}
-                    className="w-full min-h-[38px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 sm:w-36"
+                    className="w-full min-h-[40px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 sm:w-36"
                   />
                   <div className="relative flex-1">
                     <input
@@ -768,7 +594,7 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
                       }
                       value={formVal.apiKey}
                       onChange={(e) => updateSectionInput(ch, { apiKey: e.target.value })}
-                      className="w-full min-h-[38px] rounded-lg border border-slate-700 bg-slate-950 ps-3 pe-9 py-1.5 text-xs font-mono text-slate-100"
+                      className="w-full min-h-[40px] rounded-lg border border-slate-700 bg-slate-950 ps-3 pe-9 py-1.5 text-xs font-mono text-slate-100"
                       required
                     />
                     <button
@@ -782,7 +608,7 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
                   </div>
                   <button
                     type="submit"
-                    className="min-h-[38px] shrink-0 rounded-lg bg-amber-400 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300 whitespace-nowrap cursor-pointer inline-flex items-center justify-center gap-1"
+                    className="min-h-[40px] shrink-0 rounded-lg bg-amber-400 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300 whitespace-nowrap cursor-pointer inline-flex items-center justify-center gap-1"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>{isAr ? 'حفظ المفتاح' : 'Save Key'}</span>
@@ -852,8 +678,8 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
         </div>
       </div>
 
-      {/* 4. Supervisor Issue Triage Table */}
-      <div className="space-y-3">
+      {/* 2. Supervisor Issue Triage Table */}
+      <div className="space-y-3 border-b border-slate-800 pb-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
@@ -1041,6 +867,180 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
               )}
             </tbody>
           </table>
+        </div>
+      </div>
+
+      {/* 3. Encrypted Cross-Device Firestore Vault Sync */}
+      <div className="space-y-3 border-b border-slate-800 pb-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
+            <h4 className="text-sm font-semibold text-white">
+              {isAr
+                ? 'خزنة المالك المشفّرة في Firestore (مزامنة آمنة بين الأجهزة)'
+                : 'Encrypted Owner Firestore Vault (Cross-Device Key Sync)'}
+            </h4>
+          </div>
+          <div className="flex items-center gap-2 text-xs text-slate-400 tabular-nums">
+            <span>
+              {!isOwner
+                ? isAr
+                  ? 'سجّل دخول المالك لتفعيل المزامنة السحابية'
+                  : 'Owner sign-in required for cloud sync'
+                : cloudVaultExists
+                ? isAr
+                  ? `السحابة: ${cloudKeysCount} مفتاح مشفّر (AES-GCM)`
+                  : `Cloud: ${cloudKeysCount} encrypted keys (AES-GCM)`
+                : isAr
+                ? 'لا توجد نسخة سحابية مشفرة بعد'
+                : 'No cloud encrypted vault yet'}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <div className="relative flex-1">
+            <input
+              type={showPassphrase ? 'text' : 'password'}
+              value={vaultPassphrase}
+              onChange={(e) => setVaultPassphrase(e.target.value)}
+              placeholder={
+                isAr
+                  ? 'عبارة مرور تشفير الخزنة (تُستخدم محلياً لفك/قفل المفاتيح)'
+                  : 'Vault encryption passphrase (min 4 chars)'
+              }
+              className="w-full min-h-[40px] rounded-lg border border-slate-700 bg-slate-900 ps-3 pe-10 py-2 text-xs text-white"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassphrase((v) => !v)}
+              aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
+              className="absolute inset-y-0 end-2.5 flex items-center text-slate-400 hover:text-white cursor-pointer"
+            >
+              {showPassphrase ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            disabled={cloudVaultBusy || !isOwner}
+            onClick={() => void handleSaveCloudVault()}
+            className="min-h-[40px] rounded-lg border border-emerald-700/70 bg-emerald-950/40 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-900/40 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5"
+          >
+            <Cloud className="w-3.5 h-3.5" />
+            <span>{isAr ? 'تشفير ومزامنة للسحابة' : 'Encrypt & Sync'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={cloudVaultBusy || !isOwner}
+            onClick={() => void handleUnlockCloudVault()}
+            className="min-h-[40px] rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5"
+          >
+            <Unlock className="w-3.5 h-3.5" />
+            <span>{isAr ? 'فتح واستيراد من السحابة' : 'Unlock from Cloud'}</span>
+          </button>
+        </div>
+
+        <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={hubSettings.rememberVaultPassphraseLocally}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              handleToggleHubSetting({ rememberVaultPassphraseLocally: checked });
+              if (checked && vaultPassphrase) {
+                saveRememberedVaultPassphrase(vaultPassphrase);
+              }
+            }}
+            className="rounded accent-emerald-400"
+          />
+          <span>
+            {isAr
+              ? 'حفظ عبارة المرور محلياً على هذا الجهاز لفتح المفاتيح تلقائياً'
+              : 'Remember passphrase on this trusted device'}
+          </span>
+        </label>
+      </div>
+
+      {/* 4. Autonomous Game Importer & Direct Admin Command Console */}
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Terminal className="w-4 h-4 text-sky-400 shrink-0" />
+            <h3 className="text-sm font-semibold text-white">
+              {isAr
+                ? 'وحدة التحكم الذاتي (استيراد الألعاب والأوامر المباشرة + رفع GitHub)'
+                : 'Autonomous Site Controller (Auto-Import Games & Direct Commands)'}
+            </h3>
+          </div>
+          <span className="text-xs text-slate-400">
+            {isAr
+              ? 'تحديث فوري للمستودع مع عزل تام للعبة Arma Reforger'
+              : 'Immediate GitHub sync · Arma Reforger isolated'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          <form onSubmit={(e) => void handleAutoImportGame(e)} className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={importGameTitle}
+              onChange={(e) => setImportGameTitle(e.target.value)}
+              placeholder={
+                isAr
+                  ? 'اسم لعبة للاستيراد الكامل (مثل: Witcher 3 أو Red Dead 2)'
+                  : 'Game title to auto-import (e.g. Witcher 3)'
+              }
+              className="flex-1 min-h-[40px] rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+            />
+            <button
+              type="submit"
+              disabled={importingGame}
+              className="min-h-[40px] rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${importingGame ? 'animate-spin' : ''}`} />
+              <span>
+                {importingGame
+                  ? isAr
+                    ? 'جارٍ الاستيراد...'
+                    : 'Importing...'
+                  : isAr
+                  ? 'استيراد لعبة وخرائط وأسرار'
+                  : 'Auto-Import Game'}
+              </span>
+            </button>
+          </form>
+
+          <form onSubmit={(e) => void handleRunAdminCommand(e)} className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={adminCommand}
+              onChange={(e) => setAdminCommand(e.target.value)}
+              placeholder={
+                isAr
+                  ? 'أمر مباشر للوكيل (مثال: أضف 5 أماكن سرية في GTA 6 وحدث الأخبار)'
+                  : 'Direct admin command (e.g. Add 5 secrets to GTA 6 & refresh news)'
+              }
+              className="flex-1 min-h-[40px] rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+            />
+            <button
+              type="submit"
+              disabled={runningCommand}
+              className="min-h-[40px] rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-300 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>
+                {runningCommand
+                  ? isAr
+                    ? 'جارٍ التنفيذ...'
+                    : 'Executing...'
+                  : isAr
+                  ? 'تنفيذ ورفع فوري'
+                  : 'Execute & Push'}
+              </span>
+            </button>
+          </form>
         </div>
       </div>
     </div>

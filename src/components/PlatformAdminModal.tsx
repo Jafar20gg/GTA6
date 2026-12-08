@@ -201,7 +201,7 @@ import {
 import { AdBannerBar } from './AdBannerBar';
 import { AdminApiKeysPanel } from './AdminApiKeysPanel';
 
-export type AdminModalTab = 'analytics' | 'maps' | 'games' | 'ads' | 'ai_news' | 'backup';
+export type AdminModalTab = 'analytics' | 'agents' | 'maps' | 'games' | 'ads' | 'ai_news' | 'backup';
 
 interface PlatformAdminModalProps {
   isOpen: boolean;
@@ -2862,9 +2862,10 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
             </div>
 
             {/* Navigation Tabs */}
-            <div className="px-4 sm:px-6 pt-3 pb-2 border-b border-white/10 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
+            <div className="px-4 sm:px-6 pt-3 pb-2 border-b border-white/10 flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
               {[
                 { id: 'analytics', label: isAr ? 'الإحصائيات والعلامات' : 'Analytics & Markers', Icon: BarChart3 },
+                { id: 'agents', label: isAr ? 'الأقسام والمفاتيح' : 'AI Sections & Keys', Icon: KeyRound },
                 { id: 'maps', label: isAr ? 'إدارة الخرائط والمصادر' : 'Maps & Sources', Icon: Layers },
                 { id: 'games', label: isAr ? 'الألعاب والترتيب' : 'Games & Order', Icon: FolderOpen },
                 { id: 'ads', label: isAr ? 'إدارة الإعلانات' : 'Ad Manager', Icon: Megaphone },
@@ -2878,7 +2879,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                     setTab(t.id as AdminModalTab);
                     setNotice(null);
                   }}
-                  className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-colors flex items-center gap-1.5 cursor-pointer ${
+                  className={`min-h-[38px] px-3 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-colors flex items-center gap-1.5 cursor-pointer ${
                     tab === t.id
                       ? 'bg-white text-slate-950'
                       : 'bg-white/5 text-slate-300 hover:bg-white/10'
@@ -2911,6 +2912,25 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
 
             {/* Body */}
             <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-6">
+              {/* TAB: DEDICATED AI SECTIONS, KEYS & SUPERVISOR */}
+              {tab === 'agents' && (
+                <AdminApiKeysPanel
+                  lang={lang}
+                  user={user}
+                  games={games}
+                  catalogOrder={catalogOrder}
+                  adSlots={draftAdSlots}
+                  adsConfig={adsConfig}
+                  newsItems={newsItems}
+                  onNewsItemsChange={onNewsItemsChange}
+                  onCatalogMutated={() => {
+                    onLocalCatalogChange?.();
+                    setSyncStatusRecord(loadOwnerGitHubSyncStatus());
+                  }}
+                  onNotice={setNotice}
+                />
+              )}
+
               {/* TAB 1: ANALYTICS & MARKER MODERATION */}
               {tab === 'analytics' && (
                 <div className="space-y-6">
@@ -4194,6 +4214,36 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
               {/* TAB 5: GEMINI AI ASSISTANT & GAME NEWS/EVENTS */}
               {tab === 'ai_news' && (
                 <div className="space-y-6">
+                  {/* Direct Quick-Link to Specialist AI Sections & Per-Section Keys */}
+                  <div className="rounded-2xl border border-amber-400/35 bg-amber-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2 text-amber-300 font-bold text-sm">
+                        <KeyRound className="w-4 h-4 shrink-0" />
+                        <span>
+                          {isAr
+                            ? 'الأقسام الاختصاصية الخمسة ومفاتيح كل قسم وجدول بلاغات المشرف'
+                            : '5 Specialist AI Sections, Per-Section Keys & Supervisor Reports'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-300">
+                        {isAr
+                          ? 'تم نقل جميع بطاقات الأقسام الخمسة وخانات مفاتيحها مباشرة إلى تبويب «الأقسام والمفاتيح» لسهولة الوصول.'
+                          : 'All 5 specialist AI section cards and key inputs live directly in the "AI Sections & Keys" tab.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab('agents');
+                        setNotice(null);
+                      }}
+                      className="min-h-[40px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                      <span>{isAr ? 'فتح الأقسام والمفاتيح الآن' : 'Open AI Sections & Keys'}</span>
+                    </button>
+                  </div>
+
                   {/* Owner Gemini Key Vault */}
                   <div className="rounded-2xl border border-amber-400/25 bg-amber-400/5 p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4357,22 +4407,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                     )}
                   </div>
 
-                  {/* Multi-Account Isolated AI Keys + Encrypted Firestore Vault + Supervisor Triage + Autonomous Controller */}
-                  <AdminApiKeysPanel
-                    lang={lang}
-                    user={user}
-                    games={games}
-                    catalogOrder={catalogOrder}
-                    adSlots={draftAdSlots}
-                    adsConfig={adsConfig}
-                    newsItems={newsItems}
-                    onNewsItemsChange={onNewsItemsChange}
-                    onCatalogMutated={() => {
-                      onLocalCatalogChange?.();
-                      setSyncStatusRecord(loadOwnerGitHubSyncStatus());
-                    }}
-                    onNotice={setNotice}
-                  />
+                  {/* News Generator & Q&A Moderation */}
 
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                     {/* AI News Generator + Manual News Form */}
