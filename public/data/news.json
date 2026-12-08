@@ -1,7 +1,93 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-08T11:44:34.573Z",
+  "updatedAt": "2026-12-08T12:10:07.764Z",
   "items": [
+    {
+      "id": "news_gta6_leonida_6regions",
+      "gameId": "gta6",
+      "category": "secret",
+      "title": {
+        "en": "GTA 6: Neon Hypercar Spawns & All 6 Leonida Region Vaults Live",
+        "ar": "GTA 6: أماكن السيارات الخارقة ومخابئ ليونيدا الست الآن على الخريطة",
+        "fr": "GTA 6 : Hypercars néon et coffres des 6 régions de Leonida en ligne",
+        "es": "GTA 6: Hiperdeportivos y bóvedas en las 6 regiones de Leonida",
+        "tr": "GTA 6: Neon Süper Araç Noktaları ve 6 Leonida Bölge Kasası Yayında"
+      },
+      "summary": {
+        "en": "Includes Vice City exotic spawn, Grassrivers airboat, Keys sunken yacht & Kalaga bunker.",
+        "ar": "نقطة السيارة المصفحة في Vice City، القارب الهوائي في Grassrivers، وملجأ جبل كالاغا.",
+        "fr": "Inclut le garage Vice City, l’hydroglisseur Grassrivers et le bunker du mont Kalaga.",
+        "es": "Incluye aparición nocturna en Vice City, hidrodeslizador y búnker del monte Kalaga.",
+        "tr": "Vice City gece garajı, Grassrivers teknesi ve Mount Kalaga sığınağı haritada."
+      },
+      "imageUrl": "./assets/items/item_rare_vehicle.jpg",
+      "publishedAt": "2026-12-07",
+      "pinned": true
+    },
+    {
+      "id": "news_cyberpunk_hypercars_dogtown",
+      "gameId": "cyberpunk2077",
+      "category": "update",
+      "title": {
+        "en": "Cyberpunk 2077: Free Caliburn & Type-66 Hoon Locations Mapped",
+        "ar": "Cyberpunk 2077: خريطة سيارات البادلاندز المجانية ونقاط Relic في دوغتاون",
+        "fr": "Cyberpunk 2077 : Voitures gratuites Caliburn et Type-66 Hoon cartographiées",
+        "es": "Cyberpunk 2077: Ubicación de los coches gratis Caliburn y Type-66 Hoon",
+        "tr": "Cyberpunk 2077: Ücretsiz Caliburn ve Type-66 Hoon Konumları Eklendi"
+      },
+      "summary": {
+        "en": "Badlands tunnel hypercar, Watson weaponized Hoon car, and Dogtown Relic terminals.",
+        "ar": "أسرع سيارة مجانية في النفق الصحراوي مع محطات Relic السرية داخل Dogtown.",
+        "fr": "Hypercar du tunnel des Badlands, Hoon armée à Watson et terminaux Relic à Dogtown.",
+        "es": "Hiperdeportivo del túnel, coche armado Type-66 Hoon y terminales Relic en Dogtown.",
+        "tr": "Badlands tünelindeki ücretsiz hiper araç ve Dogtown Relic terminalleri."
+      },
+      "imageUrl": "./assets/items/item_secret_bunker.jpg",
+      "publishedAt": "2026-12-07",
+      "pinned": true
+    },
+    {
+      "id": "ai_gta6_mxenq6ht_0",
+      "gameId": "gta6",
+      "category": "secret",
+      "title": {
+        "en": "Hidden Keys Vault & Rare Hypercar Spawn Found",
+        "ar": "اكتشاف قبو كنوز مخفي وموقع ظهور سيارة خارقة نادرة",
+        "fr": "Coffre secret des Keys et hypercar rare trouvés",
+        "es": "Hallan bóveda secreta en los Cayos y hipercoche raro",
+        "tr": "Keys Gizli Kasası ve Nadir Süper Araba Bulundu"
+      },
+      "summary": {
+        "en": "Players pinpointed a sunken treasure vault and a midnight hypercar spawn near Vice Beach.",
+        "ar": "حدد اللاعبون قبو كنوز غارقاً وموقع ظهور سيارة خارقة ليلاً قرب شاطئ فايس.",
+        "fr": "Un coffre immergé et un point d'apparition d'hypercar nocturne repérés près de Vice Beach.",
+        "es": "Jugadores ubicaron una bóveda sumergida y un hipercoche nocturno cerca de Vice Beach.",
+        "tr": "Oyuncular Vice Beach yakınında batık bir hazine kasası ve gece süper araba noktası buldu."
+      },
+      "publishedAt": "2026-12-08",
+      "aiGenerated": true
+    },
+    {
+      "id": "ai_gta6_mxenq6ht_1",
+      "gameId": "gta6",
+      "category": "guide",
+      "title": {
+        "en": "New Map Guide: Smuggler Tunnels & Secret Stashes",
+        "ar": "دليل خريطة جديد: أنفاق التهريب والمخابئ السرية",
+        "fr": "Nouveau guide : tunnels de contrebande et planques",
+        "es": "Nueva guía del mapa: túneles y escondites secretos",
+        "tr": "Yeni Harita Rehberi: Kaçakçı Tünelleri ve Zulalar"
+      },
+      "summary": {
+        "en": "Explore updated community routes covering underground bays, stash houses, and escape boats.",
+        "ar": "استكشف مسارات المجتمع المحدثة للخلجان السرية ومنازل التخبئة وقوارب الهروب.",
+        "fr": "Explorez les itinéraires mis à jour couvrant baies souterraines, planques et bateaux.",
+        "es": "Explora rutas actualizadas con bahías ocultas, casas de seguridad y lanchas de escape.",
+        "tr": "Yeraltı koyları, gizli evler ve kaçış teknelerini kapsayan güncel rotaları keşfedin."
+      },
+      "publishedAt": "2026-12-08",
+      "aiGenerated": true
+    },
     {
       "id": "hl_mxemtclm_0",
       "gameId": "gta6",
@@ -91,50 +177,6 @@
       },
       "publishedAt": "2026-12-08",
       "aiGenerated": true
-    },
-    {
-      "id": "news_gta6_leonida_6regions",
-      "gameId": "gta6",
-      "category": "secret",
-      "title": {
-        "en": "GTA 6: Neon Hypercar Spawns & All 6 Leonida Region Vaults Live",
-        "ar": "GTA 6: أماكن السيارات الخارقة ومخابئ ليونيدا الست الآن على الخريطة",
-        "fr": "GTA 6 : Hypercars néon et coffres des 6 régions de Leonida en ligne",
-        "es": "GTA 6: Hiperdeportivos y bóvedas en las 6 regiones de Leonida",
-        "tr": "GTA 6: Neon Süper Araç Noktaları ve 6 Leonida Bölge Kasası Yayında"
-      },
-      "summary": {
-        "en": "Includes Vice City exotic spawn, Grassrivers airboat, Keys sunken yacht & Kalaga bunker.",
-        "ar": "نقطة السيارة المصفحة في Vice City، القارب الهوائي في Grassrivers، وملجأ جبل كالاغا.",
-        "fr": "Inclut le garage Vice City, l’hydroglisseur Grassrivers et le bunker du mont Kalaga.",
-        "es": "Incluye aparición nocturna en Vice City, hidrodeslizador y búnker del monte Kalaga.",
-        "tr": "Vice City gece garajı, Grassrivers teknesi ve Mount Kalaga sığınağı haritada."
-      },
-      "imageUrl": "./assets/items/item_rare_vehicle.jpg",
-      "publishedAt": "2026-12-07",
-      "pinned": true
-    },
-    {
-      "id": "news_cyberpunk_hypercars_dogtown",
-      "gameId": "cyberpunk2077",
-      "category": "update",
-      "title": {
-        "en": "Cyberpunk 2077: Free Caliburn & Type-66 Hoon Locations Mapped",
-        "ar": "Cyberpunk 2077: خريطة سيارات البادلاندز المجانية ونقاط Relic في دوغتاون",
-        "fr": "Cyberpunk 2077 : Voitures gratuites Caliburn et Type-66 Hoon cartographiées",
-        "es": "Cyberpunk 2077: Ubicación de los coches gratis Caliburn y Type-66 Hoon",
-        "tr": "Cyberpunk 2077: Ücretsiz Caliburn ve Type-66 Hoon Konumları Eklendi"
-      },
-      "summary": {
-        "en": "Badlands tunnel hypercar, Watson weaponized Hoon car, and Dogtown Relic terminals.",
-        "ar": "أسرع سيارة مجانية في النفق الصحراوي مع محطات Relic السرية داخل Dogtown.",
-        "fr": "Hypercar du tunnel des Badlands, Hoon armée à Watson et terminaux Relic à Dogtown.",
-        "es": "Hiperdeportivo del túnel, coche armado Type-66 Hoon y terminales Relic en Dogtown.",
-        "tr": "Badlands tünelindeki ücretsiz hiper araç ve Dogtown Relic terminalleri."
-      },
-      "imageUrl": "./assets/items/item_secret_bunker.jpg",
-      "publishedAt": "2026-12-07",
-      "pinned": true
     },
     {
       "id": "hl_mxelvdfc_0",
