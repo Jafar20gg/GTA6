@@ -1,12 +1,18 @@
 import { initializeApp } from 'firebase/app';
 import {
+  EmailAuthProvider,
   getAuth,
   GoogleAuthProvider,
+  linkWithCredential,
   onAuthStateChanged,
+  reauthenticateWithCredential,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updatePassword,
   User,
+  verifyBeforeUpdateEmail,
 } from 'firebase/auth';
 import {
   getFirestore,
@@ -71,6 +77,55 @@ export async function authorizeGoogleDriveAccess(): Promise<{
 export async function signInAdminWithEmail(email: string, password: string): Promise<User> {
   const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
   return cred.user;
+}
+
+export function hasPasswordAuthProvider(user: User | null): boolean {
+  if (!user) return false;
+  return user.providerData.some((p) => p.providerId === 'password');
+}
+
+export async function changeAdminPassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<{ mode: 'updated' | 'linked' }> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('No authenticated admin session found.');
+  }
+
+  if (!hasPasswordAuthProvider(user)) {
+    const cred = EmailAuthProvider.credential(user.email, newPassword);
+    await linkWithCredential(user, cred);
+    return { mode: 'linked' };
+  }
+
+  if (currentPassword.trim()) {
+    const cred = EmailAuthProvider.credential(user.email, currentPassword);
+    await reauthenticateWithCredential(user, cred);
+  }
+  await updatePassword(user, newPassword);
+  return { mode: 'updated' };
+}
+
+export async function changeAdminEmail(
+  currentPassword: string,
+  newEmail: string,
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('No authenticated admin session found.');
+  }
+
+  if (hasPasswordAuthProvider(user) && currentPassword.trim()) {
+    const cred = EmailAuthProvider.credential(user.email, currentPassword);
+    await reauthenticateWithCredential(user, cred);
+  }
+
+  await verifyBeforeUpdateEmail(user, newEmail.trim());
+}
+
+export async function sendAdminPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim());
 }
 
 export async function signOutUser(): Promise<void> {

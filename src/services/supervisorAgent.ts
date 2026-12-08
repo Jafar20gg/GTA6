@@ -4,6 +4,7 @@ import {
   loadChannelHubSettings,
   runOnIsolatedChannel,
 } from './strictIsolatedAgentHub';
+import { recordExternalAiActivity } from './aiWorkspaceService';
 
 export type IssueDomain =
   | 'news'
@@ -199,6 +200,12 @@ export async function supervisorInspectAndDispatch(params: {
 
   const current = loadSupervisorIssues();
   saveSupervisorIssues([report, ...current]);
+  recordExternalAiActivity({
+    agentChannel: 'supervisor',
+    summary: `فحص المشرف: ${report.sourceChannelOrKey} -> ${report.assignedTargetChannel}`,
+    content: report.dispatchInstruction,
+    status: canAutoFix ? 'completed' : 'error',
+  });
 
   if (canAutoFix && params.autoTriggerFix !== false) {
     return (await triggerTargetChannelFix(report)).find((r) => r.id === report.id) || report;
@@ -235,7 +242,14 @@ export async function triggerTargetChannelFix(
           }
         : item,
     );
-    return saveSupervisorIssues(updated);
+    const saved = saveSupervisorIssues(updated);
+    recordExternalAiActivity({
+      agentChannel: report.assignedTargetChannel,
+      summary: `معالجة تلقائية: ${report.sourceChannelOrKey}`,
+      content: result.trim().slice(0, 500),
+      status: 'completed',
+    });
+    return saved;
   } catch (err) {
     const reason = err instanceof Error ? err.message : 'تعذر المعالجة في القسم المختص.';
     const updated = loadSupervisorIssues().map((item) =>
@@ -248,6 +262,13 @@ export async function triggerTargetChannelFix(
           }
         : item,
     );
-    return saveSupervisorIssues(updated);
+    const saved = saveSupervisorIssues(updated);
+    recordExternalAiActivity({
+      agentChannel: report.assignedTargetChannel,
+      summary: `تعذرت المعالجة في ${report.assignedTargetChannel}`,
+      content: reason,
+      status: 'error',
+    });
+    return saved;
   }
 }

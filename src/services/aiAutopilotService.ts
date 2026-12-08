@@ -50,6 +50,7 @@ import {
   supervisorInspectAndDispatch,
   triggerTargetChannelFix,
 } from './supervisorAgent';
+import { recordExternalAiActivity } from './aiWorkspaceService';
 
 const AUTOPILOT_SETTINGS_KEY = 'owner_ai_autopilot_settings_v1';
 const AUTOPILOT_LOG_KEY = 'owner_ai_autopilot_log_v1';
@@ -166,6 +167,21 @@ export function appendAiAutopilotLog(
   const updated = [nextItem, ...loadAiAutopilotLog()].slice(0, 60);
   try {
     getSafeStorage()?.setItem(AUTOPILOT_LOG_KEY, JSON.stringify(updated));
+    recordExternalAiActivity({
+      agentChannel:
+        entry.kind === 'news_refresh'
+          ? 'news_publish'
+          : entry.kind === 'map_heal'
+            ? 'health_guard'
+            : entry.kind === 'marker_verify'
+              ? 'data_secrets'
+              : entry.kind === 'qa_reply'
+                ? 'auto_coding'
+                : 'supervisor',
+      summary: nextItem.summaryAr,
+      content: `${nextItem.summaryAr}\n(${nextItem.summaryEn})`,
+      status: entry.kind === 'error' ? 'error' : 'completed',
+    });
   } catch {
     // ignore
   }

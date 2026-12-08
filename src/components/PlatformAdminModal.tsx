@@ -40,6 +40,7 @@ import {
   MessageSquare,
   Clock,
   Compass,
+  Bot,
 } from 'lucide-react';
 import {
   AdBannerMode,
@@ -67,8 +68,10 @@ import {
 import {
   authorizeGoogleDriveAccess,
   getInMemoryDriveAccessToken,
+  sendAdminPasswordReset,
+  signInAdminWithEmail,
 } from '../firebase';
-import { isOwnerAdminEmail } from '../config/backendConfig';
+import { BACKEND_CONFIG, isOwnerAdminEmail } from '../config/backendConfig';
 import {
   formatNewsDate,
   getNewsCategoryLabel,
@@ -200,8 +203,19 @@ import {
 } from '../services/githubSyncService';
 import { AdBannerBar } from './AdBannerBar';
 import { AdminApiKeysPanel } from './AdminApiKeysPanel';
+import { AiWorkspacePanel } from './AiWorkspacePanel';
+import { AdminAccountSecurityPanel } from './AdminAccountSecurityPanel';
 
-export type AdminModalTab = 'analytics' | 'agents' | 'maps' | 'games' | 'ads' | 'ai_news' | 'backup';
+export type AdminModalTab =
+  | 'analytics'
+  | 'ai_workspace'
+  | 'agents'
+  | 'account_access'
+  | 'maps'
+  | 'games'
+  | 'ads'
+  | 'ai_news'
+  | 'backup';
 
 interface PlatformAdminModalProps {
   isOpen: boolean;
@@ -326,6 +340,10 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   // --- Owner Auth Gate State ---
   const [authGateBusy, setAuthGateBusy] = useState(false);
   const [authGateError, setAuthGateError] = useState<string | null>(null);
+  const [authGateNotice, setAuthGateNotice] = useState<string | null>(null);
+  const [adminEmailInput, setAdminEmailInput] = useState(BACKEND_CONFIG.ownerAdminEmail);
+  const [adminPasswordInput, setAdminPasswordInput] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
 
   // --- Analytics & Moderation State ---
   const [cloudAnalyticsMarkers, setCloudAnalyticsMarkers] = useState<CommunityMarkerRecord[]>([]);
@@ -633,6 +651,97 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
           ? 'تعذر فتح نافذة تسجيل الدخول بحساب Google، يرجى المحاولة مجدداً.'
           : 'Could not complete Google Sign-In. Please try again.',
       );
+    } finally {
+      setAuthGateBusy(false);
+    }
+  };
+
+  // --- Owner Email & Password Sign-In Handler ---
+  const handleOwnerEmailSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = adminEmailInput.trim();
+    if (!isOwnerAdminEmail(cleanEmail)) {
+      setAuthGateError(
+        isAr
+          ? `الدخول كمسؤول محصور بالبريد المصرح به (${BACKEND_CONFIG.ownerAdminEmail}) فقط.`
+          : `Admin login is restricted to the authorized owner email (${BACKEND_CONFIG.ownerAdminEmail}).`,
+      );
+      return;
+    }
+    if (adminPasswordInput.length < 6) {
+      setAuthGateError(
+        isAr
+          ? 'يرجى إدخال كلمة المرور (6 أحرف على الأقل).'
+          : 'Please enter your password (at least 6 characters).',
+      );
+      return;
+    }
+
+    setAuthGateBusy(true);
+    setAuthGateError(null);
+    try {
+      const signedIn = await signInAdminWithEmail(cleanEmail, adminPasswordInput);
+      if (signedIn && !isOwnerAdminEmail(signedIn.email)) {
+        setAuthGateError(
+          isAr
+            ? 'هذا الحساب لا يملك صلاحية المالك.'
+            : 'This account does not have owner permissions.',
+        );
+      } else {
+        setAdminPasswordInput('');
+      }
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      if (raw.includes('auth/operation-not-allowed')) {
+        setAuthGateError(
+          isAr
+            ? 'تسجيل الدخول بالبريد وكلمة المرور غير مفعّل في إعدادات Firebase Authentication — يمكنك الدخول عبر Google أدناه أو تفعيل Email/Password في Firebase Console.'
+            : 'Email/Password sign-in is not enabled in Firebase Authentication — use Google Sign-In below or enable Email/Password in Firebase Console.',
+        );
+      } else if (
+        raw.includes('auth/invalid-credential') ||
+        raw.includes('auth/wrong-password') ||
+        raw.includes('auth/user-not-found')
+      ) {
+        setAuthGateError(
+          isAr
+            ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة.'
+            : 'Invalid email or password.',
+        );
+      } else {
+        setAuthGateError(
+          isAr
+            ? 'تعذر تسجيل الدخول بالبريد الإلكتروني. حاول مجدداً أو استخدم تسجيل الدخول عبر Google.'
+            : 'Email sign-in failed. Please retry or use Google Sign-In below.',
+        );
+      }
+    } finally {
+      setAuthGateBusy(false);
+    }
+  };
+
+  const handleSendGatePasswordReset = async () => {
+    const cleanEmail = adminEmailInput.trim();
+    if (!isOwnerAdminEmail(cleanEmail)) {
+      setAuthGateError(
+        isAr
+          ? `أدخل البريد المصرح به (${BACKEND_CONFIG.ownerAdminEmail}) أولاً.`
+          : `Enter an authorized admin email (${BACKEND_CONFIG.ownerAdminEmail}) first.`,
+      );
+      return;
+    }
+    setAuthGateBusy(true);
+    setAuthGateError(null);
+    setAuthGateNotice(null);
+    try {
+      await sendAdminPasswordReset(cleanEmail);
+      setAuthGateNotice(
+        isAr
+          ? `تم إرسال رابط تعيين / تغيير كلمة المرور إلى ${cleanEmail}.`
+          : `Password reset/setup link sent to ${cleanEmail}.`,
+      );
+    } catch (err) {
+      setAuthGateError(err instanceof Error ? err.message : String(err));
     } finally {
       setAuthGateBusy(false);
     }
@@ -2709,22 +2818,112 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                 </p>
               )}
 
+              {authGateNotice && (
+                <p className="text-xs text-emerald-300 bg-emerald-950/40 border border-emerald-900/50 rounded-xl px-3.5 py-2.5 text-center">
+                  {authGateNotice}
+                </p>
+              )}
+
+              <form onSubmit={(e) => void handleOwnerEmailSignIn(e)} className="space-y-3">
+                <div className="space-y-1">
+                  <label
+                    htmlFor="owner-admin-email"
+                    className="block text-[11px] font-semibold text-slate-300"
+                  >
+                    {isAr ? 'بريد المسؤول المصرح به' : 'Authorized Admin Email'}
+                  </label>
+                  <input
+                    id="owner-admin-email"
+                    type="email"
+                    dir="ltr"
+                    autoComplete="email"
+                    value={adminEmailInput}
+                    onChange={(e) => setAdminEmailInput(e.target.value)}
+                    placeholder={BACKEND_CONFIG.ownerAdminEmail}
+                    className="w-full min-h-[42px] px-3.5 rounded-xl bg-slate-950 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="owner-admin-password"
+                      className="block text-[11px] font-semibold text-slate-300"
+                    >
+                      {isAr ? 'كلمة المرور' : 'Password'}
+                    </label>
+                    <button
+                      type="button"
+                      disabled={authGateBusy}
+                      onClick={() => void handleSendGatePasswordReset()}
+                      className="text-[11px] text-amber-300 hover:text-amber-200 underline cursor-pointer disabled:opacity-50"
+                    >
+                      {isAr ? 'تعيين أو تغيير كلمة المرور عبر البريد' : 'Reset / Set Password via Email'}
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      id="owner-admin-password"
+                      type={showAdminPassword ? 'text' : 'password'}
+                      dir="ltr"
+                      autoComplete="current-password"
+                      value={adminPasswordInput}
+                      onChange={(e) => setAdminPasswordInput(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full min-h-[42px] ps-3.5 pe-10 rounded-xl bg-slate-950 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAdminPassword((p) => !p)}
+                      aria-label={isAr ? 'إظهار أو إخفاء كلمة المرور' : 'Toggle password visibility'}
+                      className="absolute inset-y-0 end-0 px-3 text-slate-400 hover:text-white flex items-center cursor-pointer"
+                    >
+                      {showAdminPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={authGateBusy}
+                  data-testid="admin-email-signin-btn"
+                  className="w-full min-h-[46px] rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-amber-500/15 transition-colors"
+                >
+                  <LogIn className="w-4 h-4 shrink-0" />
+                  <span>
+                    {authGateBusy
+                      ? isAr
+                        ? 'جارٍ تسجيل الدخول...'
+                        : 'Signing In...'
+                      : isAr
+                      ? 'دخول كمسؤول بالبريد الإلكتروني'
+                      : 'Sign In as Admin with Email'}
+                  </span>
+                </button>
+              </form>
+
+              <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                <div className="h-px flex-1 bg-white/10" />
+                <span>{isAr ? 'أو' : 'OR'}</span>
+                <div className="h-px flex-1 bg-white/10" />
+              </div>
+
               <button
                 type="button"
                 disabled={authGateBusy}
                 onClick={() => void handleOwnerGoogleSignIn()}
                 data-testid="admin-google-signin-btn"
-                className="w-full min-h-[48px] rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-amber-500/15 transition-colors"
+                className="w-full min-h-[44px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 disabled:opacity-60 text-white font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
               >
-                <LogIn className="w-4 h-4 shrink-0" />
+                <LogIn className="w-4 h-4 shrink-0 text-amber-300" />
                 <span>
-                  {authGateBusy
-                    ? isAr
-                      ? 'جارٍ التحقق عبر Google...'
-                      : 'Verifying via Google...'
-                    : isAr
-                    ? 'تسجيل الدخول عبر Google للمالك'
-                    : 'Sign In with Owner Google Account'}
+                  {isAr
+                    ? `تسجيل الدخول عبر Google (${BACKEND_CONFIG.ownerAdminEmail})`
+                    : `Sign In with Google (${BACKEND_CONFIG.ownerAdminEmail})`}
                 </span>
               </button>
 
@@ -2865,7 +3064,9 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
             <div className="px-4 sm:px-6 pt-3 pb-2 border-b border-white/10 flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
               {[
                 { id: 'analytics', label: isAr ? 'الإحصائيات والعلامات' : 'Analytics & Markers', Icon: BarChart3 },
+                { id: 'ai_workspace', label: isAr ? 'قسم الذكاء الاصطناعي' : 'AI Workspace', Icon: Bot },
                 { id: 'agents', label: isAr ? 'الأقسام والمفاتيح' : 'AI Sections & Keys', Icon: KeyRound },
+                { id: 'account_access', label: isAr ? 'الحساب والأشخاص' : 'Account & People', Icon: ShieldCheck },
                 { id: 'maps', label: isAr ? 'إدارة الخرائط والمصادر' : 'Maps & Sources', Icon: Layers },
                 { id: 'games', label: isAr ? 'الألعاب والترتيب' : 'Games & Order', Icon: FolderOpen },
                 { id: 'ads', label: isAr ? 'إدارة الإعلانات' : 'Ad Manager', Icon: Megaphone },
@@ -2912,6 +3113,26 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
 
             {/* Body */}
             <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-6">
+              {/* TAB: AI-MANAGED WORKSPACE & CONVERSATION LOG */}
+              {tab === 'ai_workspace' && (
+                <AiWorkspacePanel
+                  lang={lang}
+                  user={user}
+                  games={games}
+                  newsItems={newsItems}
+                  onNotice={setNotice}
+                />
+              )}
+
+              {/* TAB: ACCOUNT, PASSWORD, EMAIL & AUTHORIZED PEOPLE */}
+              {tab === 'account_access' && (
+                <AdminAccountSecurityPanel
+                  lang={lang}
+                  user={user}
+                  onNotice={setNotice}
+                />
+              )}
+
               {/* TAB: DEDICATED AI SECTIONS, KEYS & SUPERVISOR */}
               {tab === 'agents' && (
                 <AdminApiKeysPanel
