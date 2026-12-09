@@ -100,6 +100,7 @@ import {
 } from './aiWorkspaceService';
 import {
   CATALOG_UPDATED_EVENT,
+  buildUnifiedMapPayload,
   discoverAndInjectNewSecrets,
   isDataSecretsActionPrompt,
   runDataSecretsAction,
@@ -2354,5 +2355,77 @@ describe('Multi-Game Strict Isolation', () => {
     expect(getCategoryLabel('weapon', 'ar')).toBe('أسلحة');
     expect(mapAutoSecretCategoryToCommunity('weapon')).toBe('weapon');
     expect(mapCommunityCategoryToAutoSecret('weapon')).toBe('weapon');
+  });
+
+  it('deduplicates colliding secret and marker IDs such as gta6-new-003', () => {
+    const mergedSecrets = mergeGameSecretGuides(
+      [
+        {
+          id: 'gta6-new-003',
+          title: 'Secret Spot A',
+          titleAr: 'سر أ',
+          description: 'Desc A',
+          descriptionAr: 'وصف أ',
+          unlockSteps: '',
+          unlockStepsAr: '',
+          difficulty: 'medium',
+          category: 'secret',
+          mapId: 'leonida',
+          x: 100,
+          z: 200,
+        },
+        {
+          id: 'gta6-new-003',
+          title: 'Secret Spot B',
+          titleAr: 'سر ب',
+          description: 'Desc B',
+          descriptionAr: 'وصف ب',
+          unlockSteps: '',
+          unlockStepsAr: '',
+          difficulty: 'hard',
+          category: 'weapon',
+          mapId: 'leonida',
+          x: 500,
+          z: 600,
+        },
+      ],
+      [],
+    );
+    expect(mergedSecrets).toHaveLength(2);
+    expect(new Set(mergedSecrets.map((s) => s.id)).size).toBe(2);
+
+    const payload = buildUnifiedMapPayload({
+      game: {
+        id: 'gta6',
+        name: 'GTA 6',
+        nameAr: 'قراند 6',
+        shortName: 'GTA 6',
+        badgeText: 'Leonida',
+        mode: 'community_explore',
+        storageNamespace: 'gta6',
+        maps: [],
+        secrets: mergedSecrets,
+      },
+      markers: [
+        {
+          id: 'gta6-new-003',
+          gameId: 'gta6',
+          mapId: 'leonida',
+          title: 'Marker C',
+          description: 'Marker C desc',
+          category: 'secret',
+          x: 900,
+          z: 950,
+          authorUid: 'u1',
+          authorName: 'AI',
+          confirmCount: 1,
+          rejectCount: 0,
+          createdAtMs: 1,
+          updatedAtMs: 1,
+        },
+      ],
+    });
+    expect(payload.markers.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(payload.markers.map((m) => m.id)).size).toBe(payload.markers.length);
   });
 });

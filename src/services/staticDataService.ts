@@ -634,33 +634,43 @@ export function importVisitorMarkersBatch(
   if (gameId === 'arma_reforger') return [];
   const uid = getOrCreateVisitorUid();
   const now = Date.now();
-  const created: CommunityMarkerRecord[] = items.slice(0, 300).map((item, idx) => ({
-    id:
+  const seenBatchIds = new Set<string>();
+  const created: CommunityMarkerRecord[] = items.slice(0, 300).map((item, idx) => {
+    const rawId =
       item.id && /^[a-zA-Z0-9_-]{3,64}$/.test(item.id)
         ? item.id
-        : `loc_${gameId}_${now}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
-    gameId,
-    mapId,
-    title: item.title.trim().slice(0, 100),
-    description: item.description.trim().slice(0, 600),
-    accessGuide: (item.accessGuide || '').trim().slice(0, 500),
-    imageUrl: (item.imageUrl || '').trim().slice(0, 120000),
-    pinned: Boolean(item.pinned),
-    tipsCount: 0,
-    category: item.category,
-    x: Math.round(Math.max(0, Math.min(10000, item.x)) * 100) / 100,
-    z: Math.round(Math.max(0, Math.min(10000, item.z)) * 100) / 100,
-    authorUid: uid,
-    authorName: (item.authorName || authorName || 'Imported').trim().slice(0, 80) || 'Imported',
-    confirmCount: typeof item.confirmCount === 'number' ? Math.max(0, item.confirmCount) : 0,
-    rejectCount: typeof item.rejectCount === 'number' ? Math.max(0, item.rejectCount) : 0,
-    ...(item.moderationStatus ? { moderationStatus: item.moderationStatus } : {}),
-    ...(item.localizedTitle ? { localizedTitle: item.localizedTitle } : {}),
-    ...(item.localizedDescription ? { localizedDescription: item.localizedDescription } : {}),
-    createdAtMs: now - idx,
-    updatedAtMs: now,
-    sourceScope: 'local',
-  }));
+        : `loc_${gameId}_${now}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+    let uniqueId = rawId;
+    let suffix = 1;
+    while (seenBatchIds.has(uniqueId)) {
+      uniqueId = `${rawId}_${suffix++}`;
+    }
+    seenBatchIds.add(uniqueId);
+    return {
+      id: uniqueId,
+      gameId,
+      mapId,
+      title: item.title.trim().slice(0, 100),
+      description: item.description.trim().slice(0, 600),
+      accessGuide: (item.accessGuide || '').trim().slice(0, 500),
+      imageUrl: (item.imageUrl || '').trim().slice(0, 120000),
+      pinned: Boolean(item.pinned),
+      tipsCount: 0,
+      category: item.category,
+      x: Math.round(Math.max(0, Math.min(10000, item.x)) * 100) / 100,
+      z: Math.round(Math.max(0, Math.min(10000, item.z)) * 100) / 100,
+      authorUid: uid,
+      authorName: (item.authorName || authorName || 'Imported').trim().slice(0, 80) || 'Imported',
+      confirmCount: typeof item.confirmCount === 'number' ? Math.max(0, item.confirmCount) : 0,
+      rejectCount: typeof item.rejectCount === 'number' ? Math.max(0, item.rejectCount) : 0,
+      ...(item.moderationStatus ? { moderationStatus: item.moderationStatus } : {}),
+      ...(item.localizedTitle ? { localizedTitle: item.localizedTitle } : {}),
+      ...(item.localizedDescription ? { localizedDescription: item.localizedDescription } : {}),
+      createdAtMs: now - idx,
+      updatedAtMs: now,
+      sourceScope: 'local',
+    };
+  });
 
   if (options?.mode === 'replace') {
     saveVisitorMarkers(gameId, mapId, created);
@@ -1913,17 +1923,35 @@ export function mergeGameQuestions(
 
 // --- Scoped Local Secrets & Treasures Guides Persistence (Isolated per non-Arma Game) ---
 
+function dedupeSecretGuidesUnique(list: GameSecretGuide[]): GameSecretGuide[] {
+  const seenKeys = new Set<string>();
+  const seenIds = new Set<string>();
+  const out: GameSecretGuide[] = [];
+  let seq = 1;
+  for (const s of list) {
+    if (!s || typeof s.id !== 'string' || typeof s.title !== 'string') continue;
+    const dedupKey = secretGuideDedupKey(s);
+    if (seenKeys.has(dedupKey)) continue;
+    seenKeys.add(dedupKey);
+    let uniqueId = s.id.trim() || `sec_${seq++}`;
+    while (seenIds.has(uniqueId)) {
+      uniqueId = `${s.id}_${seq++}`;
+    }
+    seenIds.add(uniqueId);
+    out.push(uniqueId === s.id ? s : { ...s, id: uniqueId });
+  }
+  return out;
+}
+
 export function loadLocalGameSecrets(gameId: string): GameSecretGuide[] {
   if (!gameId || gameId === 'arma_reforger') return [];
   const list = loadScopedJson<GameSecretGuide[]>(gameId, 'portal', 'secrets', []);
-  return Array.isArray(list)
-    ? list.filter((s) => s && typeof s.id === 'string' && typeof s.title === 'string')
-    : [];
+  return Array.isArray(list) ? dedupeSecretGuidesUnique(list) : [];
 }
 
 export function saveLocalGameSecrets(gameId: string, guides: GameSecretGuide[]): GameSecretGuide[] {
   if (!gameId || gameId === 'arma_reforger') return [];
-  const trimmed = guides.slice(0, 300);
+  const trimmed = dedupeSecretGuidesUnique(guides).slice(0, 300);
   saveScopedJson(gameId, 'portal', 'secrets', trimmed);
   markLocalCatalogMutation();
   return trimmed;
@@ -1941,7 +1969,7 @@ export function importLocalGameSecretsBatch(
   if (!gameId || gameId === 'arma_reforger') {
     return { guides: [], addedCount: 0, updatedCount: 0 };
   }
-  const incoming = guides.slice(0, 300);
+  const incoming = dedupeSecretGuidesUnique(guides).slice(0, 300);
   if (mode === 'replace') {
     const saved = saveLocalGameSecrets(gameId, incoming);
     return { guides: saved, addedCount: saved.length, updatedCount: 0 };
@@ -1975,14 +2003,14 @@ export function mergeGameSecretGuides(
   localSecrets: GameSecretGuide[],
 ): GameSecretGuide[] {
   const base = Array.isArray(baseSecrets) ? baseSecrets : [];
-  if (localSecrets.length === 0) return base;
+  if (localSecrets.length === 0) return dedupeSecretGuidesUnique(base);
 
   const localIds = new Set(localSecrets.map((s) => s.id));
   const localKeys = new Set(localSecrets.map(secretGuideDedupKey));
   const retainedBase = base.filter(
     (s) => !localIds.has(s.id) && !localKeys.has(secretGuideDedupKey(s)),
   );
-  return [...localSecrets, ...retainedBase];
+  return dedupeSecretGuidesUnique([...localSecrets, ...retainedBase]);
 }
 
 export function buildSampleSecretsTreasuresJson(

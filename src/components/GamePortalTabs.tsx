@@ -419,7 +419,9 @@ export const SecretsTabView: React.FC<SecretsTabViewProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filtered.map((item) => {
+            {filtered
+              .filter((item, idx, arr) => arr.findIndex((x) => x.id === item.id) === idx)
+              .map((item) => {
               const title = rtl ? item.titleAr || item.title : item.title;
               const desc = rtl ? item.descriptionAr || item.description : item.description;
               const steps = rtl ? item.unlockStepsAr || item.unlockSteps : item.unlockSteps;

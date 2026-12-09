@@ -57,11 +57,38 @@ function getSafeStorage(): Storage | null {
   return null;
 }
 
+function dedupeAutoSecretItems(items: AutoSecretItem[]): AutoSecretItem[] {
+  const mergedByKey = new Map<string, AutoSecretItem>();
+  const seenIds = new Set<string>();
+  let seq = 1;
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const titleKey = (item.title?.en || item.title?.ar || '').toLowerCase().trim();
+    if (!titleKey) continue;
+    const coordKey = `${titleKey}_${Math.round(item.x)}_${Math.round(item.y)}`;
+    if (mergedByKey.has(coordKey)) continue;
+    let uniqueId = typeof item.id === 'string' && item.id.trim()
+      ? item.id.trim()
+      : `sec-${seq++}`;
+    while (seenIds.has(uniqueId)) {
+      uniqueId = `${item.id || 'sec'}-${seq++}`;
+    }
+    seenIds.add(uniqueId);
+    mergedByKey.set(coordKey, uniqueId === item.id ? item : { ...item, id: uniqueId });
+  }
+  return Array.from(mergedByKey.values());
+}
+
 export function loadUnifiedGameMap(gameId: string): UnifiedGameMapPayload | null {
   if (!gameId || gameId === 'arma_reforger') return null;
   try {
     const raw = getSafeStorage()?.getItem(`${MAP_PAYLOAD_PREFIX}${gameId}`);
-    return raw ? (JSON.parse(raw) as UnifiedGameMapPayload) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UnifiedGameMapPayload;
+    return {
+      ...parsed,
+      markers: Array.isArray(parsed.markers) ? dedupeAutoSecretItems(parsed.markers) : [],
+    };
   } catch {
     return null;
   }
@@ -70,7 +97,11 @@ export function loadUnifiedGameMap(gameId: string): UnifiedGameMapPayload | null
 export function saveUnifiedGameMap(payload: UnifiedGameMapPayload): void {
   if (!payload.gameId || payload.gameId === 'arma_reforger') return;
   try {
-    getSafeStorage()?.setItem(`${MAP_PAYLOAD_PREFIX}${payload.gameId}`, JSON.stringify(payload));
+    const cleanPayload: UnifiedGameMapPayload = {
+      ...payload,
+      markers: Array.isArray(payload.markers) ? dedupeAutoSecretItems(payload.markers) : [],
+    };
+    getSafeStorage()?.setItem(`${MAP_PAYLOAD_PREFIX}${payload.gameId}`, JSON.stringify(cleanPayload));
   } catch {
     // ignore storage errors
   }
@@ -148,18 +179,11 @@ export function buildUnifiedMapPayload(params: {
     priority: 90,
   });
 
-  const mergedByKey = new Map<string, AutoSecretItem>();
-  const addItem = (item: AutoSecretItem) => {
-    const titleKey = (item.title.en || item.title.ar || '').toLowerCase().trim();
-    const key = `${titleKey}_${Math.round(item.x)}_${Math.round(item.y)}`;
-    if (titleKey && !mergedByKey.has(key)) {
-      mergedByKey.set(key, item);
-    }
-  };
-
-  markers.forEach((m) => addItem(communityMarkerToAutoSecret(m)));
-  (game.secrets || []).forEach((s) => addItem(secretGuideToAutoSecret(s)));
-  (saved?.markers || []).forEach((s) => addItem(s));
+  const combinedRaw: AutoSecretItem[] = [
+    ...markers.map((m) => communityMarkerToAutoSecret(m)),
+    ...(game.secrets || []).map((s) => secretGuideToAutoSecret(s)),
+    ...(saved?.markers || []),
+  ];
 
   return {
     gameId: game.id,
@@ -168,7 +192,7 @@ export function buildUnifiedMapPayload(params: {
     coordWidth: mapConfig?.coordWidth || saved?.coordWidth || 1000,
     coordHeight: mapConfig?.coordHeight || saved?.coordHeight || 1000,
     sources,
-    markers: Array.from(mergedByKey.values()),
+    markers: dedupeAutoSecretItems(combinedRaw),
     ...(saved?.lastAutoScanAt ? { lastAutoScanAt: saved.lastAutoScanAt } : {}),
   };
 }
@@ -360,9 +384,11 @@ export async function discoverAndInjectNewSecrets(
         (m) => `${(m.title.en || m.title.ar).toLowerCase().trim()}_${Math.round(m.x)}_${Math.round(m.y)}`,
       ),
     );
+    const seenIds = new Set(currentMap.markers.map((m) => m.id));
 
     const uniqueNew: AutoSecretItem[] = [];
-    for (const rawItem of rawList) {
+    for (let idx = 0; idx < rawList.length; idx += 1) {
+      const rawItem = rawList[idx];
       if (!rawItem || typeof rawItem !== 'object') continue;
       const numX = Number(rawItem.x);
       const numY = Number(rawItem.y ?? rawItem.z);
@@ -391,11 +417,16 @@ export async function discoverAndInjectNewSecrets(
                 : 'secret'
         ) as AutoSecretItem['category'];
 
+        const candidateId =
+          typeof rawItem.id === 'string' && rawItem.id.trim() ? rawItem.id.trim() : '';
+        const itemId =
+          candidateId && !seenIds.has(candidateId)
+            ? candidateId
+            : `${currentMap.gameId}-sec-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+        seenIds.add(itemId);
+
         uniqueNew.push({
-          id:
-            typeof rawItem.id === 'string' && rawItem.id.trim()
-              ? rawItem.id.trim()
-              : `${currentMap.gameId}-sec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id: itemId,
           category,
           x: numX,
           y: numY,
@@ -408,7 +439,7 @@ export async function discoverAndInjectNewSecrets(
 
     const updatedMap: UnifiedGameMapPayload = {
       ...currentMap,
-      markers: [...currentMap.markers, ...uniqueNew],
+      markers: dedupeAutoSecretItems([...currentMap.markers, ...uniqueNew]),
       lastAutoScanAt: new Date().toISOString(),
     };
 

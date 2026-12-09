@@ -78,8 +78,14 @@ export const UnifiedGameMapCanvas: React.FC<UnifiedGameMapCanvasProps> = ({
   const activeSource = resolvedSourceIndex >= 0 ? sortedSources[resolvedSourceIndex] : undefined;
 
   const visibleMarkers = useMemo(() => {
-    if (selectedCategory === 'all') return mapData.markers;
-    return mapData.markers.filter((m) => {
+    const seen = new Set<string>();
+    const deduped = (mapData.markers || []).filter((m) => {
+      if (!m?.id || seen.has(m.id)) return false;
+      seen.add(m.id);
+      return true;
+    });
+    if (selectedCategory === 'all') return deduped;
+    return deduped.filter((m) => {
       const cat = (m.category || '').toLowerCase();
       if (selectedCategory === 'vehicle') return cat === 'vehicle' || cat === 'rare_vehicle';
       if (selectedCategory === 'easter_egg') return cat === 'easter_egg' || cat === 'mystery';
