@@ -11,11 +11,6 @@
  * 2. Set VITE_SUPABASE_URL="https://YOUR_PROJECT.supabase.co"
  * 3. Set VITE_SUPABASE_ANON_KEY="YOUR_PUBLIC_ANON_KEY"
  */
-import {
-  DEFAULT_PRIMARY_OWNER_EMAIL,
-  getPrimaryOwnerEmail,
-  isAuthorizedAdminEmail,
-} from '../services/adminAccessService';
 
 export type BackendProviderMode = 'auto' | 'local' | 'firebase' | 'supabase';
 
@@ -53,7 +48,7 @@ const validProviders: readonly BackendProviderMode[] = ['auto', 'local', 'fireba
 
 export const BACKEND_CONFIG: BackendConfig = {
   provider: validProviders.includes(rawProvider) ? rawProvider : 'auto',
-  ownerAdminEmail: getPrimaryOwnerEmail(readEnv('VITE_ADMIN_EMAIL') || DEFAULT_PRIMARY_OWNER_EMAIL),
+  ownerAdminEmail: readEnv('VITE_ADMIN_EMAIL') || 'jafar20gg@gmail.com',
   staticCatalogPath: './data/games.json',
   staticMapsDir: './data/maps',
   antiSpam: {
@@ -72,7 +67,8 @@ export const BACKEND_CONFIG: BackendConfig = {
 };
 
 export function isOwnerAdminEmail(email: string | null | undefined): boolean {
-  return isAuthorizedAdminEmail(email, readEnv('VITE_ADMIN_EMAIL') || DEFAULT_PRIMARY_OWNER_EMAIL);
+  if (!email) return false;
+  return email.trim().toLowerCase() === BACKEND_CONFIG.ownerAdminEmail.trim().toLowerCase();
 }
 
 export function isSupabaseConfigured(): boolean {

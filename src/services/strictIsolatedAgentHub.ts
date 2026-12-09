@@ -10,15 +10,17 @@ import {
 import { isOwnerAdminEmail } from '../config/backendConfig';
 import { loadOwnerGeminiKey } from './staticDataService';
 
-export type StrictAgentChannel =
+export type CoreAgentChannel =
   | 'supervisor'
   | 'data_secrets'
   | 'news_publish'
   | 'auto_coding'
   | 'health_guard';
 
+export type StrictAgentChannel = CoreAgentChannel | `custom_${string}`;
+
 export interface ChannelRoleDefinition {
-  channel: StrictAgentChannel;
+  channel: CoreAgentChannel;
   titleAr: string;
   titleEn: string;
   jobAr: string;
@@ -26,7 +28,15 @@ export interface ChannelRoleDefinition {
   systemInstruction: string;
 }
 
-export const CHANNEL_ROLE_DEFINITIONS: Record<StrictAgentChannel, ChannelRoleDefinition> = {
+export const CORE_AGENT_CHANNELS: CoreAgentChannel[] = [
+  'supervisor',
+  'data_secrets',
+  'news_publish',
+  'auto_coding',
+  'health_guard',
+];
+
+export const CHANNEL_ROLE_DEFINITIONS: Record<CoreAgentChannel, ChannelRoleDefinition> = {
   supervisor: {
     channel: 'supervisor',
     titleAr: 'قسم المشرف العام (Supervisor)',
@@ -114,6 +124,7 @@ export interface ChannelHubSettings {
 const ISOLATED_KEYS_STORAGE = 'strict_isolated_api_keys_v2';
 const HUB_SETTINGS_STORAGE = 'strict_isolated_hub_settings_v1';
 const LOCAL_VAULT_PASSPHRASE_STORAGE = 'strict_owner_vault_passphrase_v1';
+const CUSTOM_SECTIONS_STORAGE_KEY = 'custom_ai_sections_v1';
 
 export const DEFAULT_CHANNEL_HUB_SETTINGS: ChannelHubSettings = {
   allowSupervisorHealthBackup: true,
@@ -180,6 +191,27 @@ export function saveRememberedVaultPassphrase(passphrase: string): void {
     }
   } catch {
     // ignore storage errors
+  }
+}
+
+export function isCoreAgentChannel(channel: string): channel is CoreAgentChannel {
+  return (CORE_AGENT_CHANNELS as string[]).includes(channel);
+}
+
+function readCustomSectionSystemInstruction(channel: StrictAgentChannel): string {
+  try {
+    const raw = getSafeStorage()?.getItem(CUSTOM_SECTIONS_STORAGE_KEY);
+    if (!raw) return '';
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return '';
+    const found = parsed.find(
+      (s): s is { sectionId?: string; titleAr?: string; jobDescription?: string } =>
+        Boolean(s && typeof s === 'object' && s.sectionId === channel),
+    );
+    if (!found || !found.jobDescription) return '';
+    return `أنت وكيل قسم "${found.titleAr || channel}" المخصص. شغلته ومهمته الحصرية: ${found.jobDescription}. يُمنع تماماً المساس بلعبة Arma Reforger.`;
+  } catch {
+    return '';
   }
 }
 
@@ -545,9 +577,14 @@ export async function runOnIsolatedChannel(
 
   for (const candidate of candidates) {
     try {
-      const channelRole = CHANNEL_ROLE_DEFINITIONS[channel];
+      const coreRole = isCoreAgentChannel(channel)
+        ? CHANNEL_ROLE_DEFINITIONS[channel]
+        : undefined;
+      const customRoleInstruction = coreRole
+        ? undefined
+        : readCustomSectionSystemInstruction(channel);
       const mergedSystemInstruction = [
-        channelRole?.systemInstruction,
+        coreRole?.systemInstruction || customRoleInstruction,
         opts.systemInstruction,
       ]
         .filter(Boolean)
@@ -628,13 +665,12 @@ export async function runOnIsolatedChannel(
     : new Error(`تعذرت الاستجابة في قناة (${channel}).`);
 }
 
-export function getChannelSummaryStats(): Record<
-  StrictAgentChannel,
-  { total: number; active: number; totalRequests: number; errors: number }
-> {
+export function getChannelSummaryStats(
+  extraChannelIds: StrictAgentChannel[] = [],
+): Record<string, { total: number; active: number; totalRequests: number; errors: number }> {
   const all = getIsolatedKeys();
   const base: Record<
-    StrictAgentChannel,
+    string,
     { total: number; active: number; totalRequests: number; errors: number }
   > = {
     supervisor: { total: 0, active: 0, totalRequests: 0, errors: 0 },
@@ -643,9 +679,16 @@ export function getChannelSummaryStats(): Record<
     auto_coding: { total: 0, active: 0, totalRequests: 0, errors: 0 },
     health_guard: { total: 0, active: 0, totalRequests: 0, errors: 0 },
   };
+  for (const extraId of extraChannelIds) {
+    if (!base[extraId]) {
+      base[extraId] = { total: 0, active: 0, totalRequests: 0, errors: 0 };
+    }
+  }
   for (const k of all) {
+    if (!base[k.channel]) {
+      base[k.channel] = { total: 0, active: 0, totalRequests: 0, errors: 0 };
+    }
     const slot = base[k.channel];
-    if (!slot) continue;
     slot.total += 1;
     if (k.active) slot.active += 1;
     slot.totalRequests += k.requestsCount || 0;

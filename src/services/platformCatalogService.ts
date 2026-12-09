@@ -16,7 +16,6 @@ import {
 } from 'firebase/firestore';
 import { User } from 'firebase/auth';
 import { db } from '../firebase';
-import { isOwnerAdminEmail } from '../config/backendConfig';
 import {
   AdsConfig,
   AdSlotItem,
@@ -276,7 +275,7 @@ export async function saveCatalogGameOrder(
   const cleaned = gameOrder.slice(0, 100);
   saveLocalGameOrder(cleaned);
 
-  if (!user || !isOwnerAdminEmail(user.email)) {
+  if (!user || user.email !== 'jafar20gg@gmail.com') {
     return { cloudSaved: false };
   }
 
@@ -1468,7 +1467,7 @@ export async function saveAdsConfigToCloud(
   config: AdsConfig,
   user: User | null,
 ): Promise<{ cloudSaved: boolean }> {
-  if (!user || !isOwnerAdminEmail(user.email)) {
+  if (!user || !user.email || user.email.toLowerCase() !== 'jafar20gg@gmail.com') {
     return { cloudSaved: false };
   }
   const path = 'platform_config/ads';
@@ -1590,7 +1589,7 @@ export async function saveNewsFeedToCloud(
   items: GameNewsItem[],
   user: User | null,
 ): Promise<{ cloudSaved: boolean }> {
-  if (!user || !isOwnerAdminEmail(user.email)) {
+  if (!user || !user.email || user.email.toLowerCase() !== 'jafar20gg@gmail.com') {
     return { cloudSaved: false };
   }
   const path = 'platform_config/news';

@@ -412,6 +412,54 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidSectionId(val) {
+      return val is string && val.size() >= 2 && val.size() <= 60 && val.matches('^[a-z0-9_\\-]+$');
+    }
+
+    function isValidCustomAiSection(data, sectionId) {
+      return data.keys().hasAll([
+        'sectionId', 'isBuiltIn', 'titleAr', 'titleEn', 'jobDescription',
+        'accentTone', 'canExecuteSiteTasks', 'currentTaskStatus', 'currentTaskLabel',
+        'lastRunAtMs', 'authorUid', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'sectionId', 'isBuiltIn', 'titleAr', 'titleEn', 'jobDescription',
+        'accentTone', 'canExecuteSiteTasks', 'currentTaskStatus', 'currentTaskLabel',
+        'lastRunAtMs', 'authorUid', 'createdAt', 'updatedAt'
+      ])
+      && isValidSectionId(data.sectionId) && data.sectionId == sectionId
+      && data.isBuiltIn is bool
+      && data.titleAr is string && data.titleAr.size() >= 1 && data.titleAr.size() <= 90
+      && data.titleEn is string && data.titleEn.size() >= 1 && data.titleEn.size() <= 90
+      && data.jobDescription is string && data.jobDescription.size() >= 3 && data.jobDescription.size() <= 600
+      && data.accentTone in ['amber', 'sky', 'emerald', 'violet', 'rose', 'teal']
+      && data.canExecuteSiteTasks is bool
+      && data.currentTaskStatus in ['idle', 'working', 'error']
+      && data.currentTaskLabel is string && data.currentTaskLabel.size() <= 240
+      && data.lastRunAtMs is int && data.lastRunAtMs >= 0
+      && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAiSectionLogEntry(data, sectionId, entryId) {
+      return data.keys().hasAll([
+        'entryId', 'sectionId', 'role', 'message', 'stepDetails',
+        'accountUsed', 'createdAtMs', 'authorUid', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'entryId', 'sectionId', 'role', 'message', 'stepDetails',
+        'accountUsed', 'createdAtMs', 'authorUid', 'createdAt'
+      ])
+      && isValidId(data.entryId) && data.entryId == entryId
+      && isValidSectionId(data.sectionId) && data.sectionId == sectionId
+      && data.role in ['owner', 'ai_reply', 'work_step', 'action_result', 'error']
+      && data.message is string && data.message.size() >= 1 && data.message.size() <= 2000
+      && data.stepDetails is string && data.stepDetails.size() <= 500
+      && data.accountUsed is string && data.accountUsed.size() <= 80
+      && data.createdAtMs is int && data.createdAtMs >= 0
+      && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128
+      && data.createdAt is timestamp;
+    }
+
     // ---- Atomic Vote Count Transition Helper (Single Vote Lock) ----
     function isAtomicSingleVoteCreateOnMarker(markerId) {
       let votePath = /databases/$(database)/documents/community_markers/$(markerId)/votes/$(request.auth.uid);
@@ -788,6 +836,65 @@ service cloud.firestore {
         ]);
 
       allow delete: if isAdmin() && isValidId(vaultId) && vaultId == 'ai_keys';
+    }
+
+    // ---- Owner-Only Custom AI Sections & Interactive Conversation/Work Logs ----
+    match /owner_ai_sections/{sectionId} {
+      allow get: if isAdmin() && isValidSectionId(sectionId);
+      allow list: if isAdmin()
+        && request.query.limit != null
+        && request.query.limit <= 60
+        && existing().authorUid == request.auth.uid;
+
+      allow create: if isAdmin()
+        && isValidSectionId(sectionId)
+        && isValidCustomAiSection(incoming(), sectionId)
+        && incoming().authorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidSectionId(sectionId)
+        && isValidCustomAiSection(incoming(), sectionId)
+        && incoming().sectionId == existing().sectionId
+        && incoming().isBuiltIn == existing().isBuiltIn
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'titleAr', 'titleEn', 'jobDescription', 'accentTone', 'canExecuteSiteTasks',
+          'currentTaskStatus', 'currentTaskLabel', 'lastRunAtMs', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin()
+        && isValidSectionId(sectionId)
+        && existing().isBuiltIn == false;
+
+      match /logs/{entryId} {
+        allow get: if isAdmin() && isValidSectionId(sectionId) && isValidId(entryId);
+        allow list: if isAdmin()
+          && isValidSectionId(sectionId)
+          && request.query.limit != null
+          && request.query.limit <= 100
+          && existing().authorUid == request.auth.uid;
+
+        allow create: if isAdmin()
+          && isValidSectionId(sectionId)
+          && isValidId(entryId)
+          && isValidAiSectionLogEntry(incoming(), sectionId, entryId)
+          && incoming().authorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && (
+            exists(/databases/$(database)/documents/owner_ai_sections/$(sectionId))
+            || existsAfter(/databases/$(database)/documents/owner_ai_sections/$(sectionId))
+          );
+
+        allow update: if false;
+
+        allow delete: if isAdmin()
+          && isValidSectionId(sectionId)
+          && isValidId(entryId);
+      }
     }
   }
 }

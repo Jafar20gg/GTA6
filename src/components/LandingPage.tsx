@@ -9,7 +9,6 @@ import {
   Route,
   ShieldCheck,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
 import {
   AdSlotItem,
   GameDefinition,
@@ -17,7 +16,6 @@ import {
   GameNewsItem,
   PlatformLocale,
 } from '../types/multigame';
-import { isOwnerAdminEmail } from '../config/backendConfig';
 import { getPlatformText, isRtlLocale } from '../i18n/platformI18n';
 import { getThemeCssVariables, resolveGameTheme } from '../services/gameThemeService';
 import { resolveRelativeAssetUrl } from '../services/staticDataService';
@@ -42,7 +40,7 @@ interface LandingPageProps {
   onResumeLastMap: () => void;
   onQuickJumpGame: (gameId: string, targetTab?: 'maps' | 'secrets') => void;
   onOpenAdmin?: () => void;
-  user?: User | null;
+  user?: unknown;
 }
 
 export const LandingPage: React.FC<LandingPageProps> = ({
@@ -59,10 +57,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onEnterHub,
   onResumeLastMap,
   onQuickJumpGame,
-  onOpenAdmin,
-  user,
 }) => {
-  const isOwner = Boolean(user && isOwnerAdminEmail(user.email));
   const isRtl = isRtlLocale(lang);
   const t = getPlatformText(lang);
   const heroImgUrl = useMemo(() => resolveRelativeAssetUrl('./assets/previews/hero_maps.jpg'), []);
@@ -100,22 +95,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   ];
 
   const [genreFilter, setGenreFilter] = useState<'all' | GameGenreCategory>('all');
-  const [footerTapCount, setFooterTapCount] = useState(0);
-  const [footerTapDeadline, setFooterTapDeadline] = useState(0);
-
-  const handleFooterSecretTap = () => {
-    if (!onOpenAdmin) return;
-    const now = Date.now();
-    const nextCount = now <= footerTapDeadline ? footerTapCount + 1 : 1;
-    if (nextCount >= 7) {
-      setFooterTapCount(0);
-      setFooterTapDeadline(0);
-      onOpenAdmin();
-    } else {
-      setFooterTapCount(nextCount);
-      setFooterTapDeadline(now + 2500);
-    }
-  };
   const featuredGames = games.slice(0, 6);
   const filteredCatalogGames = useMemo(
     () =>
@@ -377,31 +356,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
       </main>
 
-      {/* Clean Footer (Visitor-safe; 7 rapid taps on version opens hidden owner gate) */}
+      {/* Clean Footer */}
       <footer className="border-t border-white/10 bg-slate-950/60 py-4 px-4 sm:px-6">
-        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3 text-xs text-slate-500">
           <span>{t.footerIsolationNote}</span>
-          <div className="flex items-center gap-3">
-            {isOwner && onOpenAdmin && (
-              <button
-                type="button"
-                onClick={onOpenAdmin}
-                data-testid="landing-admin-entry-btn"
-                className="min-h-[32px] px-2.5 rounded-lg border bg-amber-400/15 border-amber-400/35 text-amber-300 hover:bg-amber-400/25 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                <span>{lang === 'ar' ? 'لوحة الإدارة' : 'Admin Panel'}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={handleFooterSecretTap}
-              data-testid="footer-version-trigger"
-              className="text-[11px] font-mono tabular-nums text-slate-600 hover:text-slate-500 select-none bg-transparent border-0 p-1 cursor-default"
-            >
-              v2.20
-            </button>
-          </div>
         </div>
       </footer>
     </div>

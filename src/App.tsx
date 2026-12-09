@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { Plus } from 'lucide-react';
-import { auth, signInWithGoogle, signOutUser } from './firebase';
+import { auth, completeGoogleRedirectSignIn, signInWithGoogle, signOutUser } from './firebase';
 import { CATEGORY_META_BY_ID, GAMES_REGISTRY } from './data/games';
 import { CURATED_GAME_PORTALS } from './data/gameCatalogGuides';
 import { TERRAINS } from './data/maps';
@@ -103,101 +103,23 @@ import { AdminModalTab, PlatformAdminModal } from './components/PlatformAdminMod
 import { ArmaReforgerWorkspace } from './components/ArmaReforgerWorkspace';
 import { CommunityExploreMap, ExploreFocusRequest } from './components/CommunityExploreMap';
 import { IframeMapWorkspace } from './components/IframeMapWorkspace';
-import { UnifiedGameMapCanvas } from './components/UnifiedGameMapCanvas';
-import {
-  buildUnifiedMapPayload,
-  persistDiscoveredSecretsToGameStores,
-  saveUnifiedGameMap,
-} from './services/autoMapSecretsInjector';
 import { LandingPage } from './components/LandingPage';
 import { FirebaseErrorBoundary } from './components/FirebaseErrorBoundary';
 import { AdBannerBar } from './components/AdBannerBar';
 import { OfflineIndicator } from './components/PWAStatusBar';
-import { CustomPasswordReset } from './components/CustomPasswordReset';
 
 export const OWNER_SECRET_HASH = '#owner-panel-99';
-export const OWNER_ALT_SECRET_HASH = '#owner-gate-99';
-
-function hasOwnerAdminEntryInLocation(): boolean {
-  try {
-    const hash = window.location.hash.toLowerCase();
-    if (
-      hash === OWNER_SECRET_HASH ||
-      hash.startsWith(`${OWNER_SECRET_HASH}/`) ||
-      hash === OWNER_ALT_SECRET_HASH ||
-      hash.startsWith(`${OWNER_ALT_SECRET_HASH}/`)
-    ) {
-      return true;
-    }
-    const params = new URLSearchParams(window.location.search);
-    const adminParam = (params.get('admin') || '').trim().toLowerCase();
-    const panelParam = (params.get('panel') || '').trim().toLowerCase();
-    const ownerParam = (params.get('owner') || '').trim().toLowerCase();
-    if (
-      adminParam === '1' ||
-      adminParam === 'true' ||
-      adminParam === 'owner' ||
-      panelParam === 'owner' ||
-      panelParam === 'owner-panel-99' ||
-      panelParam === 'owner-gate-99' ||
-      ownerParam === '1' ||
-      ownerParam === '99'
-    ) {
-      return true;
-    }
-    const cleanPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
-    if (
-      cleanPath === '/admin' ||
-      cleanPath === '/owner-panel-99' ||
-      cleanPath === '/owner-gate-99'
-    ) {
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-function stripOwnerAdminEntryFromUrl(): void {
-  try {
-    const url = new URL(window.location.href);
-    let changed = false;
-    const lowerHash = url.hash.toLowerCase();
-    if (
-      lowerHash.startsWith(OWNER_SECRET_HASH) ||
-      lowerHash.startsWith(OWNER_ALT_SECRET_HASH)
-    ) {
-      url.hash = '';
-      changed = true;
-    }
-    for (const key of ['admin', 'panel', 'owner']) {
-      if (url.searchParams.has(key)) {
-        url.searchParams.delete(key);
-        changed = true;
-      }
-    }
-    const cleanPath = url.pathname.replace(/\/+$/, '').toLowerCase();
-    if (
-      cleanPath === '/admin' ||
-      cleanPath === '/owner-panel-99' ||
-      cleanPath === '/owner-gate-99'
-    ) {
-      url.pathname = '/';
-      changed = true;
-    }
-    if (changed) {
-      window.history.replaceState(null, '', url.pathname + url.search + url.hash);
-    }
-  } catch {
-    // ignore history errors
-  }
-}
 
 export default function App() {
   const initialBuiltinIds = useMemo(() => GAMES_REGISTRY.map((g) => g.id), []);
 
-  const [showLanding, setShowLanding] = useState<boolean>(() => !hasOwnerAdminEntryInLocation());
+  const [showLanding, setShowLanding] = useState<boolean>(() => {
+    try {
+      return window.location.hash !== OWNER_SECRET_HASH;
+    } catch {
+      return true;
+    }
+  });
   const [activeGameId, setActiveGameId] = useState<GameId>(() =>
     loadActiveGameId(initialBuiltinIds),
   );
@@ -236,13 +158,6 @@ export default function App() {
 
   // Platform overlays & search focus
   const [isHubOpen, setIsHubOpen] = useState<boolean>(false);
-  const [showPasswordReset, setShowPasswordReset] = useState<boolean>(() => {
-    try {
-      return new URLSearchParams(window.location.search).get('mode') === 'resetPassword';
-    } catch {
-      return false;
-    }
-  });
   const [adminModal, setAdminModal] = useState<{
     open: boolean;
     tab: AdminModalTab;
@@ -267,22 +182,18 @@ export default function App() {
 
   const hasManuallySwitchedRef = useRef<boolean>(false);
 
-  // Discreet owner-only URL entry listener (supports #owner-panel-99, ?admin=owner, /admin, /owner-panel-99)
+  // Discreet owner-only URL hash listener (no visible admin links or buttons for visitors)
   useEffect(() => {
-    const syncAdminEntry = () => {
-      if (hasOwnerAdminEntryInLocation()) {
+    const syncAdminHash = () => {
+      if (window.location.hash === OWNER_SECRET_HASH) {
         setShowLanding(false);
         setIsHubOpen(false);
-        setAdminModal((prev) => (prev.open ? prev : { open: true, tab: 'analytics' }));
+        setAdminModal({ open: true, tab: 'analytics' });
       }
     };
-    syncAdminEntry();
-    window.addEventListener('hashchange', syncAdminEntry);
-    window.addEventListener('popstate', syncAdminEntry);
-    return () => {
-      window.removeEventListener('hashchange', syncAdminEntry);
-      window.removeEventListener('popstate', syncAdminEntry);
-    };
+    syncAdminHash();
+    window.addEventListener('hashchange', syncAdminHash);
+    return () => window.removeEventListener('hashchange', syncAdminHash);
   }, []);
 
   // Load static games.json + record visit + Subscribe to Firebase Auth & Optional Cloud Catalog/Ads
@@ -310,6 +221,15 @@ export default function App() {
 
     void fetchStaticNewsFeed().then((items) => {
       if (!cancelled) setStaticNews(items);
+    });
+
+    void completeGoogleRedirectSignIn(uiLang).then((res) => {
+      if (cancelled) return;
+      if (res.user) {
+        setUser(res.user);
+      } else if (res.error) {
+        setAuthError(res.error);
+      }
     });
 
     const unsubAuth = onAuthStateChanged(auth, (nextUser) => {
@@ -403,7 +323,13 @@ export default function App() {
 
   const handleCloseAdminModal = useCallback(() => {
     setAdminModal((prev) => ({ ...prev, open: false }));
-    stripOwnerAdminEntryFromUrl();
+    try {
+      if (window.location.hash === OWNER_SECRET_HASH) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    } catch {
+      // ignore history errors
+    }
   }, []);
 
   const handleSafePlatformReset = useCallback(() => {
@@ -420,7 +346,13 @@ export default function App() {
     setLocalNews(loadLocalNewsItems());
     setDismissedAdIds([]);
     refreshLocalCatalog();
-    stripOwnerAdminEntryFromUrl();
+    try {
+      if (window.location.hash === OWNER_SECRET_HASH) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    } catch {
+      // ignore
+    }
   }, [refreshLocalCatalog]);
 
   const handleDismissAd = useCallback((adId?: string) => {
@@ -658,31 +590,27 @@ export default function App() {
   const handleSelectLang = useCallback((next: PlatformLocale) => {
     setUiLang(next);
     savePlatformLocale(next);
-    try {
-      document.documentElement.lang = next;
-      document.documentElement.dir = isRtlLocale(next) ? 'rtl' : 'ltr';
-      document.documentElement.setAttribute('translate', 'no');
-    } catch {
-      // ignore DOM errors in non-browser tests
-    }
   }, []);
 
   const handleSignIn = useCallback(async (): Promise<User | null> => {
     setAuthBusy(true);
     setAuthError(null);
     try {
-      const signedIn = await signInWithGoogle();
+      const signedIn = await signInWithGoogle(uiLang);
       return signedIn;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sign-in failed';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthError(t.signInError);
+      const cancelled =
+        Boolean(err && typeof err === 'object' && 'cancelled' in err && (err as { cancelled?: boolean }).cancelled) ||
+        (err instanceof Error && err.message.includes('popup-closed-by-user'));
+      if (!cancelled) {
+        const msg = err instanceof Error && err.message ? err.message : t.signInError;
+        setAuthError(msg);
       }
       return null;
     } finally {
       setAuthBusy(false);
     }
-  }, [t.signInError]);
+  }, [t.signInError, uiLang]);
 
   const handleSignOut = useCallback(async () => {
     setAuthBusy(true);
@@ -844,8 +772,6 @@ export default function App() {
                 onSelectLang={handleSelectLang}
                 onOpenGameHub={() => setIsHubOpen(true)}
                 onOpenLanding={() => setShowLanding(true)}
-                isOwner={isOwner}
-                onOpenAdmin={() => setAdminModal({ open: true, tab: 'analytics' })}
                 searchItems={searchItems}
                 onSelectSearchResult={handleSelectSearchResult}
               />
@@ -917,7 +843,6 @@ export default function App() {
                   markers={activeExploreMarkers}
                   lang={uiLang}
                   themeTokens={activeTheme}
-                  onSecretsUpdated={refreshLocalCatalog}
                   onViewOnMap={(target) => {
                     if (target.mapId && activeGame.maps?.some((m) => m.mapId === target.mapId)) {
                       setSelectedMapByGame((prev) => ({ ...prev, [activeGame.id]: target.mapId }));
@@ -954,23 +879,36 @@ export default function App() {
                   lang={uiLang}
                   themeTokens={activeTheme}
                   user={user}
+                  authBusy={authBusy}
+                  authError={authError}
+                  onRequestSignIn={handleSignIn}
                   helpfulVotedIds={helpfulQuestionIds}
                   onAskQuestion={async (questionText) => {
                     let targetQuestion: GameQuestionRecord;
                     if (resolveActiveBackendProvider() === 'firebase' && user) {
-                      const createdId = await createCloudGameQuestion(activeGame.id, questionText, user);
-                      targetQuestion = {
-                        id: createdId,
-                        gameId: activeGame.id,
-                        question: questionText,
-                        authorUid: user.uid,
-                        authorName: user.displayName || 'Explorer',
-                        answers: [],
-                        helpfulCount: 0,
-                        createdAtMs: Date.now(),
-                        updatedAtMs: Date.now(),
-                        sourceScope: 'cloud',
-                      };
+                      try {
+                        const createdId = await createCloudGameQuestion(activeGame.id, questionText, user);
+                        targetQuestion = {
+                          id: createdId,
+                          gameId: activeGame.id,
+                          question: questionText,
+                          authorUid: user.uid,
+                          authorName: user.displayName || 'Explorer',
+                          answers: [],
+                          helpfulCount: 0,
+                          createdAtMs: Date.now(),
+                          updatedAtMs: Date.now(),
+                          sourceScope: 'cloud',
+                        };
+                      } catch {
+                        targetQuestion = addVisitorQuestion({
+                          gameId: activeGame.id,
+                          question: questionText,
+                          authorName: user.displayName || undefined,
+                          authorUid: user.uid,
+                        });
+                        setLocalQuestions(loadLocalGameQuestions(activeGame.id));
+                      }
                     } else {
                       targetQuestion = addVisitorQuestion({
                         gameId: activeGame.id,
@@ -1003,17 +941,21 @@ export default function App() {
                   onPostAnswer={async (questionId, answerText) => {
                     const target = activePortalQuestions.find((q) => q.id === questionId);
                     if (target?.sourceScope === 'cloud' && resolveActiveBackendProvider() === 'firebase' && user) {
-                      await addCloudGameAnswer(questionId, answerText, user);
-                    } else {
-                      const next = addAnswerToLocalQuestion({
-                        gameId: activeGame.id,
-                        questionId,
-                        text: answerText,
-                        authorName: user?.displayName || undefined,
-                        authorUid: user?.uid || getOrCreateVisitorUid(),
-                      });
-                      setLocalQuestions(next);
+                      try {
+                        await addCloudGameAnswer(questionId, answerText, user);
+                        return;
+                      } catch {
+                        // Fall back cleanly to local answer storage if offline/unverified
+                      }
                     }
+                    const next = addAnswerToLocalQuestion({
+                      gameId: activeGame.id,
+                      questionId,
+                      text: answerText,
+                      authorName: user?.displayName || undefined,
+                      authorUid: user?.uid || getOrCreateVisitorUid(),
+                    });
+                    setLocalQuestions(next);
                   }}
                   onUpvoteQuestion={async (questionId) => {
                     if (helpfulQuestionIds.includes(questionId)) return;
@@ -1023,7 +965,11 @@ export default function App() {
 
                     const target = activePortalQuestions.find((q) => q.id === questionId);
                     if (target?.sourceScope === 'cloud' && resolveActiveBackendProvider() === 'firebase') {
-                      await upvoteCloudGameQuestion(questionId);
+                      try {
+                        await upvoteCloudGameQuestion(questionId);
+                      } catch {
+                        // Local upvote stays persisted
+                      }
                     }
                   }}
                 />
@@ -1101,47 +1047,32 @@ export default function App() {
                   );
                 })()
               ) : (
-                <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#070b11]">
-                  <div className="max-w-5xl mx-auto space-y-4">
-                    <UnifiedGameMapCanvas
-                      mapData={buildUnifiedMapPayload({
-                        game: activeGame,
-                        mapConfig: null,
-                        markers: activeExploreMarkers,
-                        lang: uiLang === 'tr' ? 'en' : uiLang,
-                      })}
-                      lang={uiLang === 'tr' ? 'en' : uiLang}
-                      heightClassName="h-[58vh] min-h-[380px]"
-                      onMapChange={(updated) => {
-                        saveUnifiedGameMap(updated);
-                        persistDiscoveredSecretsToGameStores({
-                          gameId: activeGame.id,
-                          mapId: updated.mapId || 'main',
-                          items: updated.markers,
-                          coordWidth: updated.coordWidth,
-                          coordHeight: updated.coordHeight,
-                        });
-                        refreshLocalCatalog();
-                      }}
-                    />
+                <div className="flex-1 flex items-center justify-center p-6 bg-[#070b11]">
+                  <div
+                    data-double-frame={activeTheme.isDoubleFrame ? 'true' : 'false'}
+                    data-tactical-grid={activeTheme.isTacticalGrid ? 'true' : 'false'}
+                    className="game-theme-card max-w-md w-full p-6 text-center space-y-4 shadow-2xl"
+                  >
+                    <h2 className="text-lg font-bold text-white">{activeGameName}</h2>
+                    <p className="text-xs sm:text-sm text-slate-400">
+                      {t.noMapDesc}
+                    </p>
                     {isOwner && (
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setAdminModal({ open: true, tab: 'maps', gameId: activeGame.id })
-                          }
-                          style={{
-                            backgroundColor: activeTheme.accent,
-                            color: '#090d14',
-                            borderRadius: activeTheme.radiusControl,
-                          }}
-                          className="min-h-[40px] px-4 hover:opacity-90 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
-                        >
-                          <Plus className="w-4 h-4" />
-                          <span>{t.addFirstMap}</span>
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAdminModal({ open: true, tab: 'maps', gameId: activeGame.id })
+                        }
+                        style={{
+                          backgroundColor: activeTheme.accent,
+                          color: '#090d14',
+                          borderRadius: activeTheme.radiusControl,
+                        }}
+                        className="w-full min-h-[44px] hover:opacity-90 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>{t.addFirstMap}</span>
+                      </button>
                     )}
                   </div>
                 </div>
@@ -1178,6 +1109,7 @@ export default function App() {
           onSelectLang={handleSelectLang}
           user={user}
           authBusy={authBusy}
+          authError={authError}
           onSignIn={() => void handleSignIn()}
           onSignOut={() => void handleSignOut()}
         />
@@ -1216,6 +1148,7 @@ export default function App() {
           }}
           lang={uiLang}
           user={user}
+          authError={authError}
           onRequestSignIn={handleSignIn}
           onSignOut={handleSignOut}
           onSelectExploreMap={handleSelectExploreMap}
@@ -1223,19 +1156,6 @@ export default function App() {
           onLocalCatalogChange={refreshLocalCatalog}
           questions={activePortalQuestions}
         />
-        {showPasswordReset && (
-          <CustomPasswordReset
-            lang={uiLang}
-            onDone={(openLoginGate) => {
-              setShowPasswordReset(false);
-              if (openLoginGate) {
-                setShowLanding(false);
-                setIsHubOpen(false);
-                setAdminModal({ open: true, tab: 'analytics' });
-              }
-            }}
-          />
-        )}
         <OfflineIndicator lang={uiLang} />
       </FirebaseErrorBoundary>
     </div>

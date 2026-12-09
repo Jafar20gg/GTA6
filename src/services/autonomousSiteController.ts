@@ -50,7 +50,7 @@ import {
   saveVisitorMarkers,
   deleteLocalCustomGame,
 } from './staticDataService';
-import { runOnIsolatedChannel } from './strictIsolatedAgentHub';
+import { runOnIsolatedChannel, StrictAgentChannel } from './strictIsolatedAgentHub';
 import { supervisorInspectAndDispatch } from './supervisorAgent';
 
 export interface AutoImportGameResult {
@@ -621,6 +621,7 @@ export async function executeAutonomousAdminCommand(params: {
   newsItems: GameNewsItem[];
   user?: User | null;
   apiKeyOverride?: string;
+  channel?: StrictAgentChannel;
 }): Promise<ExecuteAdminCommandResult> {
   const cmd = params.adminCommand.trim();
   if (cmd.length < 3) {
@@ -649,9 +650,10 @@ export async function executeAutonomousAdminCommand(params: {
     `- shortNews: عناوين أخبار مختصرة سطر واحد بالعربية والإنجليزية (بدون روابط خارجية)`,
   ].join('\n');
 
+  const targetChannel: StrictAgentChannel = params.channel || 'auto_coding';
   let rawResult: { result: string; accountUsed: string };
   try {
-    rawResult = await runOnIsolatedChannel('auto_coding', prompt, {
+    rawResult = await runOnIsolatedChannel(targetChannel, prompt, {
       jsonOutput: true,
       apiKeyOverride: params.apiKeyOverride,
       responseSchema: {
@@ -705,7 +707,7 @@ export async function executeAutonomousAdminCommand(params: {
     const errMsg = err instanceof Error ? err.message : String(err);
     void supervisorInspectAndDispatch({
       domain: 'coding_bug',
-      sourceChannelOrKey: 'auto_coding',
+      sourceChannelOrKey: targetChannel,
       errorMessage: errMsg,
       contextDetails: `Autonomous admin command failed: "${cmd.slice(0, 120)}"`,
     });

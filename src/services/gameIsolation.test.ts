@@ -88,6 +88,15 @@ import {
 } from './supervisorAgent';
 import { autoImportCompleteGame } from './autonomousSiteController';
 import {
+  clearSectionLogs,
+  createCustomAiSection,
+  deleteCustomAiSection,
+  getAllAiSections,
+  loadSectionLogs,
+  sendSectionChatCommand,
+  updateCustomAiSection,
+} from './aiSectionWorkspaceService';
+import {
   addAnswerToLocalQuestion,
   addVisitorMarker,
   addVisitorQuestion,
@@ -165,6 +174,14 @@ import {
   resetAllCircuitBreakers,
   subscribeCircuitFailover,
 } from './multiSourceService';
+import {
+  importGameDataFromUrl,
+  loadSavedImportUrls,
+  removeSavedImportUrlForGame,
+  saveImportUrlForGame,
+  unwrapAndSanitizeUrl,
+} from './urlAutoImporter';
+import { formatFirebaseAuthError } from '../firebase';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -802,12 +819,9 @@ describe('Multi-Game Strict Isolation', () => {
     const shippedNewsPath = path.resolve(process.cwd(), 'public/data/news.json');
     const shippedNews = JSON.parse(fs.readFileSync(shippedNewsPath, 'utf-8'));
     expect(shippedNews.items.length).toBeGreaterThanOrEqual(4);
-    expect(
-      shippedNews.items.some(
-        (item: { title?: { fr?: string; es?: string; tr?: string } }) =>
-          Boolean(item?.title?.fr && item?.title?.es && item?.title?.tr),
-      ),
-    ).toBe(true);
+    expect(shippedNews.items[0].title.fr).toBeTruthy();
+    expect(shippedNews.items[0].title.es).toBeTruthy();
+    expect(shippedNews.items[0].title.tr).toBeTruthy();
 
     // Verify atomic GitHub publish payload construction and mocked Git Data API sequence
     const files = buildPlatformPublishFiles({
@@ -1917,4 +1931,272 @@ describe('Multi-Game Strict Isolation', () => {
     const googleWrappedPrivateIp = 'https://www.google.com/url?q=https://127.0.0.1/secret';
     expect(sanitizeDirectLinkUrl(googleWrappedPrivateIp)).toBe('');
   });
+
+  it('creates custom AI-managed sections with dedicated key isolation, live conversation/work logs, and Arma Reforger protection', async () => {
+    clearIsolatedKeysLocal();
+    localStorage.clear();
+
+    // Seed a built-in supervisor key to ensure custom section keys remain strictly isolated
+    saveIsolatedKeys([
+      {
+        id: 'sup_seed_1',
+        accountName: 'Supervisor Key',
+        apiKey: 'AIzaSyBuiltInSupervisorKey999',
+        channel: 'supervisor',
+        active: true,
+        requestsCount: 0,
+      },
+    ]);
+
+    const created = await createCustomAiSection({
+      titleAr: 'قسم المركبات النادرة',
+      titleEn: 'Rare Vehicles AI',
+      jobDescription: 'شغلته إضافة ومراجعة المركبات النادرة في الخرائط مع وصف واضح.',
+      accentTone: 'teal',
+      canExecuteSiteTasks: true,
+      initialAccountName: 'Vehicles AI #1',
+      initialApiKey: 'AIzaSyCustomVehiclesKey12345',
+    });
+
+    expect(created.initialKeySaved).toBe(true);
+    expect(created.section.sectionId.startsWith('custom_')).toBe(true);
+    expect(created.section.isBuiltIn).toBe(false);
+
+    // 1. Both 5 built-in sections and new custom section appear in getAllAiSections
+    const allSections = getAllAiSections('ar');
+    expect(allSections).toHaveLength(6);
+    expect(allSections.some((s) => s.sectionId === created.section.sectionId)).toBe(true);
+
+    // 2. Key isolation: custom section resolves only its own key; data_secrets stays empty
+    const customCandidates = resolveChannelKeyCandidates(created.section.sectionId);
+    expect(customCandidates).toHaveLength(1);
+    expect(customCandidates[0].apiKey).toBe('AIzaSyCustomVehiclesKey12345');
+    expect(resolveChannelKeyCandidates('data_secrets')).toHaveLength(0);
+
+    // 3. Initial work log entry recorded immediately on section creation
+    const initLogs = loadSectionLogs(created.section.sectionId);
+    expect(initLogs).toHaveLength(1);
+    expect(initLogs[0].role).toBe('work_step');
+    expect(initLogs[0].message).toContain('المركبات النادرة');
+
+    // 4. Editing custom section updates title & jobDescription cleanly
+    const updated = await updateCustomAiSection(created.section.sectionId, {
+      jobDescription: 'شغلته متابعة المركبات النادرة وتحديث إحداثيات GTA 6 فقط.',
+    });
+    expect(updated?.jobDescription).toContain('GTA 6');
+
+    // 5. Mock Gemini via sendSectionChatCommand and confirm steps + action execution + Arma Reforger block
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (url: RequestInfo | URL) => {
+      const s = String(url);
+      if (s.includes('generativelanguage.googleapis.com')) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        replyAr: 'تمت إضافة سيارة نادرة إلى خريطة GTA 6 وتجاهل Arma Reforger.',
+                        workSteps: ['تحليل طلب المركبات النادرة', 'تثبيت الإحداثيات في GTA 6'],
+                        actionType: 'add_markers',
+                        markersToAdd: [
+                          {
+                            gameId: 'arma_reforger',
+                            category: 'rare_vehicle',
+                            titleAr: 'Blocked Arma Spot',
+                            titleEn: 'Blocked Arma Spot',
+                          },
+                          {
+                            gameId: 'gta6',
+                            category: 'rare_vehicle',
+                            titleAr: 'سيارة فائقة مخفية',
+                            titleEn: 'Hidden Supercar',
+                            x: 4200,
+                            y: 4100,
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const chatRes = await sendSectionChatCommand({
+        sectionId: created.section.sectionId,
+        message: 'أضف سيارة فائقة مخفية إلى خريطة GTA 6',
+        games: GAMES_REGISTRY,
+        catalogOrder: GAMES_REGISTRY.map((g) => g.id),
+        newsItems: [],
+      });
+      expect(chatRes.reply).toContain('GTA 6');
+
+      const logsAfter = loadSectionLogs(created.section.sectionId);
+      expect(logsAfter.some((l) => l.role === 'owner')).toBe(true);
+      expect(logsAfter.some((l) => l.role === 'work_step')).toBe(true);
+      expect(logsAfter.some((l) => l.role === 'action_result' && l.message.includes('1'))).toBe(true);
+      expect(logsAfter.some((l) => l.role === 'ai_reply')).toBe(true);
+
+      // Verify Arma Reforger received zero injected markers while GTA 6 received 1
+      expect(loadVisitorMarkers('arma_reforger', 'everon')).toHaveLength(0);
+      expect(
+        loadVisitorMarkers('gta6', 'leonida').some((m) => m.title === 'Hidden Supercar' || m.title === 'سيارة فائقة مخفية'),
+      ).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    // 6. Core sections cannot be deleted, while custom sections + their logs & keys delete cleanly
+    await expect(deleteCustomAiSection('supervisor')).rejects.toThrow();
+    await clearSectionLogs(created.section.sectionId);
+    expect(loadSectionLogs(created.section.sectionId)).toHaveLength(0);
+    await deleteCustomAiSection(created.section.sectionId, { removeKeys: true });
+    expect(getAllAiSections('ar')).toHaveLength(5);
+    expect(resolveChannelKeyCandidates(created.section.sectionId)).toHaveLength(0);
+  });
+
+  it('sanitizes/imports URLs with SSRF protection, deduplication, Arma isolation, and clear Firebase Auth error diagnostics', async () => {
+    clearIsolatedKeysLocal();
+    localStorage.clear();
+
+    // 1. URL sanitizer unwraps Google redirects & blocks SSRF/XSS vectors
+    expect(
+      unwrapAndSanitizeUrl('https://www.google.com/url?sa=E&q=https%3A%2F%2Fmapgenie.io%2Fgta-6'),
+    ).toBe('https://mapgenie.io/gta-6');
+    expect(unwrapAndSanitizeUrl('http://localhost:3000/admin')).toBeNull();
+    expect(unwrapAndSanitizeUrl('https://127.0.0.1/secret')).toBeNull();
+    expect(unwrapAndSanitizeUrl('https://192.168.1.10/router')).toBeNull();
+    expect(unwrapAndSanitizeUrl('javascript:alert(1)')).toBeNull();
+
+    // 2. Firebase Auth diagnostics cover unauthorized domain, popup blocked, popup closed
+    const unauth = formatFirebaseAuthError({ code: 'auth/unauthorized-domain' }, 'ar');
+    expect(unauth.cancelled).toBe(false);
+    expect(unauth.message).toContain('Authorized domains');
+
+    const blocked = formatFirebaseAuthError({ code: 'auth/popup-blocked' }, 'en');
+    expect(blocked.cancelled).toBe(false);
+    expect(blocked.message.toLowerCase()).toContain('popup');
+
+    const closed = formatFirebaseAuthError({ code: 'auth/popup-closed-by-user' }, 'ar');
+    expect(closed.cancelled).toBe(true);
+
+    // 3. Arma Reforger strictly blocked from URL Auto-Importer
+    await expect(
+      importGameDataFromUrl({
+        sourceUrl: 'https://example.com/arma',
+        mode: 'both',
+        gameMap: { gameId: 'arma_reforger', gameTitle: 'Arma Reforger', mapId: 'everon', markers: [], sources: [] },
+      }),
+    ).rejects.toThrow(/Arma Reforger/i);
+
+    // 4. URL Auto-Importer saves markers, secret guides, valid map source, and deduplicates on re-run
+    saveIsolatedKeys([
+      {
+        id: 'key_sec_1',
+        accountName: 'Data Secrets Key',
+        apiKey: 'AIzaSyDataSecretsTestKey123',
+        channel: 'data_secrets',
+        active: true,
+        requestsCount: 0,
+      },
+    ]);
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (url: RequestInfo | URL) => {
+      const s = String(url);
+      if (s.includes('mapgenie.io')) {
+        return new Response('<html><body><h1>Leonida Secret Vaults</h1></body></html>', { status: 200 });
+      }
+      if (s.includes('generativelanguage.googleapis.com')) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        secrets: [
+                          {
+                            id: 'gta6-url-1',
+                            category: 'treasure',
+                            x: 1500,
+                            y: 2600,
+                            title: { ar: 'خزنة ليونيدا السرية', en: 'Leonida Secret Vault' },
+                            description: { ar: 'تحت الجسر الجنوبي', en: 'Under the south bridge' },
+                          },
+                        ],
+                        mapSources: [
+                          {
+                            id: 'src-1',
+                            name: 'Leonida HD Mirror',
+                            type: 'image_url',
+                            urlTemplate: 'https://cdn.example.com/leonida_hd.webp',
+                          },
+                          {
+                            id: 'src-bad',
+                            name: 'Bad XSS',
+                            type: 'image_url',
+                            urlTemplate: 'javascript:alert(1)',
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const gta6 = GAMES_REGISTRY.find((g) => g.id === 'gta6')!;
+      const gta6Map = gta6.maps![0];
+      const firstRun = await importGameDataFromUrl({
+        sourceUrl: 'https://mapgenie.io/gta-6/maps/leonida',
+        mode: 'both',
+        gameMap: { gameId: 'gta6', gameTitle: 'GTA 6', mapId: 'leonida', markers: [], sources: [] },
+        baseMapConfig: gta6Map,
+        gameDef: gta6,
+      });
+
+      expect(firstRun.addedSecrets).toBe(1);
+      expect(firstRun.addedSources).toBe(1);
+      expect(loadVisitorMarkers('gta6', 'leonida').some((m) => m.x === 1500)).toBe(true);
+      expect(loadLocalGameSecrets('gta6').some((s) => s.title.includes('Leonida'))).toBe(true);
+
+      // Re-run with same payload must deduplicate cleanly (0 added)
+      const secondRun = await importGameDataFromUrl({
+        sourceUrl: 'https://mapgenie.io/gta-6/maps/leonida',
+        mode: 'both',
+        gameMap: firstRun.updatedMap,
+        baseMapConfig: gta6Map,
+        gameDef: gta6,
+      });
+      expect(secondRun.addedSecrets).toBe(0);
+      expect(secondRun.addedSources).toBe(0);
+
+      // Saved recurring URLs per game CRUD
+      saveImportUrlForGame('gta6', firstRun.cleanUrl, 'both');
+      expect(loadSavedImportUrls('gta6').gta6).toHaveLength(1);
+      removeSavedImportUrlForGame('gta6', firstRun.cleanUrl);
+      expect(loadSavedImportUrls('gta6').gta6).toHaveLength(0);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });
+

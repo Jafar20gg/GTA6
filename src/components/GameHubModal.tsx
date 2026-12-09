@@ -61,6 +61,7 @@ interface GameHubModalProps {
   onSelectLang: (next: PlatformLocale) => void;
   user: User | null;
   authBusy: boolean;
+  authError?: string | null;
   onSignIn: () => void;
   onSignOut: () => void;
 }
@@ -82,6 +83,7 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
   onSelectLang,
   user,
   authBusy,
+  authError = null,
   onSignIn,
   onSignOut,
 }) => {
@@ -230,6 +232,12 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
 
         {/* Game Cards Grid + Latest News */}
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5">
+          {authError && (
+            <div className="rounded-xl bg-rose-950/60 border border-rose-500/40 px-3.5 py-2.5 text-xs text-rose-200">
+              {authError}
+            </div>
+          )}
+
           {(adSlots || adsConfig) && (
             <AdBannerBar ads={adSlots} config={adsConfig} variant="game_hub" lang={lang} />
           )}
