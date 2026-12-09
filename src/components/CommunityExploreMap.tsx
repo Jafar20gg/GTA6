@@ -32,6 +32,8 @@ import {
   Minus,
   Sparkles,
   LayoutGrid,
+  Link2,
+  BookmarkCheck,
 } from 'lucide-react';
 import {
   CommunityMarkerCategory,
@@ -101,6 +103,7 @@ import {
   autoAuditPendingMarkers,
   isAiAutopilotReady,
 } from '../services/aiAutopilotService';
+import { autoImportGameFromUrl } from '../services/autonomousSiteController';
 import { resolveActiveBackendProvider } from '../config/backendConfig';
 import {
   addVisitorMarker,
@@ -167,6 +170,10 @@ interface CommunityExploreMapProps {
   onQuickMapOnly?: () => void;
   onQuickRestoreDefault?: () => void;
   onSelectPlatformLang?: (next: PlatformLocale) => void;
+  onAiUpdateNow?: () => Promise<void> | void;
+  aiUpdateBusy?: boolean;
+  onAutoImportUrl?: (url: string) => Promise<void> | void;
+  urlImportBusy?: boolean;
   hasPortalTabs?: boolean;
 }
 
@@ -179,6 +186,16 @@ const DEFAULT_FILTERS: ExploreFilters = {
   category: 'all',
   status: 'all',
 };
+
+function readFoundMarkerIds(gameId: string): string[] {
+  try {
+    const raw = localStorage.getItem(`found_markers_${gameId}`);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
 
 function escapeHtml(raw: string): string {
   return raw
@@ -244,6 +261,10 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
   onQuickMapOnly,
   onQuickRestoreDefault,
   onSelectPlatformLang,
+  onAiUpdateNow,
+  aiUpdateBusy = false,
+  onAutoImportUrl,
+  urlImportBusy = false,
   hasPortalTabs = false,
 }) => {
   const isAr = isRtlLocale(lang);
@@ -284,7 +305,10 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     loadScopedJson<ExploreFilters>(mapConfig.gameId, mapConfig.mapId, 'filters', DEFAULT_FILTERS),
   );
   const [filtersOpen, setFiltersOpen] = useState<boolean>(() =>
-    loadScopedJson<boolean>(mapConfig.gameId, mapConfig.mapId, 'filters_open', false),
+    loadScopedJson<boolean>(mapConfig.gameId, mapConfig.mapId, 'filters_open', true),
+  );
+  const [foundIds, setFoundIds] = useState<string[]>(() =>
+    readFoundMarkerIds(mapConfig.gameId),
   );
 
   useEffect(() => {
@@ -292,8 +316,9 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       loadScopedJson<ExploreFilters>(mapConfig.gameId, mapConfig.mapId, 'filters', DEFAULT_FILTERS),
     );
     setFiltersOpen(
-      loadScopedJson<boolean>(mapConfig.gameId, mapConfig.mapId, 'filters_open', false),
+      loadScopedJson<boolean>(mapConfig.gameId, mapConfig.mapId, 'filters_open', true),
     );
+    setFoundIds(readFoundMarkerIds(mapConfig.gameId));
   }, [mapConfig.gameId, mapConfig.mapId]);
 
   const updateFilters = useCallback(
@@ -337,6 +362,10 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
   const [usingGridFallback, setUsingGridFallback] = useState<boolean>(false);
   const [unifiedCanvasMode, setUnifiedCanvasMode] = useState<boolean>(false);
   const [scanningSecrets, setScanningSecrets] = useState<boolean>(false);
+  const [localAiBusy, setLocalAiBusy] = useState<boolean>(false);
+  const [localUrlImportBusy, setLocalUrlImportBusy] = useState<boolean>(false);
+  const [urlImportBarOpen, setUrlImportBarOpen] = useState<boolean>(false);
+  const [urlImportInput, setUrlImportInput] = useState<string>('');
   const [fallbackIframeUrl, setFallbackIframeUrl] = useState<string | null>(null);
 
   // Interaction & rich form states
@@ -946,9 +975,11 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       const cat = CATEGORY_META_BY_ID[marker.category] || COMMUNITY_CATEGORIES[0];
       const status = getMarkerVerificationStatus(marker.confirmCount, marker.rejectCount);
       const isSelected = marker.id === selectedMarkerId;
+      const isDiscovered = foundIds.includes(marker.id);
 
-      const statusRing =
-        status === 'verified'
+      const statusRing = isDiscovered
+        ? '#22c55e'
+        : status === 'verified'
           ? '#10b981'
           : status === 'disputed'
           ? '#ef4444'
@@ -961,6 +992,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           border-radius: 9999px;
           background: ${cat.color};
           border: 2.5px solid ${marker.pinned ? '#38bdf8' : statusRing};
+          opacity: ${isDiscovered ? 0.78 : 1};
           box-shadow: 0 3px 12px rgba(0,0,0,0.75)${isSelected ? ', 0 0 0 4px rgba(251,191,36,0.35)' : ''};
           display: flex;
           align-items: center;
@@ -970,7 +1002,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           font-size: ${isSelected ? 14 : 12}px;
           font-family: 'JetBrains Mono', monospace;
           transition: transform 0.15s ease;
-        ">${escapeHtml(cat.glyph)}</div>
+        ">${isDiscovered ? '✓' : escapeHtml(cat.glyph)}</div>
       `;
 
       const icon = L.divIcon({
@@ -1011,7 +1043,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
 
       leafletMarker.addTo(group);
     });
-  }, [filteredMarkers, selectedMarkerId, imageReady, routeDraftMode, lang]);
+  }, [filteredMarkers, selectedMarkerId, foundIds, imageReady, routeDraftMode, lang]);
 
   // 5b. Render active Exploration Route or Draft Route polyline + numbered step badges
   useEffect(() => {
@@ -1250,6 +1282,80 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       setScanningSecrets(false);
     }
   }, [mapConfig.gameId, mapConfig.mapId, scanningSecrets, lang, unifiedPayload, isAr]);
+
+  const handleToggleDiscovered = useCallback(
+    (markerId: string) => {
+      const key = `found_markers_${mapConfig.gameId}`;
+      const current = readFoundMarkerIds(mapConfig.gameId);
+      const next = current.includes(markerId)
+        ? current.filter((id) => id !== markerId)
+        : [...current, markerId];
+      try {
+        localStorage.setItem(key, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      setFoundIds(next);
+    },
+    [mapConfig.gameId],
+  );
+
+  const effectiveAiUpdateBusy = aiUpdateBusy || localAiBusy;
+  const effectiveUrlImportBusy = urlImportBusy || localUrlImportBusy;
+
+  const handleTriggerAiUpdateNow = useCallback(async () => {
+    if (mapConfig.gameId === 'arma_reforger' || effectiveAiUpdateBusy) return;
+    if (onAiUpdateNow) {
+      await onAiUpdateNow();
+      return;
+    }
+    setLocalAiBusy(true);
+    try {
+      await handleDiscoverNewSecrets();
+    } finally {
+      setLocalAiBusy(false);
+    }
+  }, [mapConfig.gameId, effectiveAiUpdateBusy, onAiUpdateNow, handleDiscoverNewSecrets]);
+
+  const handleTriggerAutoImportUrl = useCallback(
+    async (rawUrl: string) => {
+      if (mapConfig.gameId === 'arma_reforger' || effectiveUrlImportBusy) return;
+      if (onAutoImportUrl) {
+        await onAutoImportUrl(rawUrl);
+        return;
+      }
+      setLocalUrlImportBusy(true);
+      try {
+        const res = await autoImportGameFromUrl({
+          url: rawUrl,
+          user,
+          skipGitHubPush: true,
+        });
+        setVisitorMarkers(loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId));
+        setModerationToastIsError(false);
+        setModerationToast(
+          isAr
+            ? `تم فك الرابط واستيراد ${res.markersAdded} موقعاً لـ ${res.game.nameAr || res.game.name}.`
+            : `Unwrapped URL and imported ${res.markersAdded} spot(s) for ${res.game.name}.`,
+        );
+        setTimeout(() => setModerationToast(null), 5000);
+      } catch (err) {
+        setModerationToastIsError(true);
+        setModerationToast(
+          err instanceof Error
+            ? err.message
+            : isAr
+              ? 'تعذر الاستيراد التلقائي من الرابط.'
+              : 'Failed to auto-import URL.',
+        );
+        setTimeout(() => setModerationToast(null), 6000);
+        throw err;
+      } finally {
+        setLocalUrlImportBusy(false);
+      }
+    },
+    [mapConfig.gameId, mapConfig.mapId, effectiveUrlImportBusy, onAutoImportUrl, user, isAr],
+  );
 
   const handleDraftImageFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1691,6 +1797,10 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           setExplorersOpen((v) => !v);
           setRoutesOpen(false);
         }}
+        onAiUpdateNow={mapConfig.gameId !== 'arma_reforger' ? handleTriggerAiUpdateNow : undefined}
+        aiUpdateBusy={effectiveAiUpdateBusy}
+        onAutoImportUrl={mapConfig.gameId !== 'arma_reforger' ? handleTriggerAutoImportUrl : undefined}
+        urlImportBusy={effectiveUrlImportBusy}
       />
 
       {/* Full-Screen Leaflet Canvas (or Automatic Fallback Iframe / Unified Canvas) */}
@@ -1705,6 +1815,10 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
               mapData={unifiedPayload}
               lang={lang === 'tr' ? 'en' : lang}
               heightClassName="h-[62vh] min-h-[380px]"
+              onAiUpdateNow={mapConfig.gameId !== 'arma_reforger' ? handleTriggerAiUpdateNow : undefined}
+              aiUpdateBusy={effectiveAiUpdateBusy}
+              onAutoImportUrl={mapConfig.gameId !== 'arma_reforger' ? handleTriggerAutoImportUrl : undefined}
+              urlImportBusy={effectiveUrlImportBusy}
               onMapChange={(updated) => {
                 saveUnifiedGameMap(updated);
                 persistDiscoveredSecretsToGameStores({
@@ -1893,6 +2007,39 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
 
                 <button
                   type="button"
+                  disabled={effectiveAiUpdateBusy}
+                  onClick={() => void handleTriggerAiUpdateNow()}
+                  className="min-h-[38px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 border border-amber-300 text-xs font-bold shadow-lg flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {effectiveAiUpdateBusy
+                      ? isAr
+                        ? 'جاري التحديث...'
+                        : 'Updating...'
+                      : isAr
+                        ? 'تحديث الآن بالذكاء الاصطناعي'
+                        : 'AI Update Now'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setUrlImportBarOpen((v) => !v)}
+                  className={`min-h-[38px] px-3 rounded-xl backdrop-blur-xl border text-xs font-bold shadow-lg flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    urlImportBarOpen
+                      ? 'bg-sky-500 text-slate-950 border-sky-400'
+                      : 'bg-slate-950/75 hover:bg-slate-900/90 text-slate-100 border-white/10'
+                  }`}
+                >
+                  <Link2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">
+                    {isAr ? 'الاستيراد التلقائي من رابط' : 'Auto-Import URL'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setUnifiedCanvasMode((v) => !v)}
                   className={`min-h-[38px] px-3 rounded-xl backdrop-blur-xl border text-xs font-bold shadow-lg flex items-center gap-1.5 transition-colors cursor-pointer ${
                     unifiedCanvasMode
@@ -1937,6 +2084,55 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
               </button>
             )}
           </div>
+        )}
+
+        {urlImportBarOpen && mapConfig.gameId !== 'arma_reforger' && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const raw = urlImportInput.trim();
+              if (!raw || effectiveUrlImportBusy) return;
+              try {
+                await handleTriggerAutoImportUrl(raw);
+                setUrlImportInput('');
+                setUrlImportBarOpen(false);
+              } catch {
+                // error toast already displayed
+              }
+            }}
+            className="pointer-events-auto w-full max-w-2xl rounded-2xl bg-slate-950/90 backdrop-blur-xl border border-sky-400/30 p-2.5 shadow-2xl flex flex-wrap items-center gap-2"
+          >
+            <input
+              type="url"
+              required
+              dir="ltr"
+              value={urlImportInput}
+              onChange={(e) => setUrlImportInput(e.target.value)}
+              placeholder="https://www.google.com/url?q=https://..."
+              className="min-w-[200px] flex-1 min-h-[38px] px-3 rounded-xl bg-slate-900 border border-white/15 text-xs text-white focus:outline-none focus:border-sky-400"
+            />
+            <button
+              type="submit"
+              disabled={effectiveUrlImportBusy || !urlImportInput.trim()}
+              className="min-h-[38px] px-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              {effectiveUrlImportBusy
+                ? isAr
+                  ? 'جاري الاستيراد...'
+                  : 'Importing...'
+                : isAr
+                  ? 'فك الرابط واستيراد'
+                  : 'Unwrap & Import'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setUrlImportBarOpen(false)}
+              aria-label={t.dismissLabel}
+              className="min-h-[38px] min-w-[38px] rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </form>
         )}
 
         {filtersOpen && (
@@ -2386,15 +2582,37 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
               </div>
             )}
 
-            {/* Trust Badge Row */}
-            <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+            {/* Trust Badge Row + Mark as Discovered */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10 text-xs">
               {renderVerificationSummary(selectedMarker.confirmCount, selectedMarker.rejectCount)}
-              <span className="text-slate-400 font-mono tabular-nums">
-                {new Date(selectedMarker.createdAtMs).toLocaleDateString(
-                  dateLocale,
-                  { month: 'short', day: 'numeric' },
-                )}
-              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleToggleDiscovered(selectedMarker.id)}
+                  className={`min-h-[34px] px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    foundIds.includes(selectedMarker.id)
+                      ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                      : 'bg-slate-900 hover:bg-slate-800 border-white/15 text-slate-200'
+                  }`}
+                >
+                  <BookmarkCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {foundIds.includes(selectedMarker.id)
+                      ? isAr
+                        ? '✓ تم الاكتشاف'
+                        : '✓ Discovered'
+                      : isAr
+                        ? 'تحديد كـ مكتشف'
+                        : 'Mark as Discovered'}
+                  </span>
+                </button>
+                <span className="text-slate-400 font-mono tabular-nums">
+                  {new Date(selectedMarker.createdAtMs).toLocaleDateString(
+                    dateLocale,
+                    { month: 'short', day: 'numeric' },
+                  )}
+                </span>
+              </div>
             </div>
 
             {/* Community Voting Actions (Single Vote Lock) */}

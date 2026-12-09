@@ -10,6 +10,10 @@ interface UnifiedGameMapCanvasProps {
   mapData: UnifiedGameMapPayload;
   lang?: keyof MultiLangText;
   onMapChange?: (updated: UnifiedGameMapPayload) => void;
+  onAiUpdateNow?: () => Promise<void> | void;
+  aiUpdateBusy?: boolean;
+  onAutoImportUrl?: (url: string) => Promise<void> | void;
+  urlImportBusy?: boolean;
   className?: string;
   heightClassName?: string;
 }
@@ -28,6 +32,10 @@ export const UnifiedGameMapCanvas: React.FC<UnifiedGameMapCanvasProps> = ({
   mapData,
   lang = 'ar',
   onMapChange,
+  onAiUpdateNow,
+  aiUpdateBusy = false,
+  onAutoImportUrl,
+  urlImportBusy = false,
   className = '',
   heightClassName = 'h-[420px]',
 }) => {
@@ -36,6 +44,8 @@ export const UnifiedGameMapCanvas: React.FC<UnifiedGameMapCanvasProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [activeMarker, setActiveMarker] = useState<AutoSecretItem | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [urlImportOpen, setUrlImportOpen] = useState(false);
+  const [urlImportInput, setUrlImportInput] = useState('');
   const [statusNote, setStatusNote] = useState<string>('');
   const [statusIsError, setStatusIsError] = useState(false);
   const [foundIds, setFoundIds] = useState<string[]>(() => readFoundMarkerIds(mapData.gameId));
@@ -149,9 +159,37 @@ export const UnifiedGameMapCanvas: React.FC<UnifiedGameMapCanvasProps> = ({
   const pickText = (t?: MultiLangText) =>
     t?.[lang] || t?.ar || t?.en || '';
 
+  const handleUrlImportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const rawUrl = urlImportInput.trim();
+    if (!rawUrl || !onAutoImportUrl || urlImportBusy) return;
+    setStatusNote('');
+    setStatusIsError(false);
+    try {
+      await onAutoImportUrl(rawUrl);
+      setUrlImportInput('');
+      setUrlImportOpen(false);
+      setStatusNote(
+        isAr
+          ? 'تم فك الرابط واستيراد بيانات اللعبة والخريطة تلقائياً.'
+          : 'URL unwrapped and imported into the game map.',
+      );
+    } catch (err) {
+      setStatusIsError(true);
+      setStatusNote(
+        err instanceof Error
+          ? err.message
+          : isAr
+            ? 'تعذر الاستيراد التلقائي من الرابط.'
+            : 'Failed to auto-import from URL.',
+      );
+    }
+  };
+
   const categoryLabel = (cat: string) => {
     if (!isAr) {
       if (cat === 'all') return `All (${mapData.markers.length})`;
+      if (cat === 'weapon') return 'Weapons';
       if (cat === 'easter_egg') return 'Easter Egg';
       return cat.charAt(0).toUpperCase() + cat.slice(1);
     }
@@ -165,7 +203,7 @@ export const UnifiedGameMapCanvas: React.FC<UnifiedGameMapCanvasProps> = ({
       case 'vehicle':
         return 'مركبات';
       case 'weapon':
-        return 'أسلحة ومخابئ';
+        return 'أسلحة';
       case 'easter_egg':
         return 'ألغاز';
       default:
@@ -197,21 +235,84 @@ export const UnifiedGameMapCanvas: React.FC<UnifiedGameMapCanvasProps> = ({
           ))}
         </div>
 
-        <button
-          type="button"
-          disabled={scanning}
-          onClick={() => void handleScanNewSecrets()}
-          className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
-        >
-          {scanning
-            ? isAr
-              ? 'جاري البحث عن أسرار جديدة...'
-              : 'Scanning for new secrets...'
-            : isAr
-              ? '+ جلب وإضافة أماكن سرية جديدة'
-              : '+ Scan & Add New Secrets'}
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            disabled={scanning}
+            onClick={() => void handleScanNewSecrets()}
+            className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
+          >
+            {scanning
+              ? isAr
+                ? 'جاري البحث عن أسرار جديدة...'
+                : 'Scanning for new secrets...'
+              : isAr
+                ? '+ جلب وإضافة أماكن سرية جديدة'
+                : '+ Scan & Add New Secrets'}
+          </button>
+
+          {onAiUpdateNow && (
+            <button
+              type="button"
+              disabled={aiUpdateBusy}
+              onClick={() => void onAiUpdateNow()}
+              className="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300 disabled:opacity-50 cursor-pointer"
+            >
+              {aiUpdateBusy
+                ? isAr
+                  ? 'جاري التحديث بالذكاء الاصطناعي...'
+                  : 'Updating with AI...'
+                : isAr
+                  ? 'تحديث الآن بالذكاء الاصطناعي'
+                  : 'AI Update Now'}
+            </button>
+          )}
+
+          {onAutoImportUrl && (
+            <button
+              type="button"
+              onClick={() => setUrlImportOpen((v) => !v)}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                urlImportOpen
+                  ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                  : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
+              }`}
+            >
+              {isAr ? 'الاستيراد التلقائي من رابط' : 'Auto-Import from URL'}
+            </button>
+          )}
+        </div>
       </div>
+
+      {urlImportOpen && onAutoImportUrl && (
+        <form
+          onSubmit={(e) => void handleUrlImportSubmit(e)}
+          className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/90 p-2.5"
+        >
+          <input
+            type="url"
+            required
+            dir="ltr"
+            value={urlImportInput}
+            onChange={(e) => setUrlImportInput(e.target.value)}
+            placeholder="https://www.google.com/url?q=https://..."
+            className="min-w-[220px] flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-sky-400 focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={urlImportBusy || !urlImportInput.trim()}
+            className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-400 disabled:opacity-50 cursor-pointer"
+          >
+            {urlImportBusy
+              ? isAr
+                ? 'جاري الاستيراد...'
+                : 'Importing...'
+              : isAr
+                ? 'فك الرابط واستيراد'
+                : 'Unwrap & Import'}
+          </button>
+        </form>
+      )}
 
       {statusNote && (
         <div
@@ -317,10 +418,10 @@ export const UnifiedGameMapCanvas: React.FC<UnifiedGameMapCanvasProps> = ({
             {foundIds.includes(activeMarker.id)
               ? isAr
                 ? '✓ تم الاكتشاف'
-                : '✓ Found'
+                : '✓ Discovered'
               : isAr
                 ? 'تحديد كـ مكتشف'
-                : 'Mark as Found'}
+                : 'Mark as Discovered'}
           </button>
         </div>
       )}

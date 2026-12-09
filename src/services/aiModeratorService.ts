@@ -24,6 +24,7 @@ const ALLOWED_CATEGORIES: readonly CommunityMarkerCategory[] = [
   'treasure',
   'mystery',
   'rare_vehicle',
+  'weapon',
   'container_poi',
 ];
 
@@ -245,7 +246,7 @@ export async function auditMarkersWithGemini(params: {
               reason: { type: Type.STRING },
               category: {
                 type: Type.STRING,
-                enum: ['secret', 'treasure', 'mystery', 'rare_vehicle', 'container_poi'],
+                enum: ['secret', 'treasure', 'mystery', 'rare_vehicle', 'weapon', 'container_poi'],
               },
               localizedTitle: {
                 type: Type.OBJECT,
@@ -402,7 +403,7 @@ export async function generateGamePortalWithGemini(params: {
               difficulty: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
               category: {
                 type: Type.STRING,
-                enum: ['secret', 'treasure', 'mystery', 'rare_vehicle', 'container_poi'],
+                enum: ['secret', 'treasure', 'mystery', 'rare_vehicle', 'weapon', 'container_poi'],
               },
               x: { type: Type.NUMBER },
               z: { type: Type.NUMBER },

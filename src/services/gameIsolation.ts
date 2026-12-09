@@ -56,10 +56,10 @@ export function canonicalizeGameId(raw: string): string {
 }
 
 /**
- * Unifies GTA 6 main-map slugs (`gta-6`, `gta6`, `world`, `vice_city`, `leonida_map`)
+ * Unifies GTA 6 main-map slugs (`gta-6`, `gta6`, `GTA6`, `world`, `vice_city`, `leonida_map`)
  * under the canonical primary `leonida` map while keeping Arma terrains untouched.
  */
-export function canonicalizeMapId(gameId: string, mapId: string): string {
+export function canonicalizeMapId(gameId: string, mapId: string, mapName?: string): string {
   const canonGame = canonicalizeGameId(gameId);
   const cleanedMap = sanitizeSlug(mapId || 'world');
   if (canonGame === 'arma_reforger') {
@@ -67,15 +67,24 @@ export function canonicalizeMapId(gameId: string, mapId: string): string {
   }
   if (canonGame === 'gta6') {
     const compact = cleanedMap.replace(/[^a-z0-9]+/g, '');
+    const compactName = (mapName || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
     if (
       compact === 'leonida' ||
       compact === 'leonidamap' ||
       compact === 'gta6' ||
       compact === 'gta6map' ||
+      compact === 'gtavi' ||
       compact === 'world' ||
       compact === 'main' ||
       compact === 'vicecity' ||
-      compact === 'leonidavicecity'
+      compact === 'leonidavicecity' ||
+      /^gta[-_]?6($|[-_])/.test(cleanedMap) ||
+      /^gta[-_]?vi($|[-_])/.test(cleanedMap) ||
+      compactName === 'leonida' ||
+      compactName === 'gta6' ||
+      compactName === 'gtavi' ||
+      compactName === 'grandtheftauto6' ||
+      compactName === 'grandtheftautovi'
     ) {
       return 'leonida';
     }

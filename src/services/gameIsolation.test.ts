@@ -2336,4 +2336,23 @@ describe('Multi-Game Strict Isolation', () => {
     expect(ranked.orderedIds[1]).toBe('gta6');
     expect(ranked.changed).toBe(true);
   });
+
+  it('unifies gta-6 and GTA6 map IDs to leonida and exposes weapon category', async () => {
+    expect(canonicalizeMapId('gta6', 'gta-6')).toBe('leonida');
+    expect(canonicalizeMapId('gta6', 'GTA6')).toBe('leonida');
+    expect(canonicalizeMapId('gta6', 'gta_6_main', 'GTA 6')).toBe('leonida');
+    expect(canonicalizeMapId('gta6', 'custom_region', 'Leonida')).toBe('leonida');
+
+    const { COMMUNITY_CATEGORIES } = await import('../data/games');
+    const { getCategoryLabel } = await import('../i18n/platformI18n');
+    const { mapAutoSecretCategoryToCommunity, mapCommunityCategoryToAutoSecret } = await import(
+      './universalGameAutoSync'
+    );
+
+    expect(COMMUNITY_CATEGORIES.some((c) => c.id === 'weapon')).toBe(true);
+    expect(getCategoryLabel('weapon', 'en')).toBe('Weapons');
+    expect(getCategoryLabel('weapon', 'ar')).toBe('أسلحة');
+    expect(mapAutoSecretCategoryToCommunity('weapon')).toBe('weapon');
+    expect(mapCommunityCategoryToAutoSecret('weapon')).toBe('weapon');
+  });
 });

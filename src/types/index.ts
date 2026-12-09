@@ -342,6 +342,7 @@ export type CommunityMarkerCategory =
   | 'treasure'
   | 'mystery'
   | 'rare_vehicle'
+  | 'weapon'
   | 'container_poi';
 
 export type MarkerVerificationStatus = 'verified' | 'pending' | 'disputed';

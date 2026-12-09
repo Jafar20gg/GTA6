@@ -38,7 +38,8 @@ export function mapAutoSecretCategoryToCommunity(category: string): CommunityMar
   if (norm === 'vehicle' || norm === 'rare_vehicle') return 'rare_vehicle';
   if (norm === 'treasure') return 'treasure';
   if (norm === 'easter_egg' || norm === 'mystery') return 'mystery';
-  if (norm === 'weapon' || norm === 'container_poi') return 'container_poi';
+  if (norm === 'weapon') return 'weapon';
+  if (norm === 'container_poi') return 'container_poi';
   return 'secret';
 }
 
@@ -50,8 +51,10 @@ export function mapCommunityCategoryToAutoSecret(category: CommunityMarkerCatego
       return 'treasure';
     case 'mystery':
       return 'easter_egg';
-    case 'container_poi':
+    case 'weapon':
       return 'weapon';
+    case 'container_poi':
+      return 'container_poi';
     case 'secret':
     default:
       return 'secret';

@@ -942,6 +942,13 @@ export const COMMUNITY_CATEGORIES: CategoryMeta[] = [
     glyph: 'V',
   },
   {
+    id: 'weapon',
+    labelEn: 'Weapons',
+    labelAr: 'أسلحة',
+    color: '#ef4444',
+    glyph: 'W',
+  },
+  {
     id: 'container_poi',
     labelEn: 'Containers & POIs',
     labelAr: 'حاويات ومواقع مهمة',

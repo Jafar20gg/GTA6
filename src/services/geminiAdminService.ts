@@ -22,6 +22,7 @@ const ALLOWED_CATEGORIES: readonly CommunityMarkerCategory[] = [
   'treasure',
   'mystery',
   'rare_vehicle',
+  'weapon',
   'container_poi',
 ];
 
@@ -251,7 +252,7 @@ export async function suggestMarkersAndSourcesWithGemini(
     `Game: "${params.gameName}" (id: "${params.gameId}"), Map: "${params.mapName}" (id: "${params.mapId}").`,
     `Map coordinate space: x in [0, ${Math.min(10000, params.coordWidth)}], z in [0, ${Math.min(10000, params.coordHeight)}].`,
     `Owner request: ${params.promptHint || 'Suggest 3 to 5 interesting exploration markers (secrets, treasures, rare spots) with clear descriptions and how-to-reach guides.'}`,
-    `Return valid JSON with suggestedMarkers (category in secret|treasure|mystery|rare_vehicle|container_poi) and optional suggestedSources (only well-known HTTPS community map URLs if relevant, otherwise empty array).`,
+    `Return valid JSON with suggestedMarkers (category in secret|treasure|mystery|rare_vehicle|weapon|container_poi) and optional suggestedSources (only well-known HTTPS community map URLs if relevant, otherwise empty array).`,
   ].join('\n');
 
   const { result, accountUsed } = await runChannelWithServerFallback('data_secrets', promptText, {
@@ -273,7 +274,7 @@ export async function suggestMarkersAndSourcesWithGemini(
               accessGuide: { type: Type.STRING },
               category: {
                 type: Type.STRING,
-                enum: ['secret', 'treasure', 'mystery', 'rare_vehicle', 'container_poi'],
+                enum: ['secret', 'treasure', 'mystery', 'rare_vehicle', 'weapon', 'container_poi'],
               },
               x: { type: Type.NUMBER },
               z: { type: Type.NUMBER },

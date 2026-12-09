@@ -1254,7 +1254,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
 
       {/* Compass rose (north-up map) */}
       {overlays.showCompass && (
-        <FloatingBox id="compass" corner="bottom-right" offsetX={12} offsetY={96} grip="body" lang={isAr ? 'ar' : 'en'} onHide={onHideCompass}>
+        <FloatingBox id="compass" corner="bottom-right" offsetX={14} offsetY={112} grip="body" lang={isAr ? 'ar' : 'en'} onHide={onHideCompass}>
           <CompassRose lang={isAr ? 'ar' : 'en'} />
         </FloatingBox>
       )}

@@ -208,11 +208,15 @@ export function subscribeToCustomMaps(
         const dataFiles = Array.isArray(d.dataFiles)
           ? d.dataFiles.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 8)
           : [];
+        const canonGame = canonicalizeGameId(String(d.gameId || 'gta6'));
+        const rawName = String(d.name || 'Custom Map');
+        const canonMap = canonicalizeMapId(canonGame, String(d.mapId || docSnap.id), rawName);
+        const isGta6Leonida = canonGame === 'gta6' && canonMap === 'leonida';
         list.push({
-          mapId: String(d.mapId || docSnap.id),
-          gameId: String(d.gameId || 'gta6'),
-          name: String(d.name || 'Custom Map'),
-          nameAr: String(d.nameAr || d.name || 'خريطة مخصصة'),
+          mapId: canonMap,
+          gameId: canonGame,
+          name: isGta6Leonida ? 'Leonida' : rawName,
+          nameAr: isGta6Leonida ? 'ليونيدا' : String(d.nameAr || rawName || 'خريطة مخصصة'),
           description: String(d.description || ''),
           descriptionAr: String(d.descriptionAr || ''),
           sourceType,
@@ -506,7 +510,7 @@ export async function saveCustomMapCloud(
   if (gameId === 'arma_reforger') {
     throw new Error('Arma Reforger maps are isolated and cannot be overwritten via custom catalog.');
   }
-  const mapId = canonicalizeMapId(gameId, input.mapId || 'world');
+  const mapId = canonicalizeMapId(gameId, input.mapId || 'world', input.name);
   const path = `custom_maps/${mapId}`;
   const cleanBackups = sanitizeBackupSources(input.backupSources || []);
   const cleanDataFiles = Array.isArray(input.dataFiles)
@@ -847,6 +851,7 @@ const ALLOWED_CATEGORIES: readonly CommunityMarkerCategory[] = [
   'treasure',
   'mystery',
   'rare_vehicle',
+  'weapon',
   'container_poi',
 ];
 
@@ -1004,6 +1009,16 @@ function inferBulkCategory(
     rawCat.includes('ghost')
   ) {
     return 'mystery';
+  }
+  if (
+    rawCat.includes('weapon') ||
+    rawCat.includes('gun') ||
+    rawCat.includes('rifle') ||
+    rawCat.includes('arsenal') ||
+    rawCat.includes('ammo') ||
+    rawCat.includes('sword')
+  ) {
+    return 'weapon';
   }
   if (
     rawCat.includes('poi') ||

@@ -93,6 +93,7 @@ import {
   isAiAutopilotReady,
   runFullSiteAutopilotCycle,
 } from './services/aiAutopilotService';
+import { autoImportGameFromUrl } from './services/autonomousSiteController';
 import { TerrainId } from './types';
 import {
   AdsConfig,
@@ -125,6 +126,7 @@ import { UnifiedGameMapCanvas } from './components/UnifiedGameMapCanvas';
 import {
   buildUnifiedMapPayload,
   CATALOG_UPDATED_EVENT,
+  discoverAndInjectNewSecrets,
   persistDiscoveredSecretsToGameStores,
   saveUnifiedGameMap,
 } from './services/autoMapSecretsInjector';
@@ -287,6 +289,8 @@ export default function App() {
   const [helpfulQuestionIds, setHelpfulQuestionIds] = useState<string[]>([]);
   const [portalNewsAiBusy, setPortalNewsAiBusy] = useState<boolean>(false);
   const [portalQaAiBusyId, setPortalQaAiBusyId] = useState<string | null>(null);
+  const [gameAiUpdateBusy, setGameAiUpdateBusy] = useState<boolean>(false);
+  const [gameUrlImportBusy, setGameUrlImportBusy] = useState<boolean>(false);
 
   const hasManuallySwitchedRef = useRef<boolean>(false);
 
@@ -482,13 +486,15 @@ export default function App() {
     const putMap = (m: ExploreMapConfig) => {
       const canonGame = canonicalizeGameId(m.gameId);
       if (canonGame === 'arma_reforger') return;
-      const canonMap = canonicalizeMapId(canonGame, m.mapId);
+      const canonMap = canonicalizeMapId(canonGame, m.mapId, m.name);
+      const isGta6Leonida = canonGame === 'gta6' && canonMap === 'leonida';
       const prev = byKey.get(`${canonGame}:${canonMap}`);
       byKey.set(`${canonGame}:${canonMap}`, {
         ...(prev || {}),
         ...m,
         gameId: canonGame,
         mapId: canonMap,
+        ...(isGta6Leonida ? { name: 'Leonida', nameAr: 'ليونيدا' } : {}),
         backupSources: [
           ...(m.backupSources || []),
           ...(prev?.backupSources || []),
@@ -539,10 +545,16 @@ export default function App() {
       if (game.mode === 'tactical_fcs') return game;
       const mapById = new Map<string, ExploreMapConfig>();
       const pushMap = (m: ExploreMapConfig) => {
-        const canonMapId = canonicalizeMapId(game.id, m.mapId);
+        const canonMapId = canonicalizeMapId(game.id, m.mapId, m.name);
+        const isGta6Leonida = game.id === 'gta6' && canonMapId === 'leonida';
         const prev = mapById.get(canonMapId);
         if (!prev) {
-          mapById.set(canonMapId, { ...m, gameId: game.id, mapId: canonMapId });
+          mapById.set(canonMapId, {
+            ...m,
+            gameId: game.id,
+            mapId: canonMapId,
+            ...(isGta6Leonida ? { name: 'Leonida', nameAr: 'ليونيدا' } : {}),
+          });
         } else {
           const backups = [
             ...(prev.backupSources || []),
@@ -556,6 +568,7 @@ export default function App() {
           );
           mapById.set(canonMapId, {
             ...prev,
+            ...(isGta6Leonida ? { name: 'Leonida', nameAr: 'ليونيدا' } : {}),
             ...(backups.length > 0 ? { backupSources: backups } : {}),
           });
         }
@@ -942,6 +955,122 @@ export default function App() {
     setExploreUiByGame((prev) => ({ ...prev, [activeGame.id]: restored }));
   }, [activeGame.id, activeGame.mode]);
 
+  const handleGamePageAiUpdateNow = useCallback(async () => {
+    if (activeGame.mode === 'tactical_fcs' || activeGame.id === 'arma_reforger' || gameAiUpdateBusy) {
+      return;
+    }
+    setGameAiUpdateBusy(true);
+    try {
+      const langKey = uiLang === 'tr' ? 'en' : uiLang;
+      const payload = buildUnifiedMapPayload({
+        game: activeGame,
+        mapConfig: activeExploreMap || null,
+        markers: activeExploreMarkers,
+        lang: langKey,
+      });
+      const { addedCount } = await discoverAndInjectNewSecrets(payload, langKey);
+      const summary = await runFullSiteAutopilotCycle({
+        games: mergedGames,
+        activeGameId: activeGame.id,
+        activeExploreMap,
+        activeMapMarkers: activeExploreMarkers,
+        questions: activePortalQuestions,
+        newsItems,
+        catalogOrder,
+        adSlots,
+        adsConfig,
+        locale: uiLang,
+        user,
+        manual: true,
+      });
+      refreshLocalCatalog();
+      setLocalQuestions(loadLocalGameQuestions(activeGame.id));
+      setFailoverToast(
+        uiLang === 'ar'
+          ? `تم تحديث ${activeGame.nameAr || activeGame.name} بالذكاء الاصطناعي (+${addedCount} أماكن، ${summary.addedNewsCount} أخبار، ${summary.repliedCount} ردود).`
+          : `AI updated ${activeGame.name} (+${addedCount} spots, ${summary.addedNewsCount} news, ${summary.repliedCount} replies).`,
+      );
+      setTimeout(() => setFailoverToast(null), 5000);
+    } catch (err) {
+      setFailoverToast(
+        err instanceof Error
+          ? err.message
+          : uiLang === 'ar'
+            ? 'تعذر التحديث الآن بالذكاء الاصطناعي.'
+            : 'Failed to run AI Update.',
+      );
+      setTimeout(() => setFailoverToast(null), 5000);
+    } finally {
+      setGameAiUpdateBusy(false);
+    }
+  }, [
+    activeGame,
+    activeExploreMap,
+    activeExploreMarkers,
+    activePortalQuestions,
+    adSlots,
+    adsConfig,
+    catalogOrder,
+    gameAiUpdateBusy,
+    mergedGames,
+    newsItems,
+    refreshLocalCatalog,
+    uiLang,
+    user,
+  ]);
+
+  const handleGamePageAutoImportUrl = useCallback(
+    async (rawUrl: string) => {
+      if (
+        activeGame.mode === 'tactical_fcs' ||
+        activeGame.id === 'arma_reforger' ||
+        gameUrlImportBusy
+      ) {
+        return;
+      }
+      setGameUrlImportBusy(true);
+      try {
+        const res = await autoImportGameFromUrl({
+          url: rawUrl,
+          currentGames: mergedGames,
+          catalogOrder,
+          adSlots,
+          adsConfig,
+          newsItems,
+          user,
+        });
+        refreshLocalCatalog();
+        if (res.game.id && res.game.id !== 'arma_reforger') {
+          setActiveGameId(res.game.id);
+          saveActiveGameId(res.game.id);
+          setSelectedMapByGame((prev) => ({ ...prev, [res.game.id]: res.mapConfig.mapId }));
+          saveScopedJson(res.game.id, 'shell', 'active_map', res.mapConfig.mapId);
+        }
+        setFailoverToast(
+          uiLang === 'ar'
+            ? `تم فك الرابط واستيراد ${res.markersAdded} موقعاً في ${res.game.nameAr || res.game.name}.`
+            : `URL unwrapped and imported ${res.markersAdded} spot(s) into ${res.game.name}.`,
+        );
+        setTimeout(() => setFailoverToast(null), 5000);
+      } finally {
+        setGameUrlImportBusy(false);
+      }
+    },
+    [
+      activeGame.id,
+      activeGame.mode,
+      adSlots,
+      adsConfig,
+      catalogOrder,
+      gameUrlImportBusy,
+      mergedGames,
+      newsItems,
+      refreshLocalCatalog,
+      uiLang,
+      user,
+    ],
+  );
+
   const isOwner = Boolean(
     (user && isOwnerAdminEmail(user.email)) || serverAdminSession?.authenticated,
   );
@@ -1290,6 +1419,10 @@ export default function App() {
                     onQuickMapOnly={handleExploreQuickMapOnly}
                     onQuickRestoreDefault={handleExploreQuickRestoreDefault}
                     onSelectPlatformLang={handleSelectLang}
+                    onAiUpdateNow={handleGamePageAiUpdateNow}
+                    aiUpdateBusy={gameAiUpdateBusy}
+                    onAutoImportUrl={handleGamePageAutoImportUrl}
+                    urlImportBusy={gameUrlImportBusy}
                     hasPortalTabs
                   />
                 )
@@ -1305,6 +1438,10 @@ export default function App() {
                       })}
                       lang={uiLang === 'tr' ? 'en' : uiLang}
                       heightClassName="h-[58vh] min-h-[380px]"
+                      onAiUpdateNow={handleGamePageAiUpdateNow}
+                      aiUpdateBusy={gameAiUpdateBusy}
+                      onAutoImportUrl={handleGamePageAutoImportUrl}
+                      urlImportBusy={gameUrlImportBusy}
                       onMapChange={(updated) => {
                         saveUnifiedGameMap(updated);
                         persistDiscoveredSecretsToGameStores({

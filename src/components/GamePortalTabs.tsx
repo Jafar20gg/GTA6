@@ -150,6 +150,7 @@ interface SecretsTabViewProps {
 
 const CATEGORY_FALLBACK_IMAGE: Record<CommunityMarkerCategory, string> = {
   rare_vehicle: './assets/items/item_rare_vehicle.jpg',
+  weapon: './assets/items/item_rare_vehicle.jpg',
   treasure: './assets/items/item_treasure_vault.jpg',
   secret: './assets/items/item_secret_bunker.jpg',
   mystery: './assets/items/item_mystery_anomaly.jpg',
@@ -161,6 +162,7 @@ const SECRET_CATEGORIES: readonly CommunityMarkerCategory[] = [
   'treasure',
   'mystery',
   'rare_vehicle',
+  'weapon',
   'container_poi',
 ];
 

@@ -132,6 +132,13 @@ const CATEGORY_LABELS: Record<CommunityMarkerCategory, Record<PlatformLocale, st
     es: 'Vehículos raros',
     tr: 'Nadir Araçlar',
   },
+  weapon: {
+    ar: 'أسلحة',
+    en: 'Weapons',
+    fr: 'Armes',
+    es: 'Armas',
+    tr: 'Silahlar',
+  },
   container_poi: {
     ar: 'حاويات ومواقع مهمة',
     en: 'Containers & POIs',

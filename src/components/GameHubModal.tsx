@@ -22,7 +22,7 @@ import {
   PlatformLocale,
 } from '../types';
 import { getPlatformText, isRtlLocale } from '../i18n/platformI18n';
-import { getMarkerVerificationStatus } from '../services/gameIsolation';
+import { getMarkerVerificationStatus, canonicalizeMapId } from '../services/gameIsolation';
 import { getThemeCssVariables, resolveGameTheme } from '../services/gameThemeService';
 import {
   fetchMultiSourceMapFeeds,
@@ -408,9 +408,25 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
                       </div>
                     ) : game.maps && game.maps.length > 0 ? (
                       <div className="flex flex-wrap gap-2">
-                        {game.maps.map((m) => {
+                        {Array.from(
+                          game.maps
+                            .reduce((acc, m) => {
+                              const cId = canonicalizeMapId(game.id, m.mapId, m.name);
+                              const isGta6Leonida = game.id === 'gta6' && cId === 'leonida';
+                              if (!acc.has(cId)) {
+                                acc.set(cId, {
+                                  ...m,
+                                  mapId: cId,
+                                  ...(isGta6Leonida ? { name: 'Leonida', nameAr: 'ليونيدا' } : {}),
+                                });
+                              }
+                              return acc;
+                            }, new Map<string, (typeof game.maps)[number]>())
+                            .values(),
+                        ).map((m) => {
                           const isCurrentMap =
-                            isSelectedGame && activeExploreMapId === m.mapId;
+                            isSelectedGame &&
+                            canonicalizeMapId(game.id, activeExploreMapId) === m.mapId;
                           return (
                             <button
                               key={m.mapId}

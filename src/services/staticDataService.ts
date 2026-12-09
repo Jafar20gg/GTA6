@@ -968,6 +968,7 @@ const ALLOWED_CSV_CATEGORIES: readonly CommunityMarkerCategory[] = [
   'treasure',
   'mystery',
   'rare_vehicle',
+  'weapon',
   'container_poi',
 ];
 
@@ -1367,10 +1368,18 @@ export function loadLocalCustomMaps(): ExploreMapConfig[] {
       if (!m) continue;
       const canonGame = canonicalizeGameId(m.gameId);
       if (canonGame === 'arma_reforger') continue;
-      const canonMap = canonicalizeMapId(canonGame, m.mapId);
+      const canonMap = canonicalizeMapId(canonGame, m.mapId, m.name);
+      const isGta6Leonida = canonGame === 'gta6' && canonMap === 'leonida';
       const key = `${canonGame}:${canonMap}`;
       const existing = byKey.get(key);
-      byKey.set(key, existing ? { ...existing, ...m, gameId: canonGame, mapId: canonMap } : { ...m, gameId: canonGame, mapId: canonMap });
+      const normalizedEntry: ExploreMapConfig = {
+        ...(existing || {}),
+        ...m,
+        gameId: canonGame,
+        mapId: canonMap,
+        ...(isGta6Leonida ? { name: 'Leonida', nameAr: 'ليونيدا' } : {}),
+      };
+      byKey.set(key, normalizedEntry);
     }
     return Array.from(byKey.values());
   } catch {
@@ -1381,11 +1390,13 @@ export function loadLocalCustomMaps(): ExploreMapConfig[] {
 export function saveLocalCustomMap(mapConfig: ExploreMapConfig): ExploreMapConfig[] {
   const canonGame = canonicalizeGameId(mapConfig.gameId);
   if (canonGame === 'arma_reforger') return loadLocalCustomMaps();
-  const canonMap = canonicalizeMapId(canonGame, mapConfig.mapId);
+  const canonMap = canonicalizeMapId(canonGame, mapConfig.mapId, mapConfig.name);
+  const isGta6Leonida = canonGame === 'gta6' && canonMap === 'leonida';
   const normalizedMap: ExploreMapConfig = {
     ...mapConfig,
     gameId: canonGame,
     mapId: canonMap,
+    ...(isGta6Leonida ? { name: 'Leonida', nameAr: 'ليونيدا' } : {}),
   };
   const current = loadLocalCustomMaps();
   const idx = current.findIndex((m) => m.mapId === canonMap && m.gameId === canonGame);
