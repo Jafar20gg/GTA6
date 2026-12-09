@@ -10,7 +10,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { GameDefinition, GameNewsItem, PlatformLocale } from '../types/multigame';
+import { GameDefinition, GameNewsItem, PlatformLocale } from '../types';
 import {
   formatNewsDate,
   getNewsCategoryLabel,
@@ -209,9 +209,9 @@ export const NewsHeadlinesTicker: React.FC<NewsHeadlinesTickerProps> = ({
                 type="button"
                 onClick={() => setActiveIndex(safeMobileCursor)}
                 data-testid="mobile-headline-btn"
-                className="min-w-0 flex-1 min-h-[44px] px-2.5 py-1.5 rounded-xl bg-slate-950/60 hover:bg-slate-950 border border-white/10 text-start flex items-center cursor-pointer transition-colors"
+                className="min-w-0 flex-1 min-h-[44px] px-3 py-1.5 rounded-xl bg-slate-950/60 hover:bg-slate-950 border border-white/10 text-start flex items-center overflow-hidden cursor-pointer transition-colors"
               >
-                <span className="text-xs font-semibold text-slate-100 leading-snug line-clamp-2 w-full">
+                <span className="text-xs font-semibold text-slate-100 block w-full min-w-0 truncate">
                   {mobileHeadlineText}
                 </span>
               </button>

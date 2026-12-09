@@ -6,7 +6,7 @@ import {
   GameNewsItem,
   GameQuestionRecord,
   MediaCdnSettings,
-} from '../types/multigame';
+} from '../types';
 
 const MESH_DB_NAME = 'atlas_multi_storage_mesh_v1';
 const MESH_STORE_NAME = 'snapshots';

@@ -22,8 +22,10 @@ import {
   StaticMapFile,
   StaticNewsFile,
   VoteChoice,
-} from '../types/multigame';
+} from '../types';
 import {
+  canonicalizeGameId,
+  canonicalizeMapId,
   getMarkerVerificationStatus,
   loadScopedJson,
   saveScopedJson,
@@ -1304,16 +1306,34 @@ export function loadLocalCustomGames(): GameDefinition[] {
     const raw = storage.getItem(LOCAL_CUSTOM_GAMES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    const byId = new Map<string, GameDefinition>();
+    for (const g of parsed as GameDefinition[]) {
+      if (!g || g.mode === 'tactical_fcs' || canonicalizeGameId(g.id) === 'arma_reforger') continue;
+      const canonId = canonicalizeGameId(g.id || g.name);
+      const existing = byId.get(canonId);
+      byId.set(canonId, existing ? { ...existing, ...g, id: canonId } : { ...g, id: canonId });
+    }
+    return Array.from(byId.values());
   } catch {
     return [];
   }
 }
 
 export function saveLocalCustomGame(game: GameDefinition): GameDefinition[] {
+  const canonId = canonicalizeGameId(game.id || game.name);
+  if (canonId === 'arma_reforger' || game.mode === 'tactical_fcs') {
+    return loadLocalCustomGames();
+  }
+  const normalizedGame: GameDefinition = {
+    ...game,
+    id: canonId,
+    storageNamespace: game.storageNamespace || `game_${canonId}`,
+  };
   const current = loadLocalCustomGames();
-  const idx = current.findIndex((g) => g.id === game.id);
-  const next = idx >= 0 ? current.map((g, i) => (i === idx ? game : g)) : [...current, game];
+  const idx = current.findIndex((g) => g.id === canonId);
+  const next =
+    idx >= 0 ? current.map((g, i) => (i === idx ? normalizedGame : g)) : [...current, normalizedGame];
   const storage = getStorage();
   if (storage) {
     storage.setItem(LOCAL_CUSTOM_GAMES_KEY, JSON.stringify(next));
@@ -1323,7 +1343,9 @@ export function saveLocalCustomGame(game: GameDefinition): GameDefinition[] {
 }
 
 export function deleteLocalCustomGame(gameId: string): GameDefinition[] {
-  const next = loadLocalCustomGames().filter((g) => g.id !== gameId);
+  const canonId = canonicalizeGameId(gameId);
+  if (canonId === 'arma_reforger') return loadLocalCustomGames();
+  const next = loadLocalCustomGames().filter((g) => g.id !== canonId && g.id !== gameId);
   const storage = getStorage();
   if (storage) {
     storage.setItem(LOCAL_CUSTOM_GAMES_KEY, JSON.stringify(next));
@@ -1339,16 +1361,36 @@ export function loadLocalCustomMaps(): ExploreMapConfig[] {
     const raw = storage.getItem(LOCAL_CUSTOM_MAPS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    const byKey = new Map<string, ExploreMapConfig>();
+    for (const m of parsed as ExploreMapConfig[]) {
+      if (!m) continue;
+      const canonGame = canonicalizeGameId(m.gameId);
+      if (canonGame === 'arma_reforger') continue;
+      const canonMap = canonicalizeMapId(canonGame, m.mapId);
+      const key = `${canonGame}:${canonMap}`;
+      const existing = byKey.get(key);
+      byKey.set(key, existing ? { ...existing, ...m, gameId: canonGame, mapId: canonMap } : { ...m, gameId: canonGame, mapId: canonMap });
+    }
+    return Array.from(byKey.values());
   } catch {
     return [];
   }
 }
 
 export function saveLocalCustomMap(mapConfig: ExploreMapConfig): ExploreMapConfig[] {
+  const canonGame = canonicalizeGameId(mapConfig.gameId);
+  if (canonGame === 'arma_reforger') return loadLocalCustomMaps();
+  const canonMap = canonicalizeMapId(canonGame, mapConfig.mapId);
+  const normalizedMap: ExploreMapConfig = {
+    ...mapConfig,
+    gameId: canonGame,
+    mapId: canonMap,
+  };
   const current = loadLocalCustomMaps();
-  const idx = current.findIndex((m) => m.mapId === mapConfig.mapId && m.gameId === mapConfig.gameId);
-  const next = idx >= 0 ? current.map((m, i) => (i === idx ? mapConfig : m)) : [...current, mapConfig];
+  const idx = current.findIndex((m) => m.mapId === canonMap && m.gameId === canonGame);
+  const next =
+    idx >= 0 ? current.map((m, i) => (i === idx ? normalizedMap : m)) : [...current, normalizedMap];
   const storage = getStorage();
   if (storage) {
     storage.setItem(LOCAL_CUSTOM_MAPS_KEY, JSON.stringify(next));

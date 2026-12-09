@@ -2,7 +2,7 @@ import {
   ExploreMapConfig,
   MapBackupSource,
   MapSourceType,
-} from '../types/multigame';
+} from '../types';
 
 export type CircuitState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
 

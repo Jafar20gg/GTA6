@@ -1,4 +1,4 @@
-import { CommunityMarkerCategory, GameDefinition } from '../types/multigame';
+import { CommunityMarkerCategory, GameDefinition } from '../types';
 import { CURATED_GAME_PORTALS } from './gameCatalogGuides';
 
 const BASE_URL =

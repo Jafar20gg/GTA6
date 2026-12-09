@@ -27,7 +27,7 @@ import {
   GameThemeTokens,
   PlatformLocale,
   VoteChoice,
-} from '../types/multigame';
+} from '../types';
 import {
   DEFAULT_EXPLORE_QUICK_UI,
   getThemeCssVariables,

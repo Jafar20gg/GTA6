@@ -2,7 +2,7 @@ import {
   GameQuestionRecord,
   GameSecretGuide,
   GameSettingEntry,
-} from '../types/multigame';
+} from '../types';
 
 export interface CuratedGamePortalBundle {
   secrets: GameSecretGuide[];

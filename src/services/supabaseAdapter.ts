@@ -3,7 +3,7 @@ import {
   CommunityMarkerCategory,
   CommunityMarkerRecord,
   VoteChoice,
-} from '../types/multigame';
+} from '../types';
 
 function buildHeaders(): Record<string, string> {
   return {

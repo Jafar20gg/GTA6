@@ -1,4 +1,4 @@
-import { CommunityMarkerCategory, LocalizedTextMap, NewsCategory, PlatformLocale } from '../types/multigame';
+import { CommunityMarkerCategory, LocalizedTextMap, NewsCategory, PlatformLocale } from '../types';
 
 export const PLATFORM_LOCALE_STORAGE_KEY = 'multigame_platform_locale_v1';
 
@@ -1424,3 +1424,9 @@ const TRANSLATIONS: Record<PlatformLocale, PlatformStrings> = {
 export function getPlatformText(locale: PlatformLocale): PlatformStrings {
   return TRANSLATIONS[locale] || TRANSLATIONS.en;
 }
+
+export {
+  TRANSLATIONS as TACTICAL_TRANSLATIONS,
+  type TranslationDictionary,
+} from './tacticalTranslations';
+

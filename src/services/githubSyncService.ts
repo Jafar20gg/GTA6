@@ -7,7 +7,7 @@ import {
   GameDefinition,
   GameNewsItem,
   GitHubSyncSettings,
-} from '../types/multigame';
+} from '../types';
 import {
   buildStaticGamesCatalogJson,
   buildStaticMapFileJson,

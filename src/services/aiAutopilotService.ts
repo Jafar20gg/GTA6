@@ -9,7 +9,7 @@ import type {
   GameNewsItem,
   GameQuestionRecord,
   PlatformLocale,
-} from '../types/multigame';
+} from '../types';
 import {
   fetchShortNewsHeadlines,
   shortHeadlinesToGameNewsItems,
@@ -23,7 +23,7 @@ import { syncPlatformBundleToGitHub } from './githubSyncService';
 import { sanitizeBackupSources } from './mapImageService';
 import type { FailoverSwitchEvent } from './multiSourceService';
 import { updateMarkerModerationCloud } from './communityMarkersService';
-import { addCloudGameAnswer } from './platformCatalogService';
+import { addCloudGameAnswer, saveCatalogGameOrder, saveLocalGameOrder } from './platformCatalogService';
 import {
   addAnswerToLocalQuestion,
   loadLocalCustomMaps,
@@ -50,6 +50,7 @@ import {
   supervisorInspectAndDispatch,
   triggerTargetChannelFix,
 } from './supervisorAgent';
+import { recordExternalAiActivity } from './aiWorkspaceService';
 
 const AUTOPILOT_SETTINGS_KEY = 'owner_ai_autopilot_settings_v1';
 const AUTOPILOT_LOG_KEY = 'owner_ai_autopilot_log_v1';
@@ -72,6 +73,7 @@ export type AiAutopilotActionKind =
   | 'map_heal'
   | 'marker_verify'
   | 'news_refresh'
+  | 'catalog_rank'
   | 'github_sync'
   | 'supervisor_triage'
   | 'error';
@@ -166,6 +168,21 @@ export function appendAiAutopilotLog(
   const updated = [nextItem, ...loadAiAutopilotLog()].slice(0, 60);
   try {
     getSafeStorage()?.setItem(AUTOPILOT_LOG_KEY, JSON.stringify(updated));
+    recordExternalAiActivity({
+      agentChannel:
+        entry.kind === 'news_refresh'
+          ? 'news_publish'
+          : entry.kind === 'map_heal'
+            ? 'health_guard'
+            : entry.kind === 'marker_verify'
+              ? 'data_secrets'
+              : entry.kind === 'qa_reply'
+                ? 'auto_coding'
+                : 'supervisor',
+      summary: nextItem.summaryAr,
+      content: `${nextItem.summaryAr}\n(${nextItem.summaryEn})`,
+      status: entry.kind === 'error' ? 'error' : 'completed',
+    });
   } catch {
     // ignore
   }
@@ -234,6 +251,51 @@ export function getAutopilotScheduleInfo(): {
   } catch {
     return { lastSweepMs: null, nextSweepMs: null, intervalHours: 6 };
   }
+}
+
+/**
+ * Automatically ranks non-Arma games by content richness (secrets, maps, news activity, recency)
+ * while strictly keeping `arma_reforger` untouched and anchored at its exact position.
+ */
+export function autoRankExploreGames(
+  games: GameDefinition[],
+  newsItems: GameNewsItem[],
+  currentOrder: string[],
+): { orderedIds: string[]; changed: boolean } {
+  const newsCountByGame = new Map<string, number>();
+  for (const n of newsItems) {
+    if (n?.gameId) {
+      newsCountByGame.set(n.gameId, (newsCountByGame.get(n.gameId) || 0) + 1);
+    }
+  }
+
+  const armaGames = games.filter((g) => g.mode === 'tactical_fcs' || g.id === 'arma_reforger');
+  const exploreGames = games.filter((g) => g.mode !== 'tactical_fcs' && g.id !== 'arma_reforger');
+
+  const scored = exploreGames.map((g, idx) => {
+    const localSecrets = loadLocalGameSecrets(g.id).length;
+    const baseSecrets = g.secrets?.length || 0;
+    const mapsCount = g.maps?.length || 0;
+    const newsScore = (newsCountByGame.get(g.id) || 0) * 3;
+    const yearBoost = g.releaseYear && g.releaseYear >= 2024 ? 6 : g.releaseYear && g.releaseYear >= 2018 ? 3 : 0;
+    const score = localSecrets * 2 + baseSecrets * 2 + mapsCount * 4 + newsScore + yearBoost;
+    return { id: g.id, score, origIdx: idx };
+  });
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return a.origIdx - b.origIdx;
+  });
+
+  const orderedIds = [...armaGames.map((g) => g.id), ...scored.map((s) => s.id)];
+  const prevExplore = currentOrder.filter((id) => id !== 'arma_reforger');
+  const nextExplore = scored.map((s) => s.id);
+  const changed =
+    orderedIds.length > 0 &&
+    (prevExplore.length !== nextExplore.length ||
+      nextExplore.some((id, idx) => prevExplore[idx] !== id));
+
+  return { orderedIds, changed };
 }
 
 /**
@@ -820,11 +882,35 @@ export async function runFullSiteAutopilotCycle(
     });
   }
 
+  // 5b. Auto-rank non-Arma games strictly without touching arma_reforger
+  let rankingChanged = false;
+  let nextCatalogOrder = params.catalogOrder;
+  const rankResult = autoRankExploreGames(params.games, nextNewsList, params.catalogOrder);
+  if (rankResult.changed && rankResult.orderedIds.length > 0) {
+    rankingChanged = true;
+    nextCatalogOrder = rankResult.orderedIds;
+    saveLocalGameOrder(nextCatalogOrder);
+    if (params.user) {
+      void saveCatalogGameOrder(nextCatalogOrder, params.user).catch(() => {});
+    }
+    appendAiAutopilotLog({
+      kind: 'catalog_rank',
+      gameId: 'platform',
+      summaryAr: 'تم تحديث الترتيب التلقائي للألعاب الاستكشافية حسب النشاط والمحتوى (مع عزل Arma Reforger).',
+      summaryEn: 'Auto-ranked exploration games by content & activity (Arma Reforger isolated).',
+      resolvedAutomatically: true,
+    });
+  }
+
   // 6. Immediate atomic push to GitHub when changes occurred and PAT is valid
   let syncedToGitHub = false;
   let commitSha: string | undefined;
   const hasAnyChange =
-    repliedCount > 0 || auditedMarkersCount > 0 || healedIssuesCount > 0 || addedNewsCount > 0;
+    repliedCount > 0 ||
+    auditedMarkersCount > 0 ||
+    healedIssuesCount > 0 ||
+    addedNewsCount > 0 ||
+    rankingChanged;
 
   if (settings.autoSyncRepairsToGitHub && hasAnyChange) {
     const githubCfg = loadOwnerGitHubConfig();
@@ -856,7 +942,7 @@ export async function runFullSiteAutopilotCycle(
         settings: githubCfg,
         token: tokenCheck.normalized,
         games: gamesWithSecrets,
-        catalogOrder: params.catalogOrder,
+        catalogOrder: nextCatalogOrder,
         adSlots: params.adSlots,
         adsConfig: params.adsConfig,
         newsItems: nextNewsList,

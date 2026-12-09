@@ -1,4 +1,4 @@
-import { GameId, MarkerVerificationStatus } from '../types/multigame';
+import { GameId, MarkerVerificationStatus } from '../types';
 
 export const ACTIVE_GAME_STORAGE_KEY = 'multigame_active_game_v1';
 export const DEFAULT_GAME_ID: GameId = 'arma_reforger';
@@ -9,6 +9,78 @@ export const ARMA_STORAGE_PREFIX = 'arma_reforger_fcs_';
 function sanitizeSlug(raw: string): string {
   const cleaned = raw.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
   return cleaned.length > 0 ? cleaned.slice(0, 40) : 'default';
+}
+
+const GTA6_CANONICAL_ALIASES = new Set([
+  'gta6',
+  'gta-6',
+  'gta_6',
+  'gta 6',
+  'gtavi',
+  'gta_vi',
+  'gta-vi',
+  'grand_theft_auto_vi',
+  'grand_theft_auto_6',
+  'grand theft auto vi',
+  'grand theft auto 6',
+  'leonida',
+  'vice_city_6',
+]);
+
+const ARMA_CANONICAL_ALIASES = new Set([
+  'arma_reforger',
+  'arma-reforger',
+  'armareforger',
+  'arma reforger',
+]);
+
+/**
+ * Normalizes game IDs and common alias variants (e.g. `gta-6`, `GTA6`, `GTA VI`)
+ * into a single canonical ID (`gta6`) so duplicate games or maps are never created.
+ */
+export function canonicalizeGameId(raw: string): string {
+  const trimmed = (raw || '').trim().toLowerCase();
+  if (!trimmed) return 'default';
+  if (ARMA_CANONICAL_ALIASES.has(trimmed)) return 'arma_reforger';
+  const compact = trimmed.replace(/[^a-z0-9]+/g, '');
+  if (
+    compact === 'gta6' ||
+    compact === 'gtavi' ||
+    compact === 'grandtheftauto6' ||
+    compact === 'grandtheftautovi' ||
+    GTA6_CANONICAL_ALIASES.has(trimmed)
+  ) {
+    return 'gta6';
+  }
+  return sanitizeSlug(trimmed);
+}
+
+/**
+ * Unifies GTA 6 main-map slugs (`gta-6`, `gta6`, `world`, `vice_city`, `leonida_map`)
+ * under the canonical primary `leonida` map while keeping Arma terrains untouched.
+ */
+export function canonicalizeMapId(gameId: string, mapId: string): string {
+  const canonGame = canonicalizeGameId(gameId);
+  const cleanedMap = sanitizeSlug(mapId || 'world');
+  if (canonGame === 'arma_reforger') {
+    return cleanedMap;
+  }
+  if (canonGame === 'gta6') {
+    const compact = cleanedMap.replace(/[^a-z0-9]+/g, '');
+    if (
+      compact === 'leonida' ||
+      compact === 'leonidamap' ||
+      compact === 'gta6' ||
+      compact === 'gta6map' ||
+      compact === 'world' ||
+      compact === 'main' ||
+      compact === 'vicecity' ||
+      compact === 'leonidavicecity'
+    ) {
+      return 'leonida';
+    }
+  }
+  return cleanedMap;
 }
 
 /**

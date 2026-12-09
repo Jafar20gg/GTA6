@@ -4,7 +4,7 @@ import {
   GameDefinition,
   GameThemePreset,
   GameThemeTokens,
-} from '../types/multigame';
+} from '../types';
 import { loadScopedJson, saveScopedJson } from './gameIsolation';
 
 export type { GameThemeTokens };

@@ -16,6 +16,8 @@ import {
 } from 'firebase/firestore';
 import { User } from 'firebase/auth';
 import { db } from '../firebase';
+import { isOwnerAdminEmail } from '../config/backendConfig';
+import { canonicalizeGameId, canonicalizeMapId } from './gameIsolation';
 import {
   AdsConfig,
   AdSlotItem,
@@ -36,7 +38,7 @@ import {
   PlatformStats,
   StaticGamesCatalogFile,
   StaticMapFile,
-} from '../types/multigame';
+} from '../types';
 
 const VALID_THEME_PRESETS: readonly GameThemePreset[] = [
   'auto',
@@ -275,7 +277,7 @@ export async function saveCatalogGameOrder(
   const cleaned = gameOrder.slice(0, 100);
   saveLocalGameOrder(cleaned);
 
-  if (!user || user.email !== 'jafar20gg@gmail.com') {
+  if (!user || !isOwnerAdminEmail(user.email)) {
     return { cloudSaved: false };
   }
 
@@ -443,7 +445,10 @@ export async function saveCustomGameCloud(
   input: Omit<SaveCustomGameInput, 'sortOrder'> & { gameId: string; sortOrder?: number },
   user: User,
 ): Promise<string> {
-  const gameId = input.gameId.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 40) || 'custom_game';
+  const gameId = canonicalizeGameId(input.gameId || input.name) || 'custom_game';
+  if (gameId === 'arma_reforger') {
+    throw new Error('Arma Reforger is isolated and cannot be overwritten via custom catalog.');
+  }
   const path = `custom_games/${gameId}`;
   const themePreset = sanitizeThemePreset(input.themePreset) || 'auto';
   const genre = sanitizeGenre(input.genre) || 'open_world';
@@ -497,8 +502,11 @@ export async function saveCustomMapCloud(
   },
   user: User,
 ): Promise<string> {
-  const gameId = input.gameId.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 40) || 'custom_game';
-  const mapId = input.mapId.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 40) || 'world';
+  const gameId = canonicalizeGameId(input.gameId || 'custom_game');
+  if (gameId === 'arma_reforger') {
+    throw new Error('Arma Reforger maps are isolated and cannot be overwritten via custom catalog.');
+  }
+  const mapId = canonicalizeMapId(gameId, input.mapId || 'world');
   const path = `custom_maps/${mapId}`;
   const cleanBackups = sanitizeBackupSources(input.backupSources || []);
   const cleanDataFiles = Array.isArray(input.dataFiles)
@@ -1467,7 +1475,7 @@ export async function saveAdsConfigToCloud(
   config: AdsConfig,
   user: User | null,
 ): Promise<{ cloudSaved: boolean }> {
-  if (!user || !user.email || user.email.toLowerCase() !== 'jafar20gg@gmail.com') {
+  if (!user || !isOwnerAdminEmail(user.email)) {
     return { cloudSaved: false };
   }
   const path = 'platform_config/ads';
@@ -1589,7 +1597,7 @@ export async function saveNewsFeedToCloud(
   items: GameNewsItem[],
   user: User | null,
 ): Promise<{ cloudSaved: boolean }> {
-  if (!user || !user.email || user.email.toLowerCase() !== 'jafar20gg@gmail.com') {
+  if (!user || !isOwnerAdminEmail(user.email)) {
     return { cloudSaved: false };
   }
   const path = 'platform_config/news';

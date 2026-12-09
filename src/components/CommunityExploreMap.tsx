@@ -30,8 +30,8 @@ import {
   ChevronRight,
   Ruler,
   Minus,
-  Link2,
   Sparkles,
+  LayoutGrid,
 } from 'lucide-react';
 import {
   CommunityMarkerCategory,
@@ -46,7 +46,7 @@ import {
   MarkerVerificationStatus,
   PlatformLocale,
   VoteChoice,
-} from '../types/multigame';
+} from '../types';
 import {
   DEFAULT_EXPLORE_QUICK_UI,
   getThemeCssVariables,
@@ -101,13 +101,7 @@ import {
   autoAuditPendingMarkers,
   isAiAutopilotReady,
 } from '../services/aiAutopilotService';
-import { isOwnerAdminEmail, resolveActiveBackendProvider } from '../config/backendConfig';
-import {
-  importGameDataFromUrl,
-  loadUnifiedGameMap,
-  saveImportUrlForGame,
-  UnifiedGameMapPayload,
-} from '../services/urlAutoImporter';
+import { resolveActiveBackendProvider } from '../config/backendConfig';
 import {
   addVisitorMarker,
   addVisitorRoute,
@@ -140,6 +134,16 @@ import {
   fetchSupabaseMapMarkers,
   updateSupabaseMarkerVoteCounts,
 } from '../services/supabaseAdapter';
+import {
+  buildUnifiedMapPayload,
+  CATALOG_UPDATED_EVENT,
+  discoverAndInjectNewSecrets,
+  loadUnifiedGameMap,
+  persistDiscoveredSecretsToGameStores,
+  saveUnifiedGameMap,
+  UnifiedGameMapPayload,
+} from '../services/autoMapSecretsInjector';
+import { UnifiedGameMapCanvas } from './UnifiedGameMapCanvas';
 
 export interface ExploreFocusRequest {
   markerId?: string;
@@ -183,6 +187,46 @@ function escapeHtml(raw: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function mountTacticalGridLayer(map: L.Map): L.GridLayer {
+  const GridLayerClass = L.GridLayer.extend({
+    createTile(coords: L.Coords) {
+      const tile = document.createElement('canvas');
+      const size = this.getTileSize();
+      tile.width = size.x;
+      tile.height = size.y;
+      const ctx = tile.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#0b1220';
+        ctx.fillRect(0, 0, size.x, size.y);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+        ctx.lineWidth = 1;
+        const step = 40;
+        for (let x = 0; x < size.x; x += step) {
+          ctx.beginPath();
+          ctx.moveTo(x + 0.5, 0);
+          ctx.lineTo(x + 0.5, size.y);
+          ctx.stroke();
+        }
+        for (let y = 0; y < size.y; y += step) {
+          ctx.beginPath();
+          ctx.moveTo(0, y + 0.5);
+          ctx.lineTo(size.x, y + 0.5);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.16)';
+        ctx.strokeRect(0.5, 0.5, size.x - 1, size.y - 1);
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.45)';
+        ctx.font = '10px "JetBrains Mono", monospace';
+        ctx.fillText(`${coords.x},${coords.y}`, 8, 16);
+      }
+      return tile;
+    },
+  });
+  const layer = new (GridLayerClass as unknown as new () => L.GridLayer)();
+  layer.addTo(map);
+  return layer;
 }
 
 export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
@@ -234,12 +278,6 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
   const [isMyMarkersOnly, setIsMyMarkersOnly] = useState<boolean>(false);
   const [isRulerActive, setIsRulerActive] = useState<boolean>(false);
   const [rulerPoints, setRulerPoints] = useState<Array<{ x: number; z: number }>>([]);
-  const isOwner = Boolean(user && isOwnerAdminEmail(user.email));
-  const [urlImportOpen, setUrlImportOpen] = useState<boolean>(false);
-  const [quickImportUrl, setQuickImportUrl] = useState<string>('');
-  const [quickImportMode, setQuickImportMode] = useState<'secrets' | 'map' | 'both'>('both');
-  const [quickImportBusy, setQuickImportBusy] = useState<boolean>(false);
-  const [quickImportFeedback, setQuickImportFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Scoped per-game, per-map UI filter preferences + collapsible state
   const [filters, setFilters] = useState<ExploreFilters>(() =>
@@ -296,7 +334,9 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [imageReady, setImageReady] = useState<boolean>(false);
   const [imageFailed, setImageFailed] = useState<boolean>(false);
-  const [sourceErrorMsg, setSourceErrorMsg] = useState<string | null>(null);
+  const [usingGridFallback, setUsingGridFallback] = useState<boolean>(false);
+  const [unifiedCanvasMode, setUnifiedCanvasMode] = useState<boolean>(false);
+  const [scanningSecrets, setScanningSecrets] = useState<boolean>(false);
   const [fallbackIframeUrl, setFallbackIframeUrl] = useState<string | null>(null);
 
   // Interaction & rich form states
@@ -318,6 +358,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [moderationToast, setModerationToast] = useState<string | null>(null);
+  const [moderationToastIsError, setModerationToastIsError] = useState<boolean>(true);
 
   const [selectedMarkerId, setSelectedMarkerId] = useState<string | null>(null);
   const [selectedImageBroken, setSelectedImageBroken] = useState<boolean>(false);
@@ -421,6 +462,19 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
     setActiveRouteId(null);
     setRouteDraftMode(false);
     setRouteDraftIds([]);
+    const savedUnified = loadUnifiedGameMap(mapConfig.gameId);
+    if (savedUnified?.markers?.length) {
+      persistDiscoveredSecretsToGameStores(
+        {
+          gameId: mapConfig.gameId,
+          mapId: mapConfig.mapId,
+          items: savedUnified.markers,
+          coordWidth: mapConfig.coordWidth,
+          coordHeight: mapConfig.coordHeight,
+        },
+        { emitEvent: false },
+      );
+    }
     setVisitorMarkers(loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId));
     setVisitorRoutes(loadVisitorRoutes(mapConfig.gameId, mapConfig.mapId));
     setVisitorVotes(loadVisitorVotes(mapConfig.gameId, mapConfig.mapId));
@@ -485,6 +539,16 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       if (unsubscribeRoutes) unsubscribeRoutes();
     };
   }, [mapConfig.gameId, mapConfig.mapId, mapConfig.dataFile, mapConfig.dataFiles]);
+
+  // Refresh local visitor markers cleanly when external AI tools discover secrets
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onCatalogUpdate = () => {
+      setVisitorMarkers(loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId));
+    };
+    window.addEventListener(CATALOG_UPDATED_EVENT, onCatalogUpdate);
+    return () => window.removeEventListener(CATALOG_UPDATED_EVENT, onCatalogUpdate);
+  }, [mapConfig.gameId, mapConfig.mapId]);
 
   // Reset user vote cache when user signs out / changes account
   useEffect(() => {
@@ -568,7 +632,7 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
 
     setImageReady(false);
     setImageFailed(false);
-    setSourceErrorMsg(null);
+    setUsingGridFallback(false);
     setFallbackIframeUrl(null);
 
     const bounds = L.latLngBounds(
@@ -609,20 +673,14 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         );
         if (cancelled) return;
 
-        if (!bestSource) {
-          setImageFailed(true);
-          setSourceErrorMsg(mapConfig.sourceUrl || mapConfig.imageUrl);
-          return;
-        }
-
-        if (bestSource.sourceType === 'iframe_embed') {
+        if (bestSource?.sourceType === 'iframe_embed') {
           setFallbackIframeUrl(bestSource.sourceUrl);
           setImageReady(true);
           return;
         }
 
-        const isXyz = bestSource.sourceType === 'xyz_tiles';
-        const resolvedUrl = bestSource.sourceUrl;
+        const isXyz = bestSource?.sourceType === 'xyz_tiles';
+        const resolvedUrl = bestSource?.sourceUrl || '';
         const tileSize = mapConfig.tileSize || 256;
         const worldSpan = Math.max(mapConfig.coordWidth, mapConfig.coordHeight);
 
@@ -653,7 +711,11 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         activeMap = map;
         mapInstanceRef.current = map;
 
-        if (isXyz) {
+        if (!bestSource || !resolvedUrl) {
+          mountTacticalGridLayer(map);
+          setUsingGridFallback(true);
+          setImageReady(true);
+        } else if (isXyz) {
           let loadedTiles = 0;
           let failedTiles = 0;
           const tileLayer = L.tileLayer(resolvedUrl, {
@@ -691,11 +753,20 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                   timestampMs: Date.now(),
                 });
                 map.removeLayer(tileLayer);
-                L.imageOverlay(safeImg, bounds, { interactive: false }).addTo(map);
+                const fallbackOverlay = L.imageOverlay(safeImg, bounds, { interactive: false }).addTo(map);
+                fallbackOverlay.on('error', () => {
+                  if (!cancelled) {
+                    map.removeLayer(fallbackOverlay);
+                    mountTacticalGridLayer(map);
+                    setUsingGridFallback(true);
+                  }
+                });
                 setImageReady(true);
               } else {
-                setImageFailed(true);
-                setSourceErrorMsg(resolvedUrl);
+                map.removeLayer(tileLayer);
+                mountTacticalGridLayer(map);
+                setUsingGridFallback(true);
+                setImageReady(true);
               }
             }
           });
@@ -738,8 +809,10 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
                 overlay.setUrl(fallbackLocal);
                 setImageReady(true);
               } else {
-                setImageFailed(true);
-                setSourceErrorMsg(resolvedUrl);
+                map.removeLayer(overlay);
+                mountTacticalGridLayer(map);
+                setUsingGridFallback(true);
+                setImageReady(true);
               }
             }
           });
@@ -760,12 +833,28 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           safeInvalidateSize(map);
         });
         window.addEventListener('resize', handleResize);
-      } catch (err) {
+      } catch {
         if (!cancelled) {
-          setImageFailed(true);
-          setSourceErrorMsg(
-            err instanceof Error ? err.message : mapConfig.sourceUrl || mapConfig.imageUrl,
-          );
+          try {
+            const fallbackMap = L.map(container, {
+              crs: L.CRS.Simple,
+              minZoom: -4,
+              maxZoom: 3,
+              zoomControl: false,
+              attributionControl: false,
+            });
+            activeMap = fallbackMap;
+            mapInstanceRef.current = fallbackMap;
+            mountTacticalGridLayer(fallbackMap);
+            routesLayerRef.current = L.layerGroup().addTo(fallbackMap);
+            markersLayerRef.current = L.layerGroup().addTo(fallbackMap);
+            rulerLayerRef.current = L.layerGroup().addTo(fallbackMap);
+            fallbackMap.fitBounds(bounds, { padding: [0, 0] });
+            setUsingGridFallback(true);
+            setImageReady(true);
+          } catch {
+            setImageFailed(true);
+          }
         }
       }
     };
@@ -1101,6 +1190,66 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
       return next;
     });
   }, []);
+
+  const unifiedPayload = useMemo<UnifiedGameMapPayload>(
+    () =>
+      buildUnifiedMapPayload({
+        game: activeGame || {
+          id: mapConfig.gameId,
+          name: mapConfig.name,
+          nameAr: mapConfig.nameAr,
+          shortName: mapConfig.gameId,
+          badgeText: mapConfig.gameId,
+          mode: 'community_explore',
+          storageNamespace: mapConfig.gameId,
+        },
+        mapConfig,
+        markers,
+        lang: lang === 'tr' ? 'en' : lang,
+      }),
+    [activeGame, mapConfig, markers, lang],
+  );
+
+  const handleDiscoverNewSecrets = useCallback(async () => {
+    if (mapConfig.gameId === 'arma_reforger' || scanningSecrets) return;
+    setScanningSecrets(true);
+    try {
+      const langKey = lang === 'tr' ? 'en' : lang;
+      const { addedCount, newMarkers } = await discoverAndInjectNewSecrets(unifiedPayload, langKey);
+      setModerationToastIsError(false);
+      if (addedCount > 0) {
+        setVisitorMarkers(loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId));
+        const preview = newMarkers
+          .slice(0, 4)
+          .map((m) => m.title[langKey] || m.title.ar || m.title.en)
+          .join(' · ');
+        setModerationToast(
+          isAr
+            ? `تم اكتشاف وإضافة ${addedCount} مكان سري جديد على الخريطة (${preview}).`
+            : `Discovered and added ${addedCount} new secret spot(s) to the map (${preview}).`,
+        );
+      } else {
+        setModerationToast(
+          isAr
+            ? 'تم الفحص؛ لا توجد أماكن سرية جديدة إضافية حالياً.'
+            : 'Scan complete; no additional new secrets found right now.',
+        );
+      }
+      setTimeout(() => setModerationToast(null), 5000);
+    } catch (err) {
+      setModerationToastIsError(true);
+      setModerationToast(
+        err instanceof Error
+          ? err.message
+          : isAr
+            ? 'تعذر جلب الأماكن السرية الجديدة حالياً.'
+            : 'Failed to scan for new secret spots.',
+      );
+      setTimeout(() => setModerationToast(null), 6000);
+    } finally {
+      setScanningSecrets(false);
+    }
+  }, [mapConfig.gameId, mapConfig.mapId, scanningSecrets, lang, unifiedPayload, isAr]);
 
   const handleDraftImageFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1544,39 +1693,60 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         }}
       />
 
-      {/* Full-Screen Leaflet Canvas (or Automatic Fallback Iframe if all image sources fell back to iframe) */}
-      <div ref={mapContainerRef} className={`w-full h-full z-0 ${fallbackIframeUrl ? 'hidden' : ''}`} />
-      {fallbackIframeUrl && (
-        <iframe
-          src={fallbackIframeUrl}
-          title={mapTitle}
-          sandbox="allow-scripts allow-same-origin allow-popups"
-          referrerPolicy="no-referrer-when-downgrade"
-          className="w-full h-full border-0 bg-[#070b11] z-0"
-        />
-      )}
-
-      {/* Initial Map Loading Overlay */}
-      {!imageReady && !imageFailed && (
-        <div className="absolute inset-0 z-[500] flex items-center justify-center bg-[#070b11]/80 pointer-events-none">
-          <div className="px-4 py-2.5 rounded-2xl bg-slate-950/85 backdrop-blur-xl border border-white/10 text-xs font-semibold text-slate-200 shadow-2xl">
-            {t.exploreStatusLoadingMap}
+      {/* Full-Screen Leaflet Canvas (or Automatic Fallback Iframe / Unified Canvas) */}
+      {unifiedCanvasMode || imageFailed ? (
+        <div
+          className={`w-full h-full overflow-y-auto bg-[#070b11] px-3 sm:px-6 pb-6 ${
+            hasPortalTabs || !ui.showTopBar ? 'pt-14 sm:pt-16' : 'pt-28 sm:pt-32'
+          }`}
+        >
+          <div className="max-w-5xl mx-auto">
+            <UnifiedGameMapCanvas
+              mapData={unifiedPayload}
+              lang={lang === 'tr' ? 'en' : lang}
+              heightClassName="h-[62vh] min-h-[380px]"
+              onMapChange={(updated) => {
+                saveUnifiedGameMap(updated);
+                persistDiscoveredSecretsToGameStores({
+                  gameId: mapConfig.gameId,
+                  mapId: mapConfig.mapId,
+                  items: updated.markers,
+                  coordWidth: mapConfig.coordWidth,
+                  coordHeight: mapConfig.coordHeight,
+                });
+                setVisitorMarkers(loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId));
+              }}
+            />
           </div>
         </div>
-      )}
+      ) : (
+        <>
+          <div ref={mapContainerRef} className={`w-full h-full z-0 ${fallbackIframeUrl ? 'hidden' : ''}`} />
+          {fallbackIframeUrl && (
+            <iframe
+              src={fallbackIframeUrl}
+              title={mapTitle}
+              sandbox="allow-scripts allow-same-origin allow-popups"
+              referrerPolicy="no-referrer-when-downgrade"
+              className="w-full h-full border-0 bg-[#070b11] z-0"
+            />
+          )}
 
-      {imageFailed && (
-        <div className="absolute inset-0 z-[500] flex items-center justify-center bg-[#070b11]/90 p-6">
-          <div className="max-w-sm rounded-2xl bg-slate-900 border border-rose-500/40 p-5 text-center space-y-2">
-            <AlertCircle className="w-7 h-7 text-rose-400 mx-auto" />
-            <p className="text-sm font-bold text-white">
-              {t.exploreMapFallbackNotice}
-            </p>
-            <p className="text-xs text-slate-400 break-all">
-              {sourceErrorMsg || mapConfig.sourceUrl || mapConfig.imageUrl}
-            </p>
-          </div>
-        </div>
+          {/* Initial Map Loading Overlay */}
+          {!imageReady && (
+            <div className="absolute inset-0 z-[500] flex items-center justify-center bg-[#070b11]/80 pointer-events-none">
+              <div className="px-4 py-2.5 rounded-2xl bg-slate-950/85 backdrop-blur-xl border border-white/10 text-xs font-semibold text-slate-200 shadow-2xl">
+                {t.exploreStatusLoadingMap}
+              </div>
+            </div>
+          )}
+
+          {usingGridFallback && (
+            <div className="pointer-events-none absolute bottom-20 start-3 sm:start-4 z-[600] rounded-lg border border-slate-700/80 bg-slate-950/85 px-2.5 py-1 text-[11px] font-mono text-slate-300 backdrop-blur-md">
+              {isAr ? 'وضع شبكة الإحداثيات التكتيكية' : 'Tactical Coordinate Grid Mode'}
+            </div>
+          )}
+        </>
       )}
 
       {/* Explore Ruler Banner */}
@@ -1701,25 +1871,47 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
               </button>
             )}
 
-            {isOwner && mapConfig.gameId !== 'arma_reforger' && (
-              <button
-                type="button"
-                data-testid="map-owner-url-import-btn"
-                onClick={() => {
-                  setUrlImportOpen((v) => !v);
-                  setRoutesOpen(false);
-                  setExplorersOpen(false);
-                  setQuickImportFeedback(null);
-                }}
-                className={`min-h-[38px] px-3 rounded-xl backdrop-blur-xl border text-xs font-bold shadow-lg flex items-center gap-1.5 transition-colors cursor-pointer ${
-                  urlImportOpen
-                    ? 'bg-amber-400 text-slate-950 border-amber-300'
-                    : 'bg-slate-950/75 hover:bg-slate-900/90 text-amber-300 border-amber-400/35'
-                }`}
-              >
-                <Link2 className="w-3.5 h-3.5 shrink-0" />
-                <span>{lang === 'ar' ? 'استيراد من رابط' : 'Import URL'}</span>
-              </button>
+            {ui.showFilterBar && mapConfig.gameId !== 'arma_reforger' && (
+              <>
+                <button
+                  type="button"
+                  disabled={scanningSecrets}
+                  onClick={() => void handleDiscoverNewSecrets()}
+                  className="min-h-[38px] px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 border border-emerald-400 text-xs font-bold shadow-lg flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {scanningSecrets
+                      ? isAr
+                        ? 'جاري البحث...'
+                        : 'Scanning...'
+                      : isAr
+                        ? '+ جلب وإضافة أماكن سرية جديدة'
+                        : '+ Scan New Secrets'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setUnifiedCanvasMode((v) => !v)}
+                  className={`min-h-[38px] px-3 rounded-xl backdrop-blur-xl border text-xs font-bold shadow-lg flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    unifiedCanvasMode
+                      ? 'bg-amber-400 text-slate-950 border-amber-300'
+                      : 'bg-slate-950/75 hover:bg-slate-900/90 text-slate-100 border-white/10'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">
+                    {unifiedCanvasMode
+                      ? isAr
+                        ? 'الخريطة التفاعلية'
+                        : 'Interactive Map'
+                      : isAr
+                        ? 'العارض الموحّد'
+                        : 'Unified Canvas'}
+                  </span>
+                </button>
+              </>
             )}
 
             {isMyMarkersOnly && (
@@ -1944,143 +2136,6 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
           </div>
         )}
 
-        {isOwner && urlImportOpen && mapConfig.gameId !== 'arma_reforger' && (
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!quickImportUrl.trim()) return;
-              setQuickImportBusy(true);
-              setQuickImportFeedback(null);
-              try {
-                const payload: UnifiedGameMapPayload =
-                  loadUnifiedGameMap(mapConfig.gameId, mapConfig.mapId) || {
-                    gameId: mapConfig.gameId,
-                    gameTitle: gameDisplayName,
-                    mapId: mapConfig.mapId,
-                    markers,
-                    sources: [
-                      ...(mapConfig.sourceUrl || mapConfig.imageUrl
-                        ? [
-                            {
-                              id: 'primary',
-                              name: mapConfig.name,
-                              type:
-                                mapConfig.sourceType === 'xyz_tiles'
-                                  ? ('xyz_tiles' as const)
-                                  : ('image_url' as const),
-                              urlTemplate: mapConfig.sourceUrl || mapConfig.imageUrl,
-                              priority: 1,
-                            },
-                          ]
-                        : []),
-                    ],
-                  };
-                const res = await importGameDataFromUrl({
-                  sourceUrl: quickImportUrl,
-                  mode: quickImportMode,
-                  gameMap: payload,
-                  baseMapConfig: mapConfig,
-                  gameDef: activeGame,
-                });
-                saveImportUrlForGame(mapConfig.gameId, res.cleanUrl, quickImportMode);
-                setVisitorMarkers(loadVisitorMarkers(mapConfig.gameId, mapConfig.mapId));
-                setQuickImportUrl('');
-                setQuickImportFeedback({
-                  type: 'ok',
-                  text:
-                    lang === 'ar'
-                      ? `تمت الإضافة بنجاح: +${res.addedSecrets} مكان سري · +${res.addedSources} مصدر خريطة.`
-                      : `Imported: +${res.addedSecrets} secrets · +${res.addedSources} map sources.`,
-                });
-              } catch (err) {
-                setQuickImportFeedback({
-                  type: 'err',
-                  text:
-                    err instanceof Error
-                      ? err.message
-                      : lang === 'ar'
-                      ? 'فشل الاستيراد من الرابط.'
-                      : 'Failed to import from URL.',
-                });
-              } finally {
-                setQuickImportBusy(false);
-              }
-            }}
-            className="pointer-events-auto w-full sm:w-[400px] rounded-2xl bg-slate-950/92 backdrop-blur-xl border border-amber-400/35 p-3.5 shadow-2xl space-y-2.5"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {lang === 'ar'
-                    ? 'استيراد سريع للمالك من رابط'
-                    : 'Owner Quick URL Auto-Import'}
-                </span>
-              </h3>
-              <button
-                type="button"
-                onClick={() => setUrlImportOpen(false)}
-                className="p-1 rounded-md text-slate-400 hover:text-white cursor-pointer"
-                aria-label={t.dismissLabel}
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <input
-              type="url"
-              dir="ltr"
-              required
-              value={quickImportUrl}
-              onChange={(e) => setQuickImportUrl(e.target.value)}
-              placeholder="https://mapgenie.io/... or https://..."
-              className="w-full min-h-[38px] px-3 rounded-xl bg-slate-900 border border-white/10 text-xs font-mono text-white focus:outline-none focus:border-amber-400"
-            />
-            <div className="flex items-center gap-2">
-              <select
-                value={quickImportMode}
-                onChange={(e) =>
-                  setQuickImportMode(e.target.value as 'secrets' | 'map' | 'both')
-                }
-                className="flex-1 min-h-[38px] px-2.5 rounded-xl bg-slate-900 border border-white/10 text-xs text-white font-semibold"
-              >
-                <option value="both">
-                  {lang === 'ar' ? 'الكل (أسرار + خريطة)' : 'Both (Secrets + Map)'}
-                </option>
-                <option value="secrets">
-                  {lang === 'ar' ? 'أماكن سرية فقط' : 'Secrets Only'}
-                </option>
-                <option value="map">
-                  {lang === 'ar' ? 'خريطة فقط' : 'Map Sources Only'}
-                </option>
-              </select>
-              <button
-                type="submit"
-                disabled={quickImportBusy}
-                className="min-h-[38px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-bold text-xs cursor-pointer"
-              >
-                {quickImportBusy
-                  ? lang === 'ar'
-                    ? 'جارٍ الاستيراد...'
-                    : 'Importing...'
-                  : lang === 'ar'
-                  ? 'استيراد الآن'
-                  : 'Import'}
-              </button>
-            </div>
-            {quickImportFeedback && (
-              <p
-                className={`text-[11px] rounded-lg px-2.5 py-1.5 border ${
-                  quickImportFeedback.type === 'ok'
-                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
-                    : 'bg-rose-500/10 border-rose-500/30 text-rose-200'
-                }`}
-              >
-                {quickImportFeedback.text}
-              </p>
-            )}
-          </form>
-        )}
-
         {/* Add-mode prompt banner */}
         {isAddMode && (
           <div className="pointer-events-auto bg-amber-400 text-slate-950 px-3.5 py-2 rounded-xl shadow-lg flex items-center gap-3 text-xs font-bold">
@@ -2097,7 +2152,13 @@ export const CommunityExploreMap: React.FC<CommunityExploreMapProps> = ({
         )}
 
         {moderationToast && (
-          <div className="pointer-events-auto bg-rose-950/95 border border-rose-500/40 text-rose-200 px-3.5 py-2 rounded-xl text-xs font-semibold shadow-lg">
+          <div
+            className={`pointer-events-auto border px-3.5 py-2 rounded-xl text-xs font-semibold shadow-lg ${
+              moderationToastIsError
+                ? 'bg-rose-950/95 border-rose-500/40 text-rose-200'
+                : 'bg-emerald-950/95 border-emerald-500/40 text-emerald-200'
+            }`}
+          >
             {moderationToast}
           </div>
         )}

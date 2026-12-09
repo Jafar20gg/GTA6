@@ -609,92 +609,6 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["version", "algorithm", "salt", "iv", "ciphertext", "keysCount", "updatedBy", "updatedAt"]
-    },
-    "CustomAiSection": {
-      "title": "CustomAiSection",
-      "description": "Owner-configured built-in or dynamic custom AI-managed department with explicit job scope and live execution status.",
-      "type": "object",
-      "properties": {
-        "sectionId": {
-          "type": "string",
-          "minLength": 2,
-          "maxLength": 60,
-          "pattern": "^[a-z0-9_\\-]+$"
-        },
-        "isBuiltIn": { "type": "boolean" },
-        "titleAr": { "type": "string", "minLength": 1, "maxLength": 90 },
-        "titleEn": { "type": "string", "minLength": 1, "maxLength": 90 },
-        "jobDescription": { "type": "string", "minLength": 3, "maxLength": 600 },
-        "accentTone": {
-          "type": "string",
-          "enum": ["amber", "sky", "emerald", "violet", "rose", "teal"]
-        },
-        "canExecuteSiteTasks": { "type": "boolean" },
-        "currentTaskStatus": {
-          "type": "string",
-          "enum": ["idle", "working", "error"]
-        },
-        "currentTaskLabel": { "type": "string", "minLength": 0, "maxLength": 240 },
-        "lastRunAtMs": { "type": "integer" },
-        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": [
-        "sectionId",
-        "isBuiltIn",
-        "titleAr",
-        "titleEn",
-        "jobDescription",
-        "accentTone",
-        "canExecuteSiteTasks",
-        "currentTaskStatus",
-        "currentTaskLabel",
-        "lastRunAtMs",
-        "authorUid",
-        "createdAt",
-        "updatedAt"
-      ]
-    },
-    "AiSectionLogEntry": {
-      "title": "AiSectionLogEntry",
-      "description": "Chronological owner chat message, live AI step progress, or executed site/supervisor result for a specific AI section.",
-      "type": "object",
-      "properties": {
-        "entryId": {
-          "type": "string",
-          "minLength": 2,
-          "maxLength": 80,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "sectionId": {
-          "type": "string",
-          "minLength": 2,
-          "maxLength": 60,
-          "pattern": "^[a-z0-9_\\-]+$"
-        },
-        "role": {
-          "type": "string",
-          "enum": ["owner", "ai_reply", "work_step", "action_result", "error"]
-        },
-        "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
-        "stepDetails": { "type": "string", "minLength": 0, "maxLength": 500 },
-        "accountUsed": { "type": "string", "minLength": 0, "maxLength": 80 },
-        "createdAtMs": { "type": "integer" },
-        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "createdAt": { "type": "string", "format": "date-time" }
-      },
-      "required": [
-        "entryId",
-        "sectionId",
-        "role",
-        "message",
-        "stepDetails",
-        "accountUsed",
-        "createdAtMs",
-        "authorUid",
-        "createdAt"
-      ]
     }
   },
   "firestore": {
@@ -757,18 +671,6 @@
         "$ref": "#/entities/OwnerAiVault"
       },
       "description": "Owner-only AES-GCM encrypted multi-account API key vault (`ai_keys`)."
-    },
-    "/owner_ai_sections/{sectionId}": {
-      "schema": {
-        "$ref": "#/entities/CustomAiSection"
-      },
-      "description": "Owner-only custom and built-in AI-managed section definitions and active work status."
-    },
-    "/owner_ai_sections/{sectionId}/logs/{entryId}": {
-      "schema": {
-        "$ref": "#/entities/AiSectionLogEntry"
-      },
-      "description": "Owner-only interactive AI chat messages, execution steps, and action reports per section."
     }
   }
 }

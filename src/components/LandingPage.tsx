@@ -9,13 +9,14 @@ import {
   Route,
   ShieldCheck,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import {
   AdSlotItem,
   GameDefinition,
   GameGenreCategory,
   GameNewsItem,
   PlatformLocale,
-} from '../types/multigame';
+} from '../types';
 import { getPlatformText, isRtlLocale } from '../i18n/platformI18n';
 import { getThemeCssVariables, resolveGameTheme } from '../services/gameThemeService';
 import { resolveRelativeAssetUrl } from '../services/staticDataService';
@@ -40,7 +41,7 @@ interface LandingPageProps {
   onResumeLastMap: () => void;
   onQuickJumpGame: (gameId: string, targetTab?: 'maps' | 'secrets') => void;
   onOpenAdmin?: () => void;
-  user?: unknown;
+  user?: User | null;
 }
 
 export const LandingPage: React.FC<LandingPageProps> = ({
@@ -57,6 +58,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onEnterHub,
   onResumeLastMap,
   onQuickJumpGame,
+  onOpenAdmin,
 }) => {
   const isRtl = isRtlLocale(lang);
   const t = getPlatformText(lang);
@@ -95,6 +97,22 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   ];
 
   const [genreFilter, setGenreFilter] = useState<'all' | GameGenreCategory>('all');
+  const [footerTapCount, setFooterTapCount] = useState(0);
+  const [footerTapDeadline, setFooterTapDeadline] = useState(0);
+
+  const handleFooterSecretTap = () => {
+    if (!onOpenAdmin) return;
+    const now = Date.now();
+    const nextCount = now <= footerTapDeadline ? footerTapCount + 1 : 1;
+    if (nextCount >= 7) {
+      setFooterTapCount(0);
+      setFooterTapDeadline(0);
+      onOpenAdmin();
+    } else {
+      setFooterTapCount(nextCount);
+      setFooterTapDeadline(now + 2500);
+    }
+  };
   const featuredGames = games.slice(0, 6);
   const filteredCatalogGames = useMemo(
     () =>
@@ -356,10 +374,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
       </main>
 
-      {/* Clean Footer */}
+      {/* Clean Footer (Visitor-safe; zero public admin buttons or lock icons; 7 rapid taps on v2.6.0 opens hidden owner gate) */}
       <footer className="border-t border-white/10 bg-slate-950/60 py-4 px-4 sm:px-6">
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3 text-xs text-slate-500">
+        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
           <span>{t.footerIsolationNote}</span>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={handleFooterSecretTap}
+              data-testid="footer-version-trigger"
+              className="text-[11px] font-mono tabular-nums text-slate-600 hover:text-slate-500 select-none bg-transparent border-0 p-1 cursor-default"
+            >
+              v2.6.0
+            </button>
+          </div>
         </div>
       </footer>
     </div>

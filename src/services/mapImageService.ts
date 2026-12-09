@@ -3,7 +3,7 @@ import type {
   MapBackupSource,
   MapBackupSourceType,
   MapSourceType,
-} from '../types/multigame';
+} from '../types';
 import {
   buildPriorityMapSourceList,
   resolveMapSourceWithCircuitBreaker,

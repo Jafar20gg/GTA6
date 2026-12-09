@@ -10,17 +10,15 @@ import {
 import { isOwnerAdminEmail } from '../config/backendConfig';
 import { loadOwnerGeminiKey } from './staticDataService';
 
-export type CoreAgentChannel =
+export type StrictAgentChannel =
   | 'supervisor'
   | 'data_secrets'
   | 'news_publish'
   | 'auto_coding'
   | 'health_guard';
 
-export type StrictAgentChannel = CoreAgentChannel | `custom_${string}`;
-
 export interface ChannelRoleDefinition {
-  channel: CoreAgentChannel;
+  channel: StrictAgentChannel;
   titleAr: string;
   titleEn: string;
   jobAr: string;
@@ -28,15 +26,7 @@ export interface ChannelRoleDefinition {
   systemInstruction: string;
 }
 
-export const CORE_AGENT_CHANNELS: CoreAgentChannel[] = [
-  'supervisor',
-  'data_secrets',
-  'news_publish',
-  'auto_coding',
-  'health_guard',
-];
-
-export const CHANNEL_ROLE_DEFINITIONS: Record<CoreAgentChannel, ChannelRoleDefinition> = {
+export const CHANNEL_ROLE_DEFINITIONS: Record<StrictAgentChannel, ChannelRoleDefinition> = {
   supervisor: {
     channel: 'supervisor',
     titleAr: 'قسم المشرف العام (Supervisor)',
@@ -124,7 +114,6 @@ export interface ChannelHubSettings {
 const ISOLATED_KEYS_STORAGE = 'strict_isolated_api_keys_v2';
 const HUB_SETTINGS_STORAGE = 'strict_isolated_hub_settings_v1';
 const LOCAL_VAULT_PASSPHRASE_STORAGE = 'strict_owner_vault_passphrase_v1';
-const CUSTOM_SECTIONS_STORAGE_KEY = 'custom_ai_sections_v1';
 
 export const DEFAULT_CHANNEL_HUB_SETTINGS: ChannelHubSettings = {
   allowSupervisorHealthBackup: true,
@@ -194,27 +183,6 @@ export function saveRememberedVaultPassphrase(passphrase: string): void {
   }
 }
 
-export function isCoreAgentChannel(channel: string): channel is CoreAgentChannel {
-  return (CORE_AGENT_CHANNELS as string[]).includes(channel);
-}
-
-function readCustomSectionSystemInstruction(channel: StrictAgentChannel): string {
-  try {
-    const raw = getSafeStorage()?.getItem(CUSTOM_SECTIONS_STORAGE_KEY);
-    if (!raw) return '';
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return '';
-    const found = parsed.find(
-      (s): s is { sectionId?: string; titleAr?: string; jobDescription?: string } =>
-        Boolean(s && typeof s === 'object' && s.sectionId === channel),
-    );
-    if (!found || !found.jobDescription) return '';
-    return `أنت وكيل قسم "${found.titleAr || channel}" المخصص. شغلته ومهمته الحصرية: ${found.jobDescription}. يُمنع تماماً المساس بلعبة Arma Reforger.`;
-  } catch {
-    return '';
-  }
-}
-
 export function getIsolatedKeys(): IsolatedApiKey[] {
   try {
     const raw = getSafeStorage()?.getItem(ISOLATED_KEYS_STORAGE);
@@ -258,9 +226,10 @@ export function clearIsolatedKeysLocal(): void {
 }
 
 export function maskApiKey(key: string): string {
-  const clean = key.trim();
-  if (clean.length <= 10) return '••••••••';
-  return `${clean.slice(0, 6)}••••${clean.slice(-4)}`;
+  const clean = (key || '').trim();
+  if (!clean) return '••••••••';
+  if (clean.length <= 4) return '••••';
+  return `••••${clean.slice(-4)}`;
 }
 
 // --- Web Crypto AES-GCM Encryption for Cross-Device Owner Firestore Vault ---
@@ -577,14 +546,9 @@ export async function runOnIsolatedChannel(
 
   for (const candidate of candidates) {
     try {
-      const coreRole = isCoreAgentChannel(channel)
-        ? CHANNEL_ROLE_DEFINITIONS[channel]
-        : undefined;
-      const customRoleInstruction = coreRole
-        ? undefined
-        : readCustomSectionSystemInstruction(channel);
+      const channelRole = CHANNEL_ROLE_DEFINITIONS[channel];
       const mergedSystemInstruction = [
-        coreRole?.systemInstruction || customRoleInstruction,
+        channelRole?.systemInstruction,
         opts.systemInstruction,
       ]
         .filter(Boolean)
@@ -665,12 +629,13 @@ export async function runOnIsolatedChannel(
     : new Error(`تعذرت الاستجابة في قناة (${channel}).`);
 }
 
-export function getChannelSummaryStats(
-  extraChannelIds: StrictAgentChannel[] = [],
-): Record<string, { total: number; active: number; totalRequests: number; errors: number }> {
+export function getChannelSummaryStats(): Record<
+  StrictAgentChannel,
+  { total: number; active: number; totalRequests: number; errors: number }
+> {
   const all = getIsolatedKeys();
   const base: Record<
-    string,
+    StrictAgentChannel,
     { total: number; active: number; totalRequests: number; errors: number }
   > = {
     supervisor: { total: 0, active: 0, totalRequests: 0, errors: 0 },
@@ -679,20 +644,161 @@ export function getChannelSummaryStats(
     auto_coding: { total: 0, active: 0, totalRequests: 0, errors: 0 },
     health_guard: { total: 0, active: 0, totalRequests: 0, errors: 0 },
   };
-  for (const extraId of extraChannelIds) {
-    if (!base[extraId]) {
-      base[extraId] = { total: 0, active: 0, totalRequests: 0, errors: 0 };
-    }
-  }
   for (const k of all) {
-    if (!base[k.channel]) {
-      base[k.channel] = { total: 0, active: 0, totalRequests: 0, errors: 0 };
-    }
     const slot = base[k.channel];
+    if (!slot) continue;
     slot.total += 1;
     if (k.active) slot.active += 1;
     slot.totalRequests += k.requestsCount || 0;
     if (k.lastError) slot.errors += 1;
   }
   return base;
+}
+
+export function isChannelWorkspaceActive(channel: StrictAgentChannel): boolean {
+  try {
+    const raw = getSafeStorage()?.getItem('ai_workspace_builtin_status_v1');
+    if (!raw) return true;
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    return parsed?.[`builtin_${channel}`] !== 'paused';
+  } catch {
+    return true;
+  }
+}
+
+export function stripJsonCodeFence(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced && fenced[1]) return fenced[1].trim();
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1);
+  }
+  return trimmed;
+}
+
+export interface RunChannelWithServerFallbackOptions extends RunIsolatedChannelOptions {
+  agentName?: string;
+  domainScope?: string;
+  lang?: 'ar' | 'en';
+  platformSummary?: string;
+  allowServerFallback?: boolean;
+}
+
+/**
+ * Executes a section prompt strictly on the target specialist channel's isolated keys first,
+ * and falls back cleanly to the server-side /api/ai-agents/chat endpoint when no client key
+ * is configured for that channel (or when the client key fails transiently).
+ */
+export async function runChannelWithServerFallback(
+  channel: StrictAgentChannel,
+  prompt: string,
+  opts: RunChannelWithServerFallbackOptions = {},
+): Promise<{
+  result: string;
+  accountUsed: string;
+  keyId: string;
+  source: 'channel_key' | 'server_secret';
+}> {
+  const candidates = resolveChannelKeyCandidates(channel, {
+    apiKeyOverride: opts.apiKeyOverride,
+    allowLegacyFallback: opts.allowLegacyFallback,
+  });
+
+  // Allow explicit override, dedicated keys, general owner backup, env key, and server secret seamlessly
+  const allowBackup = opts.allowLegacyFallback !== false;
+  let clientError: unknown = null;
+  if (candidates.length > 0) {
+    try {
+      const res = await runOnIsolatedChannel(channel, prompt, opts);
+      return { ...res, source: 'channel_key' };
+    } catch (err) {
+      clientError = err;
+    }
+  }
+
+  // Silent secondary attempt via general owner backup or build-time VITE_GEMINI_API_KEY env fallback
+  if (allowBackup) {
+    const extraKeys: Array<{ id: string; accountName: string; apiKey: string }> = [];
+    const ownerBackup = loadOwnerGeminiKey().trim();
+    if (ownerBackup.length >= 10 && !candidates.some((c) => c.apiKey === ownerBackup)) {
+      extraKeys.push({
+        id: 'owner_general_backup',
+        accountName: 'المفتاح الاحتياطي العام',
+        apiKey: ownerBackup,
+      });
+    }
+    const viteEnv =
+      typeof import.meta !== 'undefined'
+        ? (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_GEMINI_API_KEY?.trim()
+        : '';
+    if (viteEnv && viteEnv.length >= 10 && !candidates.some((c) => c.apiKey === viteEnv)) {
+      extraKeys.push({
+        id: 'env_gemini_fallback',
+        accountName: 'مفتاح البيئة الافتراضي',
+        apiKey: viteEnv,
+      });
+    }
+    for (const extra of extraKeys) {
+      try {
+        const res = await runOnIsolatedChannel(channel, prompt, {
+          ...opts,
+          apiKeyOverride: extra.apiKey,
+        });
+        return { ...res, accountUsed: `${extra.accountName} (${maskApiKey(extra.apiKey)})`, source: 'channel_key' };
+      } catch (err) {
+        clientError = err;
+      }
+    }
+  }
+
+  if (opts.allowServerFallback !== false && typeof fetch === 'function') {
+    const roleDef = CHANNEL_ROLE_DEFINITIONS[channel];
+    const roleInstruction = [roleDef?.systemInstruction, opts.systemInstruction]
+      .filter(Boolean)
+      .join('\n\n');
+
+    try {
+      const res = await fetch('/api/ai-agents/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          agentName: opts.agentName || roleDef?.titleEn || channel,
+          roleDescription: roleInstruction || roleDef?.jobEn || channel,
+          domainScope: opts.domainScope || channel,
+          message: prompt,
+          platformSummary: opts.platformSummary || '',
+          lang: opts.lang || 'ar',
+          jsonOutput: Boolean(opts.jsonOutput || opts.responseSchema),
+        }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      const data = contentType.includes('application/json')
+        ? ((await res.json().catch(() => ({}))) as { reply?: string; error?: string })
+        : {};
+      if (res.ok && typeof data.reply === 'string' && data.reply.trim()) {
+        return {
+          result: data.reply.trim(),
+          accountUsed: 'Server Gemini Secret',
+          keyId: 'server_secret',
+          source: 'server_secret',
+        };
+      }
+      if (!clientError && data.error) {
+        throw new Error(data.error);
+      }
+    } catch (serverErr) {
+      if (!clientError && serverErr instanceof Error) {
+        clientError = serverErr;
+      }
+    }
+  }
+
+  if (clientError instanceof Error) {
+    throw clientError;
+  }
+  throw new Error(
+    `لا يوجد مفتاح مفعّل في قناة (${channel}) داخل صفحة الأدمن أو في إعدادات الخادم.`,
+  );
 }

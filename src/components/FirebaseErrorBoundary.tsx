@@ -1,7 +1,7 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
 
-import { PlatformLocale } from '../types/multigame';
+import { PlatformLocale } from '../types';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;

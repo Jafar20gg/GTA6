@@ -9,18 +9,20 @@ import type {
   GameNewsItem,
   GameSecretGuide,
   MapBackupSource,
-} from '../types/multigame';
+} from '../types';
 import {
   shortHeadlinesToGameNewsItems,
   ShortNewsHeadline,
   validateAndNormalizeGitHubPat,
 } from './aiCuratorAndSync';
+import { GAMES_REGISTRY } from '../data/games';
 import {
   buildPlatformPublishFiles,
   publishRepoFilesAtomically,
   RepoFilePayload,
 } from './githubSyncService';
-import { sanitizeBackupSources } from './mapImageService';
+import { canonicalizeGameId, canonicalizeMapId } from './gameIsolation';
+import { sanitizeBackupSources, sanitizeInternalOrDirectUrl, unwrapGoogleRedirectUrl } from './mapImageService';
 import {
   saveCustomGameCloud,
   saveCustomMapCloud,
@@ -50,7 +52,10 @@ import {
   saveVisitorMarkers,
   deleteLocalCustomGame,
 } from './staticDataService';
-import { runOnIsolatedChannel, StrictAgentChannel } from './strictIsolatedAgentHub';
+import {
+  runChannelWithServerFallback,
+  stripJsonCodeFence,
+} from './strictIsolatedAgentHub';
 import { supervisorInspectAndDispatch } from './supervisorAgent';
 
 export interface AutoImportGameResult {
@@ -75,15 +80,11 @@ export interface ExecuteAdminCommandResult {
 }
 
 function slugifyGameId(raw: string): string {
-  const clean = raw
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9_-]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 32);
-  return clean && clean !== 'arma_reforger' && clean !== 'arma-reforger'
-    ? clean
-    : `game_${Date.now().toString(36)}`;
+  const canon = canonicalizeGameId(raw);
+  if (!canon || canon === 'default' || canon === 'arma_reforger') {
+    return `game_${Date.now().toString(36)}`;
+  }
+  return canon;
 }
 
 function mergeUniqueMarkers(
@@ -241,6 +242,13 @@ export async function pushCatalogBundleAndPackagesToGitHub(params: {
       branch: githubCfg.branch,
       error: pushRes.error || 'Auto-push failed.',
     });
+    void supervisorInspectAndDispatch({
+      domain: 'github_sync',
+      sourceChannelOrKey: 'github_atomic_commit',
+      errorMessage: pushRes.error || 'Auto-push to GitHub failed.',
+      contextDetails: `Commit "${params.commitMessage}" failed on ${githubCfg.owner}/${githubCfg.repo}@${githubCfg.branch}`,
+      autoTriggerFix: false,
+    });
   }
 
   return pushRes;
@@ -283,9 +291,11 @@ export async function autoImportCompleteGame(params: {
 
   let rawResult: { result: string; accountUsed: string };
   try {
-    rawResult = await runOnIsolatedChannel('data_secrets', prompt, {
+    rawResult = await runChannelWithServerFallback('data_secrets', prompt, {
       jsonOutput: true,
       apiKeyOverride: params.apiKeyOverride,
+      allowLegacyFallback: true,
+      allowServerFallback: true,
       responseSchema: {
         type: Type.OBJECT,
         properties: {
@@ -367,7 +377,7 @@ export async function autoImportCompleteGame(params: {
     throw err;
   }
 
-  const parsed = JSON.parse(rawResult.result) as {
+  const parsed = JSON.parse(stripJsonCodeFence(rawResult.result)) as {
     gameId?: string;
     title?: { ar?: string; en?: string };
     description?: { ar?: string; en?: string };
@@ -377,12 +387,22 @@ export async function autoImportCompleteGame(params: {
     markers?: Array<Partial<SecretMarker>>;
   };
 
-  const gameId = slugifyGameId(parsed.gameId || title);
-  const mapId = `${gameId}_world`;
+  const requestedSlug = canonicalizeGameId(title);
+  const gameId =
+    requestedSlug === 'gta6'
+      ? 'gta6'
+      : slugifyGameId(parsed.gameId || title);
+  const existingPool = [...GAMES_REGISTRY, ...(params.currentGames || []), ...loadLocalCustomGames()];
+  const existingGame = existingPool.find((g) => canonicalizeGameId(g.id) === gameId);
+  const mapId = canonicalizeMapId(
+    gameId,
+    existingGame?.maps?.[0]?.mapId || (gameId === 'gta6' ? 'leonida' : `${gameId}_world`),
+  );
   const genre: GameDefinition['genre'] =
-    parsed.genre === 'action_rpg' || parsed.genre === 'survival_classic'
+    existingGame?.genre ||
+    (parsed.genre === 'action_rpg' || parsed.genre === 'survival_classic'
       ? parsed.genre
-      : 'open_world';
+      : 'open_world');
 
   const safeAccent =
     typeof parsed.theme?.accent === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.theme.accent)
@@ -607,6 +627,90 @@ export async function autoImportCompleteGame(params: {
 }
 
 /**
+ * Safely unwraps (e.g. google.com/url?q=...) and validates an external map/guide URL,
+ * infers the target game cleanly (canonicalizing GTA 6 -> gta6 / leonida and blocking Arma Reforger),
+ * and imports its map + secrets bundle via the isolated `data_secrets` channel.
+ */
+export async function autoImportGameFromUrl(params: {
+  url: string;
+  currentGames?: GameDefinition[];
+  catalogOrder?: string[];
+  adSlots?: AdSlotItem[];
+  adsConfig?: AdsConfig;
+  newsItems?: GameNewsItem[];
+  user?: User | null;
+  skipGitHubPush?: boolean;
+  apiKeyOverride?: string;
+}): Promise<AutoImportGameResult & { resolvedUrl: string }> {
+  const unwrapped = unwrapGoogleRedirectUrl(params.url || '');
+  const checked = sanitizeInternalOrDirectUrl(unwrapped.url || params.url || '', {
+    allowHttp: false,
+    allowRelative: false,
+  });
+  if (!checked.valid || !checked.normalized) {
+    throw new Error(
+      checked.error || 'الرابط غير صالح أو غير آمن (يجب أن يكون HTTPS عاماً بدون روابط داخلية).',
+    );
+  }
+
+  const resolvedUrl = checked.normalized;
+  if (/arma[-_\s]*reforger/i.test(resolvedUrl)) {
+    throw new Error('Arma Reforger معزولة بالكامل ومحمية من الاستيراد أو التعديل الآلي.');
+  }
+
+  let inferredTitle = '';
+  try {
+    const u = new URL(resolvedUrl);
+    const segments = u.pathname
+      .split('/')
+      .map((s) => decodeURIComponent(s).replace(/\.[a-z0-9]{2,5}$/i, '').trim())
+      .filter((s) => s.length >= 2 && !/^(map|maps|guide|wiki|games|en|ar|world|index)$/i.test(s));
+    const rawCandidate = segments[0] || u.hostname.replace(/^www\./, '').split('.')[0] || 'Imported Game';
+    inferredTitle = rawCandidate.replace(/[-_]+/g, ' ').trim();
+  } catch {
+    inferredTitle = 'Imported Game';
+  }
+
+  if (canonicalizeGameId(inferredTitle) === 'gta6' || /gta[-_\s]*(6|vi)|leonida/i.test(resolvedUrl)) {
+    inferredTitle = 'GTA 6';
+  }
+
+  const imported = await autoImportCompleteGame({
+    gameTitle: inferredTitle,
+    currentGames: params.currentGames,
+    catalogOrder: params.catalogOrder,
+    adSlots: params.adSlots,
+    adsConfig: params.adsConfig,
+    newsItems: params.newsItems,
+    user: params.user,
+    skipGitHubPush: params.skipGitHubPush,
+    apiKeyOverride: params.apiKeyOverride,
+  });
+
+  // Attach verified URL cleanly as a backup or iframe reference on the unified map config
+  const nextBackup: MapBackupSource = {
+    sourceType: /\.(png|jpe?g|webp|avif)(\?|$)/i.test(resolvedUrl) ? 'image_url' : 'iframe_embed',
+    sourceUrl: resolvedUrl,
+    label: 'Imported Link Source',
+  };
+  const existingBackups = imported.mapConfig.backupSources || [];
+  if (!existingBackups.some((b) => b.sourceUrl === resolvedUrl)) {
+    const updatedMap: ExploreMapConfig = {
+      ...imported.mapConfig,
+      backupSources: [nextBackup, ...existingBackups].slice(0, 6),
+      updatedAtMs: Date.now(),
+    };
+    saveLocalCustomMap(updatedMap);
+    imported.mapConfig = updatedMap;
+  }
+
+  return {
+    ...imported,
+    resolvedUrl,
+  };
+}
+
+/**
  * Full Autonomous Admin Command Executor using the isolated `auto_coding` channel:
  * interprets free-form Arabic/English Admin commands (add games, add secrets/vehicles,
  * remove games safely while protecting Arma Reforger, publish 1-line news briefs)
@@ -621,7 +725,6 @@ export async function executeAutonomousAdminCommand(params: {
   newsItems: GameNewsItem[];
   user?: User | null;
   apiKeyOverride?: string;
-  channel?: StrictAgentChannel;
 }): Promise<ExecuteAdminCommandResult> {
   const cmd = params.adminCommand.trim();
   if (cmd.length < 3) {
@@ -650,12 +753,13 @@ export async function executeAutonomousAdminCommand(params: {
     `- shortNews: عناوين أخبار مختصرة سطر واحد بالعربية والإنجليزية (بدون روابط خارجية)`,
   ].join('\n');
 
-  const targetChannel: StrictAgentChannel = params.channel || 'auto_coding';
   let rawResult: { result: string; accountUsed: string };
   try {
-    rawResult = await runOnIsolatedChannel(targetChannel, prompt, {
+    rawResult = await runChannelWithServerFallback('auto_coding', prompt, {
       jsonOutput: true,
       apiKeyOverride: params.apiKeyOverride,
+      allowLegacyFallback: true,
+      allowServerFallback: true,
       responseSchema: {
         type: Type.OBJECT,
         properties: {
@@ -707,14 +811,14 @@ export async function executeAutonomousAdminCommand(params: {
     const errMsg = err instanceof Error ? err.message : String(err);
     void supervisorInspectAndDispatch({
       domain: 'coding_bug',
-      sourceChannelOrKey: targetChannel,
+      sourceChannelOrKey: 'auto_coding',
       errorMessage: errMsg,
       contextDetails: `Autonomous admin command failed: "${cmd.slice(0, 120)}"`,
     });
     throw err;
   }
 
-  const plan = JSON.parse(rawResult.result) as {
+  const plan = JSON.parse(stripJsonCodeFence(rawResult.result)) as {
     summary?: string;
     gamesToImport?: string[];
     gamesToRemove?: string[];
@@ -870,3 +974,5 @@ export async function executeAutonomousAdminCommand(params: {
     ...(pushRes.commitSha ? { commitSha: pushRes.commitSha } : {}),
   };
 }
+
+

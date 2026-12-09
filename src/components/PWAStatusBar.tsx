@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Download, Smartphone, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
 import { isRtlLocale } from '../i18n/platformI18n';
-import { PlatformLocale } from '../types/multigame';
+import { PlatformLocale } from '../types';
 
 const INSTALL_LABELS: Record<PlatformLocale, { install: string; iosBtn: string; iosTitle: string; iosSteps: string; close: string }> = {
   ar: {
@@ -126,16 +126,32 @@ export const PWAInstallButton: React.FC<{ lang: PlatformLocale; accentColor?: st
 
 export const OfflineIndicator: React.FC<{ lang: PlatformLocale }> = ({ lang }) => {
   const isOnline = useOnlineStatus();
-  if (isOnline) return null;
+  const [dismissed, setDismissed] = useState(false);
+
+  useEffect(() => {
+    if (isOnline && dismissed) {
+      setDismissed(false);
+    }
+  }, [isOnline, dismissed]);
+
+  if (isOnline || dismissed) return null;
 
   return (
     <div
       role="status"
       dir={isRtlLocale(lang) ? 'rtl' : 'ltr'}
-      className="fixed bottom-4 start-4 z-[1250] flex items-center gap-2 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 shadow-xl"
+      className="fixed top-[66px] sm:top-[72px] left-1/2 -translate-x-1/2 z-[1250] flex items-center gap-2 rounded-xl bg-amber-500 px-3.5 py-1.5 text-xs font-bold text-slate-950 shadow-xl border border-amber-300/60 max-w-[92vw]"
     >
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
-      <span>{OFFLINE_LABELS[lang] || OFFLINE_LABELS.en}</span>
+      <span className="truncate">{OFFLINE_LABELS[lang] || OFFLINE_LABELS.en}</span>
+      <button
+        type="button"
+        onClick={() => setDismissed(true)}
+        aria-label={INSTALL_LABELS[lang]?.close || 'Close'}
+        className="p-0.5 rounded hover:bg-slate-950/15 cursor-pointer shrink-0"
+      >
+        <X className="w-3.5 h-3.5" />
+      </button>
     </div>
   );
 };

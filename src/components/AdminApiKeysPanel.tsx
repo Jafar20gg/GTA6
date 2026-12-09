@@ -3,18 +3,15 @@ import type { User } from 'firebase/auth';
 import {
   AlertCircle,
   Check,
-  ChevronDown,
-  ChevronUp,
   Cloud,
-  Edit3,
   Eye,
   EyeOff,
   KeyRound,
+  Link2,
   Lock,
-  MessageSquare,
+  MessageSquareMore,
   Plus,
   RefreshCw,
-  Send,
   ShieldCheck,
   Terminal,
   Trash2,
@@ -26,26 +23,11 @@ import type {
   GameDefinition,
   GameNewsItem,
   PlatformLocale,
-} from '../types/multigame';
+} from '../types';
 import { isOwnerAdminEmail } from '../config/backendConfig';
 import {
-  AI_SECTION_LOGS_EVENT,
-  AI_SECTIONS_EVENT,
-  AiSectionAccentTone,
-  AiSectionLogEntry,
-  AiSectionRecord,
-  clearSectionLogs,
-  createCustomAiSection,
-  deleteCustomAiSection,
-  getAllAiSections,
-  loadSectionLogs,
-  sendSectionChatCommand,
-  syncAiSectionsFromFirestore,
-  syncSectionLogsFromFirestore,
-  updateCustomAiSection,
-} from '../services/aiSectionWorkspaceService';
-import {
   autoImportCompleteGame,
+  autoImportGameFromUrl,
   executeAutonomousAdminCommand,
 } from '../services/autonomousSiteController';
 import {
@@ -61,7 +43,6 @@ import {
   CHANNEL_ROLE_DEFINITIONS,
   getChannelSummaryStats,
   getIsolatedKeys,
-  isCoreAgentChannel,
   ISOLATED_KEYS_EVENT,
   IsolatedApiKey,
   loadChannelHubSettings,
@@ -78,7 +59,16 @@ import {
 import {
   loadLocalNewsItems,
   loadOwnerGitHubSyncStatus,
+  saveLocalNewsItems,
 } from '../services/staticDataService';
+import {
+  fetchShortNewsHeadlines,
+  shortHeadlinesToGameNewsItems,
+} from '../services/aiCuratorAndSync';
+import { saveNewsFeedToCloud } from '../services/platformCatalogService';
+import { runDataSecretsAction } from '../services/autoMapSecretsInjector';
+import { AiMeetingRoomPanel } from './AiMeetingRoomPanel';
+import { SectionAiBar } from './SectionAiBar';
 
 interface AdminApiKeysPanelProps {
   lang: PlatformLocale;
@@ -93,31 +83,28 @@ interface AdminApiKeysPanelProps {
   onNotice?: (notice: { type: 'ok' | 'err'; text: string }) => void;
 }
 
-const ACCENT_BORDER_CLASSES: Record<AiSectionAccentTone, string> = {
-  amber: 'border-amber-500/40',
-  sky: 'border-sky-500/40',
-  emerald: 'border-emerald-500/40',
-  violet: 'border-violet-500/40',
-  rose: 'border-rose-500/40',
-  teal: 'border-teal-500/40',
+const SECTION_ACCENT_CLASSES: Record<StrictAgentChannel, string> = {
+  supervisor: 'border-amber-500/40',
+  data_secrets: 'border-sky-500/40',
+  news_publish: 'border-emerald-500/40',
+  auto_coding: 'border-violet-500/40',
+  health_guard: 'border-rose-500/40',
 };
 
-const ACCENT_TITLE_COLORS: Record<AiSectionAccentTone, string> = {
-  amber: 'text-amber-300',
-  sky: 'text-sky-300',
-  emerald: 'text-emerald-300',
-  violet: 'text-violet-300',
-  rose: 'text-rose-300',
-  teal: 'text-teal-300',
+const SECTION_TITLE_COLORS: Record<StrictAgentChannel, string> = {
+  supervisor: 'text-amber-300',
+  data_secrets: 'text-sky-300',
+  news_publish: 'text-emerald-300',
+  auto_coding: 'text-violet-300',
+  health_guard: 'text-rose-300',
 };
 
-const ACCENT_TONE_OPTIONS: Array<{ tone: AiSectionAccentTone; labelAr: string; labelEn: string }> = [
-  { tone: 'teal', labelAr: 'فيروزي', labelEn: 'Teal' },
-  { tone: 'amber', labelAr: 'ذهبي', labelEn: 'Amber' },
-  { tone: 'sky', labelAr: 'أزرق', labelEn: 'Sky' },
-  { tone: 'emerald', labelAr: 'أخضر', labelEn: 'Emerald' },
-  { tone: 'violet', labelAr: 'بنفسجي', labelEn: 'Violet' },
-  { tone: 'rose', labelAr: 'أحمر', labelEn: 'Rose' },
+const ALL_CHANNELS: StrictAgentChannel[] = [
+  'supervisor',
+  'data_secrets',
+  'news_publish',
+  'auto_coding',
+  'health_guard',
 ];
 
 export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
@@ -135,42 +122,18 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
   const isAr = lang === 'ar';
   const isOwner = Boolean(user && isOwnerAdminEmail(user.email));
 
-  // Core + Custom AI Sections State
-  const [sections, setSections] = useState<AiSectionRecord[]>(() => getAllAiSections(lang));
-  const [logsVersion, setLogsVersion] = useState(0);
-
-  // Add New Custom AI Section State
-  const [showCreateSection, setShowCreateSection] = useState(false);
-  const [newSecTitle, setNewSecTitle] = useState('');
-  const [newSecJob, setNewSecJob] = useState('');
-  const [newSecAccent, setNewSecAccent] = useState<AiSectionAccentTone>('teal');
-  const [newSecCanExecute, setNewSecCanExecute] = useState(true);
-  const [newSecAccountName, setNewSecAccountName] = useState('');
-  const [newSecInitialKey, setNewSecInitialKey] = useState('');
-  const [newSecShowKey, setNewSecShowKey] = useState(false);
-  const [creatingSection, setCreatingSection] = useState(false);
-
-  // Edit / Delete Custom Section State
-  const [editingSectionId, setEditingSectionId] = useState<StrictAgentChannel | null>(null);
-  const [editSecTitle, setEditSecTitle] = useState('');
-  const [editSecJob, setEditSecJob] = useState('');
-  const [editSecCanExecute, setEditSecCanExecute] = useState(true);
-  const [savingEditSection, setSavingEditSection] = useState(false);
-  const [confirmDeleteSectionId, setConfirmDeleteSectionId] = useState<StrictAgentChannel | null>(
-    null,
-  );
-
-  // Per-Section Conversation & Work Log Drawer State
-  const [expandedChats, setExpandedChats] = useState<Record<string, boolean>>({});
-  const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
-  const [chatBusyMap, setChatBusyMap] = useState<Record<string, boolean>>({});
-
   // Keys & Channel Hub State
   const [keys, setKeys] = useState<IsolatedApiKey[]>(() => getIsolatedKeys());
   const [hubSettings, setHubSettings] = useState(() => loadChannelHubSettings());
   const [inputsByChannel, setInputsByChannel] = useState<
-    Record<string, { accountName: string; apiKey: string; showKey: boolean }>
-  >({});
+    Record<StrictAgentChannel, { accountName: string; apiKey: string; showKey: boolean }>
+  >({
+    supervisor: { accountName: '', apiKey: '', showKey: false },
+    data_secrets: { accountName: '', apiKey: '', showKey: false },
+    news_publish: { accountName: '', apiKey: '', showKey: false },
+    auto_coding: { accountName: '', apiKey: '', showKey: false },
+    health_guard: { accountName: '', apiKey: '', showKey: false },
+  });
 
   // Encrypted Cloud Vault State
   const [vaultPassphrase, setVaultPassphrase] = useState(() => loadRememberedVaultPassphrase());
@@ -182,17 +145,21 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
   // Autonomous Site Controller State
   const [importGameTitle, setImportGameTitle] = useState('');
   const [importingGame, setImportingGame] = useState(false);
+  const [importGameUrl, setImportGameUrl] = useState('');
+  const [importingUrl, setImportingUrl] = useState(false);
   const [adminCommand, setAdminCommand] = useState('');
   const [runningCommand, setRunningCommand] = useState(false);
 
   // Supervisor Issue Table State
   const [issues, setIssues] = useState<SupervisorIssueReport[]>(() => loadSupervisorIssues());
-  const [issueStatusFilter, setIssueStatusFilter] = useState<
-    'all' | SupervisorIssueReport['status']
-  >('all');
+  const [issueStatusFilter, setIssueStatusFilter] = useState<'all' | SupervisorIssueReport['status']>('all');
   const [issueSearch, setIssueSearch] = useState('');
   const [issueBusyId, setIssueBusyId] = useState<string | null>(null);
+  const [activeMeetingIssue, setActiveMeetingIssue] = useState<SupervisorIssueReport | null>(null);
   const [runningTestInspect, setRunningTestInspect] = useState(false);
+  const [runningSecretsScan, setRunningSecretsScan] = useState(false);
+  const [runningQuickNews, setRunningQuickNews] = useState(false);
+  const [runningHealthSweep, setRunningHealthSweep] = useState(false);
 
   // Local section feedback banner
   const [localMsg, setLocalMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -202,23 +169,13 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
     onNotice?.({ type, text });
   };
 
-  // Sync sections & encrypted Firestore vault when Owner signs in
+  // Detect & optionally auto-unlock encrypted Firestore vault when Owner signs in
   useEffect(() => {
-    setSections(getAllAiSections(lang));
     if (!isOwner || !user) {
       setCloudVaultExists(null);
       return;
     }
     let cancelled = false;
-
-    void syncAiSectionsFromFirestore(user)
-      .then((synced) => {
-        if (!cancelled) setSections(getAllAiSections(lang).length >= synced.length ? getAllAiSections(lang) : synced);
-      })
-      .catch(() => {
-        // Keep local sections available offline
-      });
-
     void loadEncryptedVaultEnvelopeFromFirestore(user)
       .then(async (env) => {
         if (cancelled) return;
@@ -244,50 +201,31 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
       .catch(() => {
         if (!cancelled) setCloudVaultExists(false);
       });
-
     return () => {
       cancelled = true;
     };
-  }, [isOwner, user?.uid, lang]);
+  }, [isOwner, user?.uid]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onKeysUpdate = () => setKeys(getIsolatedKeys());
     const onIssuesUpdate = () => setIssues(loadSupervisorIssues());
-    const onSectionsUpdate = () => setSections(getAllAiSections(lang));
-    const onLogsUpdate = () => setLogsVersion((v) => v + 1);
     window.addEventListener(ISOLATED_KEYS_EVENT, onKeysUpdate);
     window.addEventListener(SUPERVISOR_ISSUES_EVENT, onIssuesUpdate);
-    window.addEventListener(AI_SECTIONS_EVENT, onSectionsUpdate);
-    window.addEventListener(AI_SECTION_LOGS_EVENT, onLogsUpdate);
     return () => {
       window.removeEventListener(ISOLATED_KEYS_EVENT, onKeysUpdate);
       window.removeEventListener(SUPERVISOR_ISSUES_EVENT, onIssuesUpdate);
-      window.removeEventListener(AI_SECTIONS_EVENT, onSectionsUpdate);
-      window.removeEventListener(AI_SECTION_LOGS_EVENT, onLogsUpdate);
     };
-  }, [lang]);
+  }, []);
 
-  const channelStats = useMemo(
-    () => getChannelSummaryStats(sections.map((s) => s.sectionId)),
-    [keys, sections],
+  const channelStats = useMemo(() => getChannelSummaryStats(), [keys]);
+  const platformSummary = useMemo(
+    () =>
+      `Games: ${games.length}, News: ${newsItems.length}, Active isolated keys: ${
+        keys.filter((k) => k.active).length
+      }, Open supervisor issues: ${issues.filter((i) => i.status !== 'resolved').length}`,
+    [games.length, newsItems.length, keys, issues],
   );
-
-  const logsBySection = useMemo(() => {
-    const map: Record<string, AiSectionLogEntry[]> = {};
-    for (const s of sections) {
-      map[s.sectionId] = loadSectionLogs(s.sectionId);
-    }
-    return map;
-  }, [sections, logsVersion]);
-
-  const sectionTitleLookup = useMemo(() => {
-    const lookup: Record<string, { ar: string; en: string }> = {};
-    for (const s of sections) {
-      lookup[s.sectionId] = { ar: s.titleAr, en: s.titleEn };
-    }
-    return lookup;
-  }, [sections]);
 
   const filteredIssues = useMemo(() => {
     const q = issueSearch.trim().toLowerCase();
@@ -317,24 +255,22 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
     }
   };
 
-  const getSectionInput = (channel: StrictAgentChannel) =>
-    inputsByChannel[channel] || { accountName: '', apiKey: '', showKey: false };
-
   const updateSectionInput = (
     channel: StrictAgentChannel,
     patch: Partial<{ accountName: string; apiKey: string; showKey: boolean }>,
   ) => {
     setInputsByChannel((prev) => ({
       ...prev,
-      [channel]: { ...getSectionInput(channel), ...patch },
+      [channel]: { ...prev[channel], ...patch },
     }));
   };
 
-  const handleSaveForSection = async (e: React.FormEvent, section: AiSectionRecord) => {
+  const handleSaveForSection = async (e: React.FormEvent, channel: StrictAgentChannel) => {
     e.preventDefault();
-    const currentInput = getSectionInput(section.sectionId);
+    const currentInput = inputsByChannel[channel];
     const trimmedKey = currentInput.apiKey.trim();
-    const sectionTitle = isAr ? section.titleAr : section.titleEn;
+    const role = CHANNEL_ROLE_DEFINITIONS[channel];
+    const sectionTitle = isAr ? role.titleAr : role.titleEn;
 
     if (trimmedKey.length < 10) {
       emitFeedback(
@@ -344,18 +280,18 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
       return;
     }
 
-    const existingCount = keys.filter((k) => k.channel === section.sectionId).length;
+    const existingCount = keys.filter((k) => k.channel === channel).length;
     const nextItem: IsolatedApiKey = {
-      id: `${section.sectionId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      id: `${channel}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       accountName: currentInput.accountName.trim() || `${sectionTitle} #${existingCount + 1}`,
       apiKey: trimmedKey,
-      channel: section.sectionId,
+      channel,
       active: true,
       requestsCount: 0,
     };
 
     const updated = [...keys, nextItem];
-    updateSectionInput(section.sectionId, { accountName: '', apiKey: '', showKey: false });
+    updateSectionInput(channel, { accountName: '', apiKey: '', showKey: false });
     await syncKeysWithOptionalCloud(updated);
     emitFeedback(
       'ok',
@@ -363,159 +299,6 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
         ? `تم حفظ مفتاح "${nextItem.accountName}" داخل (${sectionTitle}).`
         : `Saved "${nextItem.accountName}" inside (${sectionTitle}).`,
     );
-  };
-
-  const handleCreateCustomSection = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setCreatingSection(true);
-    setLocalMsg(null);
-    try {
-      const res = await createCustomAiSection({
-        titleAr: newSecTitle,
-        jobDescription: newSecJob,
-        accentTone: newSecAccent,
-        canExecuteSiteTasks: newSecCanExecute,
-        initialAccountName: newSecAccountName,
-        initialApiKey: newSecInitialKey,
-        user,
-      });
-      setSections(getAllAiSections(lang));
-      setKeys(getIsolatedKeys());
-      setLogsVersion((v) => v + 1);
-      setExpandedChats((prev) => ({ ...prev, [res.section.sectionId]: true }));
-      setNewSecTitle('');
-      setNewSecJob('');
-      setNewSecAccountName('');
-      setNewSecInitialKey('');
-      setNewSecShowKey(false);
-      setShowCreateSection(false);
-      if (res.initialKeySaved && isOwner && user && vaultPassphrase.trim().length >= 4) {
-        void saveEncryptedVaultToFirestore(getIsolatedKeys(), vaultPassphrase, user).catch(() => {});
-      }
-      emitFeedback(
-        'ok',
-        isAr
-          ? `تم إنشاء قسم "${res.section.titleAr}" مع سجل المحادثة والعمل الخاص به.`
-          : `Created custom section "${res.section.titleEn}" with live chat & work log.`,
-      );
-    } catch (err) {
-      emitFeedback(
-        'err',
-        err instanceof Error ? err.message : 'تعذر إنشاء القسم المخصص.',
-      );
-    } finally {
-      setCreatingSection(false);
-    }
-  };
-
-  const handleStartEditSection = (section: AiSectionRecord) => {
-    setEditingSectionId(section.sectionId);
-    setEditSecTitle(section.titleAr);
-    setEditSecJob(section.jobDescription);
-    setEditSecCanExecute(section.canExecuteSiteTasks);
-  };
-
-  const handleSaveEditSection = async (e: React.FormEvent, sectionId: StrictAgentChannel) => {
-    e.preventDefault();
-    if (editSecTitle.trim().length < 2 || editSecJob.trim().length < 3) {
-      emitFeedback(
-        'err',
-        isAr ? 'أدخل اسماً ووصفاً واضحاً لمهمة القسم.' : 'Enter valid title and job description.',
-      );
-      return;
-    }
-    setSavingEditSection(true);
-    try {
-      await updateCustomAiSection(
-        sectionId,
-        {
-          titleAr: editSecTitle,
-          titleEn: editSecTitle,
-          jobDescription: editSecJob,
-          canExecuteSiteTasks: editSecCanExecute,
-        },
-        user,
-      );
-      setSections(getAllAiSections(lang));
-      setEditingSectionId(null);
-      emitFeedback('ok', isAr ? 'تم تحديث بيانات القسم ومهمته بنجاح.' : 'Section updated.');
-    } catch (err) {
-      emitFeedback('err', err instanceof Error ? err.message : 'Failed to update section.');
-    } finally {
-      setSavingEditSection(false);
-    }
-  };
-
-  const handleDeleteCustomSection = async (sectionId: StrictAgentChannel) => {
-    try {
-      await deleteCustomAiSection(sectionId, { removeKeys: true, user });
-      setConfirmDeleteSectionId(null);
-      setSections(getAllAiSections(lang));
-      setKeys(getIsolatedKeys());
-      setLogsVersion((v) => v + 1);
-      emitFeedback('ok', isAr ? 'تم حذف القسم المخصص وسجله.' : 'Custom section deleted.');
-    } catch (err) {
-      emitFeedback('err', err instanceof Error ? err.message : 'Failed to delete section.');
-    }
-  };
-
-  const handleToggleChatDrawer = (sectionId: StrictAgentChannel) => {
-    const willOpen = !expandedChats[sectionId];
-    setExpandedChats((prev) => ({ ...prev, [sectionId]: willOpen }));
-    if (willOpen && isOwner && user) {
-      void syncSectionLogsFromFirestore(sectionId, user)
-        .then(() => setLogsVersion((v) => v + 1))
-        .catch(() => {});
-    }
-  };
-
-  const handleSendSectionChat = async (e: React.FormEvent, section: AiSectionRecord) => {
-    e.preventDefault();
-    const draft = (chatDrafts[section.sectionId] || '').trim();
-    if (draft.length < 2) return;
-
-    setChatBusyMap((prev) => ({ ...prev, [section.sectionId]: true }));
-    setExpandedChats((prev) => ({ ...prev, [section.sectionId]: true }));
-    setChatDrafts((prev) => ({ ...prev, [section.sectionId]: '' }));
-    setLocalMsg(null);
-
-    try {
-      const res = await sendSectionChatCommand({
-        sectionId: section.sectionId,
-        message: draft,
-        games,
-        catalogOrder,
-        adSlots,
-        adsConfig,
-        newsItems,
-        user,
-        onProgress: () => {
-          setSections(getAllAiSections(lang));
-          setLogsVersion((v) => v + 1);
-        },
-        onCatalogMutated,
-        onNewsItemsChange,
-      });
-      setSections(getAllAiSections(lang));
-      setLogsVersion((v) => v + 1);
-      setKeys(getIsolatedKeys());
-      emitFeedback(
-        'ok',
-        isAr
-          ? `${section.titleAr}: ${res.reply.slice(0, 110)}`
-          : `${section.titleEn}: ${res.reply.slice(0, 110)}`,
-      );
-    } catch (err) {
-      setSections(getAllAiSections(lang));
-      setLogsVersion((v) => v + 1);
-      setIssues(loadSupervisorIssues());
-      emitFeedback(
-        'err',
-        err instanceof Error ? err.message : 'تعذر تنفيذ الطلب في هذا القسم.',
-      );
-    } finally {
-      setChatBusyMap((prev) => ({ ...prev, [section.sectionId]: false }));
-    }
   };
 
   const handleToggleKeyActive = async (id: string) => {
@@ -658,6 +441,41 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
     }
   };
 
+  const handleAutoImportFromUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!importGameUrl.trim()) return;
+    setImportingUrl(true);
+    setLocalMsg(null);
+    try {
+      const res = await autoImportGameFromUrl({
+        url: importGameUrl.trim(),
+        currentGames: games,
+        catalogOrder,
+        adSlots,
+        adsConfig,
+        newsItems,
+        user,
+      });
+      setImportGameUrl('');
+      setKeys(getIsolatedKeys());
+      onCatalogMutated?.();
+      emitFeedback(
+        'ok',
+        isAr
+          ? `تم الاستيراد التلقائي من الرابط لـ "${res.game.nameAr}" (${res.markersAdded} نقطة)${res.syncedToGitHub ? ' + رفع فوري إلى GitHub' : ''}.`
+          : `Auto-imported "${res.game.name}" from URL (${res.markersAdded} markers)${res.syncedToGitHub ? ' + pushed to GitHub' : ''}.`,
+      );
+    } catch (err) {
+      setIssues(loadSupervisorIssues());
+      emitFeedback(
+        'err',
+        err instanceof Error ? err.message : 'URL auto-import failed.',
+      );
+    } finally {
+      setImportingUrl(false);
+    }
+  };
+
   const handleRunAdminCommand = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adminCommand.trim()) return;
@@ -723,8 +541,104 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
       });
       setIssues(loadSupervisorIssues());
       setKeys(getIsolatedKeys());
+      emitFeedback(
+        'ok',
+        isAr ? 'تم تنفيذ فحص المشرف العام وتحديث سجل البلاغات.' : 'Supervisor inspection completed.',
+      );
     } finally {
       setRunningTestInspect(false);
+    }
+  };
+
+  const handleQuickSecretsScan = async () => {
+    setRunningSecretsScan(true);
+    setLocalMsg(null);
+    try {
+      const res = await runDataSecretsAction({
+        games,
+        lang: lang === 'tr' ? 'en' : lang,
+      });
+      setKeys(getIsolatedKeys());
+      onCatalogMutated?.();
+      const gamesLabel = res.gamesProcessed.join('، ');
+      const titlesList = res.titlesPreview.slice(0, 5).join(' · ');
+      emitFeedback(
+        'ok',
+        res.totalAdded > 0
+          ? isAr
+            ? `تم جلب وإضافة ${res.totalAdded} مكان/معلومة سرية لـ (${gamesLabel}): ${titlesList}`
+            : `Fetched & added ${res.totalAdded} new secret(s) for (${res.gamesProcessed.join(', ')}): ${titlesList}`
+          : isAr
+            ? `تم فحص (${gamesLabel}) ولم ترجع نقاط جديدة إضافية.`
+            : `Scanned (${res.gamesProcessed.join(', ')}); no additional new secrets found.`,
+      );
+    } catch (err) {
+      emitFeedback(
+        'err',
+        err instanceof Error ? err.message : 'Secrets discovery scan failed.',
+      );
+    } finally {
+      setRunningSecretsScan(false);
+    }
+  };
+
+  const handleQuickNewsHeadlines = async () => {
+    setRunningQuickNews(true);
+    setLocalMsg(null);
+    try {
+      const targetIds = games.filter((g) => g.id !== 'arma_reforger').map((g) => g.id);
+      const headlines = await fetchShortNewsHeadlines('', targetIds);
+      const converted = shortHeadlinesToGameNewsItems(headlines);
+      const combined = [...converted, ...loadLocalNewsItems()];
+      const saved = saveLocalNewsItems(combined);
+      onNewsItemsChange?.(saved);
+      if (user) {
+        await saveNewsFeedToCloud(saved, user).catch(() => {});
+      }
+      setKeys(getIsolatedKeys());
+      emitFeedback(
+        'ok',
+        isAr
+          ? `تم توليد ونشر ${converted.length} عناوين مختصرة من قسم الأخبار.`
+          : `Generated & published ${converted.length} brief headlines via News channel.`,
+      );
+    } catch (err) {
+      emitFeedback(
+        'err',
+        err instanceof Error ? err.message : 'News headline generation failed.',
+      );
+    } finally {
+      setRunningQuickNews(false);
+    }
+  };
+
+  const handleHealthSweep = async () => {
+    setRunningHealthSweep(true);
+    setLocalMsg(null);
+    try {
+      const report = await supervisorInspectAndDispatch({
+        domain: 'key_failure',
+        sourceChannelOrKey: 'health_guard',
+        errorMessage: 'فحص دوري للأداء ومصادر الخرائط ومنع التكرار والثقل',
+        contextDetails: `Games: ${games.length}, News: ${newsItems.length}, Active keys: ${
+          keys.filter((k) => k.active).length
+        }`,
+      });
+      setIssues(loadSupervisorIssues());
+      setKeys(getIsolatedKeys());
+      emitFeedback(
+        'ok',
+        isAr
+          ? `تم فحص حارس الأداء: ${report.resolutionNote || report.dispatchInstruction}`
+          : `Health Guard sweep completed: ${report.resolutionNote || report.dispatchInstruction}`,
+      );
+    } catch (err) {
+      emitFeedback(
+        'err',
+        err instanceof Error ? err.message : 'Health Guard sweep failed.',
+      );
+    } finally {
+      setRunningHealthSweep(false);
     }
   };
 
@@ -749,392 +663,74 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
         </div>
       )}
 
-      {/* 1. Specialist AI Section Cards FIRST + Add New AI Section Builder */}
+      {/* 1. Dedicated Specialist AI Section Cards FIRST (Per-Section Role + Key Slot + Backup Keys) */}
       <div className="space-y-4 border-b border-slate-800 pb-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-amber-400 shrink-0" />
               <h3 className="text-sm sm:text-base font-bold text-white">
                 {isAr
-                  ? 'أقسام الذكاء الاصطناعي ومفاتيح وسجل عمل كل قسم'
-                  : 'AI Sections, Dedicated Keys & Live Work Logs'}
+                  ? 'أقسام الذكاء الاصطناعي ومفاتيح كل قسم'
+                  : 'Specialist AI Sections & Dedicated Key Slots'}
               </h3>
             </div>
             <p className="mt-0.5 text-xs text-slate-400">
               {isAr
-                ? 'كل قسم له مفتاحه الخاص، وصف مهمته (شنو شغلته)، ومحادثة حية تراقب من خلالها شنو جاي يشتغل الآن.'
-                : 'Each section defines its scope, maintains dedicated keys, and runs an interactive AI chat & work log.'}
+                ? 'كل قسم له خانة مفتاح خاصة به وتعريف واضح لوظيفته ولا يتدخل في عمل قسم آخر.'
+                : 'Each section defines its strict scope and maintains its own dedicated API key slots.'}
             </p>
           </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={hubSettings.allowSupervisorHealthBackup}
-                onChange={(e) =>
-                  handleToggleHubSetting({ allowSupervisorHealthBackup: e.target.checked })
-                }
-                className="rounded accent-amber-400"
-              />
-              <span>
-                {isAr
-                  ? 'احتياط حارس الأداء للمشرف'
-                  : 'Health Guard backup'}
-              </span>
-            </label>
-
-            <button
-              type="button"
-              data-testid="toggle-create-ai-section-btn"
-              onClick={() => setShowCreateSection((v) => !v)}
-              className="min-h-[40px] px-4 rounded-xl bg-teal-400 hover:bg-teal-300 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="w-4 h-4 shrink-0" />
-              <span>
-                {showCreateSection
-                  ? isAr
-                    ? 'إغلاق نموذج القسم الجديد'
-                    : 'Close Creator'
-                  : isAr
-                  ? 'إضافة قسم ذكاء اصطناعي جديد'
-                  : 'Add AI Section'}
-              </span>
-            </button>
-          </div>
+          <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={hubSettings.allowSupervisorHealthBackup}
+              onChange={(e) =>
+                handleToggleHubSetting({ allowSupervisorHealthBackup: e.target.checked })
+              }
+              className="rounded accent-amber-400"
+            />
+            <span>
+              {isAr
+                ? 'السماح باحتياط حارس الأداء للمشرف العام'
+                : 'Allow Health Guard backup for Supervisor'}
+            </span>
+          </label>
         </div>
 
-        {/* Inline Creator Panel for Future Custom AI-Managed Sections */}
-        {showCreateSection && (
-          <form
-            onSubmit={(e) => void handleCreateCustomSection(e)}
-            data-testid="create-ai-section-form"
-            className="rounded-xl border border-teal-500/40 bg-slate-900/75 p-4 space-y-3"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h4 className="text-sm font-bold text-teal-300">
-                {isAr
-                  ? 'إنشاء قسم ذكاء اصطناعي مخصص جديد'
-                  : 'Create Custom AI-Managed Section'}
-              </h4>
-              <span className="text-[11px] text-slate-400">
-                {isAr
-                  ? 'يُحفظ محلياً وفي Firestore لحساب المالك مع عزل تام للمفاتيح'
-                  : 'Synced to Owner Firestore with strict key isolation'}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  {isAr ? 'اسم القسم الجديد' : 'Section Name'}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newSecTitle}
-                  onChange={(e) => setNewSecTitle(e.target.value)}
-                  placeholder={
-                    isAr
-                      ? 'مثال: قسم فحص الروابط أو قسم المركبات النادرة'
-                      : 'e.g. Link Checker or Rare Vehicles AI'
-                  }
-                  className="w-full min-h-[40px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  {isAr ? 'لون تمييز البطاقة' : 'Accent Color'}
-                </label>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {ACCENT_TONE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.tone}
-                      type="button"
-                      onClick={() => setNewSecAccent(opt.tone)}
-                      className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                        newSecAccent === opt.tone
-                          ? `${ACCENT_BORDER_CLASSES[opt.tone]} bg-slate-800 ${ACCENT_TITLE_COLORS[opt.tone]}`
-                          : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {isAr ? opt.labelAr : opt.labelEn}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                {isAr
-                  ? 'شنو شغلته؟ (اشرح للذكاء الاصطناعي وظيفته وحدوده بدقة)'
-                  : 'Section Scope & Role (What should this AI do?)'}
-              </label>
-              <textarea
-                required
-                rows={2}
-                value={newSecJob}
-                onChange={(e) => setNewSecJob(e.target.value)}
-                placeholder={
-                  isAr
-                    ? 'مثال: شغلته البحث عن المركبات النادرة في GTA 6 وإضافتها للخريطة مع وصف عربي مختصر ورفع بلاغ للمشرف عند وجود نقص.'
-                    : 'Describe exact responsibilities and boundaries for this AI department...'
-                }
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-              <input
-                type="text"
-                value={newSecAccountName}
-                onChange={(e) => setNewSecAccountName(e.target.value)}
-                placeholder={isAr ? 'اسم حساب المفتاح (اختياري)' : 'Key label (optional)'}
-                className="min-h-[40px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-              />
-              <div className="relative sm:col-span-2">
-                <input
-                  type={newSecShowKey ? 'text' : 'password'}
-                  dir="ltr"
-                  value={newSecInitialKey}
-                  onChange={(e) => setNewSecInitialKey(e.target.value)}
-                  placeholder={
-                    isAr
-                      ? 'مفتاح الذكاء الاصطناعي الأولي لهذا القسم (اختياري الآن)'
-                      : 'Optional initial API key for this section'
-                  }
-                  className="w-full min-h-[40px] rounded-lg border border-slate-700 bg-slate-950 ps-3 pe-9 py-2 text-xs font-mono text-white"
-                />
-                <button
-                  type="button"
-                  onClick={() => setNewSecShowKey((v) => !v)}
-                  aria-label={newSecShowKey ? 'Hide key' : 'Show key'}
-                  className="absolute inset-y-0 end-2 flex items-center text-slate-400 hover:text-white cursor-pointer"
-                >
-                  {newSecShowKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={newSecCanExecute}
-                  onChange={(e) => setNewSecCanExecute(e.target.checked)}
-                  className="rounded accent-teal-400"
-                />
-                <span>
-                  {isAr
-                    ? 'السماح لهذا القسم بتنفيذ مهام الموقع والمشرف تلقائياً (دردشة + تنفيذ)'
-                    : 'Allow interactive site tasks & Supervisor dispatch'}
-                </span>
-              </label>
-
-              <button
-                type="submit"
-                disabled={creatingSection}
-                className="min-h-[40px] px-4 rounded-lg bg-teal-400 hover:bg-teal-300 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>
-                  {creatingSection
-                    ? isAr
-                      ? 'جارٍ الإنشاء...'
-                      : 'Creating...'
-                    : isAr
-                    ? 'إنشاء القسم وتفعيله'
-                    : 'Create AI Section'}
-                </span>
-              </button>
-            </div>
-          </form>
-        )}
-
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {sections.map((section) => {
-            const ch = section.sectionId;
+          {ALL_CHANNELS.map((ch) => {
+            const role = CHANNEL_ROLE_DEFINITIONS[ch];
             const sectionKeys = keys.filter((k) => k.channel === ch);
-            const stats = channelStats[ch] || { total: 0, active: 0, totalRequests: 0, errors: 0 };
-            const formVal = getSectionInput(ch);
-            const sectionLogs = logsBySection[ch] || [];
-            const isChatOpen = Boolean(expandedChats[ch]);
-            const isChatBusy = Boolean(chatBusyMap[ch]) || section.currentTaskStatus === 'working';
-            const isEditing = editingSectionId === ch;
-            const isConfirmDelete = confirmDeleteSectionId === ch;
-            const isBuiltIn = isCoreAgentChannel(ch);
+            const stats = channelStats[ch];
+            const formVal = inputsByChannel[ch];
 
             return (
               <div
                 key={ch}
-                data-testid={`ai-section-card-${ch}`}
-                className={`space-y-3 rounded-xl border bg-slate-900/50 p-4 ${
-                  ACCENT_BORDER_CLASSES[section.accentTone] || 'border-slate-700'
-                } ${ch === 'supervisor' || isChatOpen ? 'lg:col-span-2' : ''}`}
+                className={`space-y-3 rounded-xl border bg-slate-900/50 p-4 ${SECTION_ACCENT_CLASSES[ch]} ${
+                  ch === 'supervisor' ? 'lg:col-span-2' : ''
+                }`}
               >
-                {/* Card Header + Edit/Delete Controls (for Custom Sections) */}
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="space-y-1 min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h4
-                        className={`text-sm font-bold ${
-                          ACCENT_TITLE_COLORS[section.accentTone] || 'text-white'
-                        }`}
-                      >
-                        {isAr ? section.titleAr : section.titleEn}
-                      </h4>
-                      <span className="text-[11px] text-slate-400">
-                        {isBuiltIn
-                          ? isAr
-                            ? '· قسم أساسي'
-                            : '· Core'
-                          : isAr
-                          ? '· قسم مخصص بالذكاء الاصطناعي'
-                          : '· Custom AI Section'}
-                      </span>
-                    </div>
-                    <p className="text-xs leading-relaxed text-slate-300">
+                  <div>
+                    <h4 className={`text-sm font-bold ${SECTION_TITLE_COLORS[ch]}`}>
+                      {isAr ? role.titleAr : role.titleEn}
+                    </h4>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-300">
                       <strong className="text-white">{isAr ? 'شغلته: ' : 'Scope: '}</strong>
-                      {section.jobDescription}
+                      {isAr ? role.jobAr : role.jobEn}
                     </p>
                   </div>
-
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <span className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
-                      {isAr
-                        ? `مفعّل: ${stats.active}/${stats.total} · طلبات: ${stats.totalRequests}`
-                        : `Active: ${stats.active}/${stats.total} · Requests: ${stats.totalRequests}`}
-                    </span>
-
-                    {!isBuiltIn && (
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            isEditing ? setEditingSectionId(null) : handleStartEditSection(section)
-                          }
-                          aria-label={isAr ? 'تعديل القسم' : 'Edit section'}
-                          className="min-h-[32px] px-2 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Edit3 className="w-3 h-3" />
-                          <span>{isEditing ? (isAr ? 'إلغاء' : 'Cancel') : isAr ? 'تعديل' : 'Edit'}</span>
-                        </button>
-
-                        {isConfirmDelete ? (
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteCustomSection(ch)}
-                            className="min-h-[32px] px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer"
-                          >
-                            {isAr ? 'تأكيد الحذف' : 'Confirm Delete'}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteSectionId(ch)}
-                            aria-label={isAr ? 'حذف القسم' : 'Delete section'}
-                            className="min-h-[32px] px-2 rounded-lg border border-rose-900/60 text-rose-400 hover:bg-rose-950/50 text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            <span>{isAr ? 'حذف' : 'Delete'}</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  <span className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap shrink-0">
+                    {isAr
+                      ? `مفعّل: ${stats.active}/${stats.total} · طلبات: ${stats.totalRequests}`
+                      : `Active: ${stats.active}/${stats.total} · Requests: ${stats.totalRequests}`}
+                  </span>
                 </div>
 
-                {/* Inline Edit Form for Custom Section */}
-                {isEditing && !isBuiltIn && (
-                  <form
-                    onSubmit={(e) => void handleSaveEditSection(e, ch)}
-                    className="rounded-lg border border-slate-700 bg-slate-950/90 p-3 space-y-2.5"
-                  >
-                    <input
-                      type="text"
-                      required
-                      value={editSecTitle}
-                      onChange={(e) => setEditSecTitle(e.target.value)}
-                      className="w-full min-h-[38px] rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-white"
-                      placeholder={isAr ? 'اسم القسم' : 'Section Name'}
-                    />
-                    <textarea
-                      required
-                      rows={2}
-                      value={editSecJob}
-                      onChange={(e) => setEditSecJob(e.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
-                      placeholder={isAr ? 'شنو شغلته' : 'Role description'}
-                    />
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={editSecCanExecute}
-                          onChange={(e) => setEditSecCanExecute(e.target.checked)}
-                          className="rounded accent-teal-400"
-                        />
-                        <span>
-                          {isAr
-                            ? 'السماح بتنفيذ مهام الموقع والمشرف تلقائياً'
-                            : 'Allow site & Supervisor execution'}
-                        </span>
-                      </label>
-                      <button
-                        type="submit"
-                        disabled={savingEditSection}
-                        className="min-h-[36px] px-3.5 rounded-lg bg-teal-400 hover:bg-teal-300 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-60"
-                      >
-                        {isAr ? 'حفظ التعديل' : 'Save Changes'}
-                      </button>
-                    </div>
-                  </form>
-                )}
-
-                {/* Real Live Work Indicator Strip ("شنو جاي يشتغل") */}
-                {(section.currentTaskLabel || isChatBusy) && (
-                  <div
-                    className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
-                      isChatBusy
-                        ? 'border-amber-500/40 bg-amber-950/25 text-amber-200'
-                        : section.currentTaskStatus === 'error'
-                        ? 'border-rose-500/40 bg-rose-950/25 text-rose-200'
-                        : 'border-slate-800 bg-slate-950/60 text-slate-300'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      {isChatBusy ? (
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-300 shrink-0" />
-                      ) : section.currentTaskStatus === 'error' ? (
-                        <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                      ) : (
-                        <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      )}
-                      <span className="truncate">
-                        {isChatBusy
-                          ? isAr
-                            ? `شغال الآن: ${section.currentTaskLabel || 'جاري التنفيذ...'}`
-                            : `Working: ${section.currentTaskLabel || 'Executing...'}`
-                          : section.currentTaskLabel}
-                      </span>
-                    </div>
-                    {section.lastRunAtMs > 0 && (
-                      <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
-                        {new Date(section.lastRunAtMs).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {/* Dedicated Per-Section Key Input */}
                 <form
-                  onSubmit={(e) => void handleSaveForSection(e, section)}
+                  onSubmit={(e) => void handleSaveForSection(e, ch)}
                   className="flex flex-col gap-2 sm:flex-row"
                 >
                   <input
@@ -1232,166 +828,163 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
                   )}
                 </div>
 
-                {/* Interactive AI Conversation & Live Work Log Drawer Toggle */}
-                <div className="pt-1 border-t border-slate-800/80 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      data-testid={`toggle-section-chat-${ch}`}
-                      onClick={() => handleToggleChatDrawer(ch)}
-                      className="min-h-[38px] px-3 rounded-lg border border-slate-700 bg-slate-950/80 hover:bg-slate-800 text-xs font-semibold text-slate-200 inline-flex items-center gap-2 cursor-pointer"
+                {/* Section-dedicated embedded AI controls & tools inside THIS section's card */}
+                {ch === 'data_secrets' && (
+                  <div className="space-y-2 pt-1">
+                    <form
+                      onSubmit={(e) => void handleAutoImportGame(e)}
+                      className="flex flex-col sm:flex-row gap-2"
                     >
-                      <MessageSquare className="w-3.5 h-3.5 text-teal-300 shrink-0" />
-                      <span>
-                        {isAr
-                          ? `سجل محادثة القسم والعمل الجاري (${sectionLogs.length})`
-                          : `Section AI Chat & Work Log (${sectionLogs.length})`}
-                      </span>
-                      {isChatOpen ? (
-                        <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
-                      ) : (
-                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                      )}
-                    </button>
-
-                    {isChatOpen && sectionLogs.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void clearSectionLogs(ch, user).then(() =>
-                            setLogsVersion((v) => v + 1),
-                          )
+                      <input
+                        type="text"
+                        value={importGameTitle}
+                        onChange={(e) => setImportGameTitle(e.target.value)}
+                        placeholder={
+                          isAr
+                            ? 'استيراد لعبة وخرائط وأسرار تلقائياً (مثل: Witcher 3)'
+                            : 'Auto-import complete game & secrets (e.g. Witcher 3)'
                         }
-                        className="text-[11px] text-slate-400 hover:text-rose-300 cursor-pointer"
+                        className="flex-1 min-h-[38px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+                      />
+                      <button
+                        type="submit"
+                        disabled={importingGame || !importGameTitle.trim()}
+                        className="min-h-[38px] rounded-lg bg-sky-400 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-300 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5"
                       >
-                        {isAr ? 'مسح السجل' : 'Clear Log'}
+                        <RefreshCw className={`w-3.5 h-3.5 ${importingGame ? 'animate-spin' : ''}`} />
+                        <span>
+                          {importingGame
+                            ? isAr
+                              ? 'جارٍ الاستيراد...'
+                              : 'Importing...'
+                            : isAr
+                            ? 'استيراد لعبة + أسرار'
+                            : 'Auto-Import Game'}
+                        </span>
                       </button>
-                    )}
-                  </div>
+                    </form>
 
-                  {isChatOpen && (
-                    <div
-                      data-testid={`section-chat-drawer-${ch}`}
-                      className="rounded-lg border border-slate-800 bg-slate-950 p-3 space-y-3"
+                    <form
+                      onSubmit={(e) => void handleAutoImportFromUrl(e)}
+                      className="flex flex-col sm:flex-row gap-2"
                     >
-                      {/* Chronological Chat & Work Steps Feed */}
-                      <div className="max-h-64 overflow-y-auto space-y-2 pe-1">
-                        {sectionLogs.length === 0 ? (
-                          <p className="py-4 text-center text-xs text-slate-400">
-                            {isAr
-                              ? 'لا توجد محادثات أو أعمال مسجلة بعد — اكتب أمراً أو سؤالاً لهذا القسم بالأسفل.'
-                              : 'No conversation or activity logged yet — send an instruction below.'}
-                          </p>
-                        ) : (
-                          sectionLogs.map((entry) => {
-                            const roleLabel =
-                              entry.role === 'owner'
-                                ? isAr
-                                  ? 'أنت (المالك)'
-                                  : 'Owner'
-                                : entry.role === 'ai_reply'
-                                ? isAr
-                                  ? 'رد الذكاء الاصطناعي'
-                                  : 'AI Reply'
-                                : entry.role === 'action_result'
-                                ? isAr
-                                  ? 'تنفيذ فعلي على الموقع'
-                                  : 'Site Action Executed'
-                                : entry.role === 'error'
-                                ? isAr
-                                  ? 'خطأ في التنفيذ'
-                                  : 'Execution Error'
-                                : isAr
-                                ? 'خطوة عمل'
-                                : 'Work Step';
-
-                            const roleColor =
-                              entry.role === 'owner'
-                                ? 'text-amber-300'
-                                : entry.role === 'ai_reply'
-                                ? 'text-teal-300'
-                                : entry.role === 'action_result'
-                                ? 'text-emerald-300'
-                                : entry.role === 'error'
-                                ? 'text-rose-400'
-                                : 'text-sky-300';
-
-                            return (
-                              <div
-                                key={entry.entryId}
-                                className="rounded-lg border border-slate-800/80 bg-slate-900/60 px-3 py-2 text-xs space-y-1"
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                                  <div className="flex items-center gap-2">
-                                    <span className={`font-semibold ${roleColor}`}>{roleLabel}</span>
-                                    {entry.accountUsed && (
-                                      <>
-                                        <span aria-hidden="true" className="text-slate-600">·</span>
-                                        <span className="text-slate-400">{entry.accountUsed}</span>
-                                      </>
-                                    )}
-                                  </div>
-                                  <span className="text-slate-500 font-mono tabular-nums">
-                                    {new Date(entry.createdAtMs).toLocaleTimeString([], {
-                                      hour: '2-digit',
-                                      minute: '2-digit',
-                                    })}
-                                  </span>
-                                </div>
-                                <p className="text-slate-100 leading-relaxed whitespace-pre-wrap">
-                                  {entry.message}
-                                </p>
-                                {entry.stepDetails && (
-                                  <p className="text-[11px] text-slate-400">{entry.stepDetails}</p>
-                                )}
-                              </div>
-                            );
-                          })
-                        )}
-                      </div>
-
-                      {/* Interactive Section Command / Chat Input */}
-                      <form
-                        onSubmit={(e) => void handleSendSectionChat(e, section)}
-                        className="flex flex-col sm:flex-row gap-2 pt-1 border-t border-slate-800"
+                      <input
+                        type="url"
+                        dir="ltr"
+                        value={importGameUrl}
+                        onChange={(e) => setImportGameUrl(e.target.value)}
+                        placeholder={
+                          isAr
+                            ? 'الاستيراد التلقائي من رابط خريطة أو دليل (https://...)'
+                            : 'Auto-import game & secrets from HTTPS URL...'
+                        }
+                        className="flex-1 min-h-[38px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white font-mono"
+                      />
+                      <button
+                        type="submit"
+                        disabled={importingUrl || !importGameUrl.trim()}
+                        className="min-h-[38px] rounded-lg border border-sky-400/50 bg-sky-500/15 px-3.5 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5"
                       >
-                        <input
-                          type="text"
-                          value={chatDrafts[ch] || ''}
-                          onChange={(e) =>
-                            setChatDrafts((prev) => ({ ...prev, [ch]: e.target.value }))
-                          }
-                          placeholder={
-                            isAr
-                              ? `وجّه أمراً أو اسأل "${section.titleAr}"...`
-                              : `Message or command "${section.titleEn}"...`
-                          }
-                          className="flex-1 min-h-[42px] rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
-                        />
-                        <button
-                          type="submit"
-                          disabled={isChatBusy || !(chatDrafts[ch] || '').trim()}
-                          className="min-h-[42px] px-4 rounded-lg bg-teal-400 hover:bg-teal-300 text-slate-950 font-bold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55"
-                        >
-                          {isChatBusy ? (
-                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Send className="w-3.5 h-3.5" />
-                          )}
-                          <span>
-                            {isChatBusy
-                              ? isAr
-                                ? 'شغال...'
-                                : 'Working...'
-                              : isAr
-                              ? 'إرسال وتنفيذ'
-                              : 'Send & Run'}
-                          </span>
-                        </button>
-                      </form>
-                    </div>
-                  )}
-                </div>
+                        <Link2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {importingUrl
+                            ? isAr
+                              ? 'جارٍ الاستيراد...'
+                              : 'Importing...'
+                            : isAr
+                            ? 'الاستيراد التلقائي من رابط'
+                            : 'Auto-Import from URL'}
+                        </span>
+                      </button>
+                    </form>
+                  </div>
+                )}
+
+                {ch === 'auto_coding' && (
+                  <form
+                    onSubmit={(e) => void handleRunAdminCommand(e)}
+                    className="flex flex-col sm:flex-row gap-2 pt-1"
+                  >
+                    <input
+                      type="text"
+                      value={adminCommand}
+                      onChange={(e) => setAdminCommand(e.target.value)}
+                      placeholder={
+                        isAr
+                          ? 'أمر برمجي/إداري مباشر (مثال: أضف 5 أماكن سرية في GTA 6 وحدث الأخبار)'
+                          : 'Direct autonomous command (e.g. Add 5 secrets to GTA 6 & refresh news)'
+                      }
+                      className="flex-1 min-h-[38px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+                    />
+                    <button
+                      type="submit"
+                      disabled={runningCommand || !adminCommand.trim()}
+                      className="min-h-[38px] rounded-lg bg-violet-400 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-violet-300 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Terminal className="w-3.5 h-3.5" />
+                      <span>
+                        {runningCommand
+                          ? isAr
+                            ? 'جارٍ التنفيذ...'
+                            : 'Executing...'
+                          : isAr
+                          ? 'تنفيذ ورفع فوري'
+                          : 'Execute & Push'}
+                      </span>
+                    </button>
+                  </form>
+                )}
+
+                <SectionAiBar
+                  channel={ch}
+                  lang={lang}
+                  compact
+                  platformSummary={platformSummary}
+                  games={games}
+                  onDataMutated={onCatalogMutated}
+                  quickActionLabel={
+                    ch === 'supervisor'
+                      ? isAr
+                        ? 'فحص المشرف الآن'
+                        : 'Run Supervisor Check'
+                      : ch === 'data_secrets'
+                      ? isAr
+                        ? 'جلب أسرار ومعلومات سرية'
+                        : 'Fetch Secret Locations'
+                      : ch === 'news_publish'
+                      ? isAr
+                        ? 'تحديث 6 عناوين'
+                        : 'Generate 6 Headlines'
+                      : ch === 'health_guard'
+                      ? isAr
+                        ? 'فحص صحة الموقع'
+                        : 'Run Health Sweep'
+                      : undefined
+                  }
+                  quickActionBusy={
+                    ch === 'supervisor'
+                      ? runningTestInspect
+                      : ch === 'data_secrets'
+                      ? runningSecretsScan
+                      : ch === 'news_publish'
+                      ? runningQuickNews
+                      : ch === 'health_guard'
+                      ? runningHealthSweep
+                      : false
+                  }
+                  onQuickAction={
+                    ch === 'supervisor'
+                      ? handleRunDiagnosticCheck
+                      : ch === 'data_secrets'
+                      ? handleQuickSecretsScan
+                      : ch === 'news_publish'
+                      ? handleQuickNewsHeadlines
+                      : ch === 'health_guard'
+                      ? handleHealthSweep
+                      : undefined
+                  }
+                  onNotice={onNotice}
+                />
               </div>
             );
           })}
@@ -1526,14 +1119,6 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
                         };
                   const StatusIcon = statusMeta.Icon;
 
-                  const assignedTitle = isCoreAgentChannel(issue.assignedTargetChannel)
-                    ? isAr
-                      ? CHANNEL_ROLE_DEFINITIONS[issue.assignedTargetChannel]?.titleAr
-                      : CHANNEL_ROLE_DEFINITIONS[issue.assignedTargetChannel]?.titleEn
-                    : isAr
-                    ? sectionTitleLookup[issue.assignedTargetChannel]?.ar || issue.assignedTargetChannel
-                    : sectionTitleLookup[issue.assignedTargetChannel]?.en || issue.assignedTargetChannel;
-
                   return (
                     <tr key={issue.id} className="align-top hover:bg-slate-900/40">
                       <td className="px-3 py-2.5">
@@ -1546,7 +1131,9 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
                         )}
                       </td>
                       <td className="px-3 py-2.5 text-sky-300 whitespace-nowrap">
-                        {assignedTitle}
+                        {isAr
+                          ? CHANNEL_ROLE_DEFINITIONS[issue.assignedTargetChannel]?.titleAr
+                          : CHANNEL_ROLE_DEFINITIONS[issue.assignedTargetChannel]?.titleEn}
                       </td>
                       <td className="max-w-xs px-3 py-2.5 text-slate-300">
                         <div>{issue.dispatchInstruction}</div>
@@ -1562,6 +1149,16 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap text-end">
                         <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setActiveMeetingIssue(issue)}
+                            className="rounded border border-amber-500/50 bg-amber-500/10 px-2 py-1 text-amber-300 hover:bg-amber-500/20 cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <MessageSquareMore className="w-3 h-3 shrink-0" />
+                            <span>
+                              {isAr ? 'مناقشة في غرفة الذكاء الاصطناعي' : 'AI Meeting Room'}
+                            </span>
+                          </button>
                           <button
                             type="button"
                             disabled={issueBusyId === issue.id}
@@ -1689,86 +1286,15 @@ export const AdminApiKeysPanel: React.FC<AdminApiKeysPanelProps> = ({
         </label>
       </div>
 
-      {/* 4. Autonomous Game Importer & Direct Admin Command Console */}
-      <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Terminal className="w-4 h-4 text-sky-400 shrink-0" />
-            <h3 className="text-sm font-semibold text-white">
-              {isAr
-                ? 'وحدة التحكم الذاتي (استيراد الألعاب والأوامر المباشرة + رفع GitHub)'
-                : 'Autonomous Site Controller (Auto-Import Games & Direct Commands)'}
-            </h3>
-          </div>
-          <span className="text-xs text-slate-400">
-            {isAr
-              ? 'تحديث فوري للمستودع مع عزل تام للعبة Arma Reforger'
-              : 'Immediate GitHub sync · Arma Reforger isolated'}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          <form onSubmit={(e) => void handleAutoImportGame(e)} className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={importGameTitle}
-              onChange={(e) => setImportGameTitle(e.target.value)}
-              placeholder={
-                isAr
-                  ? 'اسم لعبة للاستيراد الكامل (مثل: Witcher 3 أو Red Dead 2)'
-                  : 'Game title to auto-import (e.g. Witcher 3)'
-              }
-              className="flex-1 min-h-[40px] rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
-            />
-            <button
-              type="submit"
-              disabled={importingGame}
-              className="min-h-[40px] rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${importingGame ? 'animate-spin' : ''}`} />
-              <span>
-                {importingGame
-                  ? isAr
-                    ? 'جارٍ الاستيراد...'
-                    : 'Importing...'
-                  : isAr
-                  ? 'استيراد لعبة وخرائط وأسرار'
-                  : 'Auto-Import Game'}
-              </span>
-            </button>
-          </form>
-
-          <form onSubmit={(e) => void handleRunAdminCommand(e)} className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={adminCommand}
-              onChange={(e) => setAdminCommand(e.target.value)}
-              placeholder={
-                isAr
-                  ? 'أمر مباشر للوكيل (مثال: أضف 5 أماكن سرية في GTA 6 وحدث الأخبار)'
-                  : 'Direct admin command (e.g. Add 5 secrets to GTA 6 & refresh news)'
-              }
-              className="flex-1 min-h-[40px] rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
-            />
-            <button
-              type="submit"
-              disabled={runningCommand}
-              className="min-h-[40px] rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-300 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5"
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>
-                {runningCommand
-                  ? isAr
-                    ? 'جارٍ التنفيذ...'
-                    : 'Executing...'
-                  : isAr
-                  ? 'تنفيذ ورفع فوري'
-                  : 'Execute & Push'}
-              </span>
-            </button>
-          </form>
-        </div>
-      </div>
+      {activeMeetingIssue && (
+        <AiMeetingRoomPanel
+          issue={activeMeetingIssue}
+          lang={lang}
+          onClose={() => setActiveMeetingIssue(null)}
+          onIssueUpdated={(updated) => setIssues(updated)}
+          onNotice={(n) => emitFeedback(n.type, n.text)}
+        />
+      )}
     </div>
   );
 };

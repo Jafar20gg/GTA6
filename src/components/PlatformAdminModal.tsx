@@ -40,6 +40,7 @@ import {
   MessageSquare,
   Clock,
   Compass,
+  Bot,
 } from 'lucide-react';
 import {
   AdBannerMode,
@@ -63,12 +64,23 @@ import {
   ModerationStatus,
   NewsCategory,
   PlatformLocale,
-} from '../types/multigame';
+} from '../types';
 import {
   authorizeGoogleDriveAccess,
+  formatFirebaseAuthError,
   getInMemoryDriveAccessToken,
+  isEmbeddedIframe,
+  sendAdminPasswordReset,
+  signInAdminWithEmail,
 } from '../firebase';
-import { isOwnerAdminEmail } from '../config/backendConfig';
+import {
+  claimServerAdminPassword,
+  fetchServerAdminStatus,
+  loginWithServerAdminPasscode,
+  type ServerAdminAuthStatus,
+  type ServerAdminSession,
+} from '../services/adminServerAuthService';
+import { BACKEND_CONFIG, isOwnerAdminEmail } from '../config/backendConfig';
 import {
   formatNewsDate,
   getNewsCategoryLabel,
@@ -186,6 +198,14 @@ import {
 } from '../services/aiAutopilotService';
 import { resolveChannelKeyCandidates } from '../services/strictIsolatedAgentHub';
 import {
+  buildUnifiedMapPayload,
+  discoverAndInjectNewSecrets,
+} from '../services/autoMapSecretsInjector';
+import {
+  loadSupervisorIssues,
+  supervisorInspectAndDispatch,
+} from '../services/supervisorAgent';
+import {
   buildAtlasDriveSnapshot,
   downloadDriveSnapshot,
   exportSnapshotToGoogleDrive,
@@ -198,19 +218,22 @@ import {
   syncPlatformBundleToGitHub,
   testGitHubConnection,
 } from '../services/githubSyncService';
-import {
-  importGameDataFromUrl,
-  loadSavedImportUrls,
-  loadUnifiedGameMap,
-  removeSavedImportUrlForGame,
-  SavedImportUrlEntry,
-  saveImportUrlForGame,
-  UnifiedGameMapPayload,
-} from '../services/urlAutoImporter';
 import { AdBannerBar } from './AdBannerBar';
 import { AdminApiKeysPanel } from './AdminApiKeysPanel';
+import { AiWorkspacePanel } from './AiWorkspacePanel';
+import { AdminAccountSecurityPanel } from './AdminAccountSecurityPanel';
+import { SectionAiBar } from './SectionAiBar';
 
-export type AdminModalTab = 'analytics' | 'agents' | 'maps' | 'games' | 'ads' | 'ai_news' | 'backup';
+export type AdminModalTab =
+  | 'analytics'
+  | 'ai_workspace'
+  | 'agents'
+  | 'account_access'
+  | 'maps'
+  | 'games'
+  | 'ads'
+  | 'ai_news'
+  | 'backup';
 
 interface PlatformAdminModalProps {
   isOpen: boolean;
@@ -233,7 +256,10 @@ interface PlatformAdminModalProps {
   onAdSlotsChange?: (next: AdSlotItem[]) => void;
   lang: PlatformLocale;
   user: User | null;
+  serverAdminSession?: ServerAdminSession | null;
+  onServerAdminLogin?: (session: ServerAdminSession) => void;
   authError?: string | null;
+  onClearAuthError?: () => void;
   onRequestSignIn: () => Promise<User | null>;
   onSignOut: () => Promise<void>;
   onSelectExploreMap: (gameId: string, mapId: string) => void;
@@ -315,7 +341,10 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   onAdSlotsChange,
   lang,
   user,
+  serverAdminSession = null,
+  onServerAdminLogin,
   authError = null,
+  onClearAuthError,
   onRequestSignIn,
   onSignOut,
   onSelectExploreMap,
@@ -325,7 +354,9 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
 }) => {
   const isAr = lang === 'ar';
   const isRtl = isRtlLocale(lang);
-  const isOwner = Boolean(user && isOwnerAdminEmail(user.email));
+  const isOwner = Boolean(
+    (user && isOwnerAdminEmail(user.email)) || serverAdminSession?.authenticated,
+  );
 
   // ALL Hooks MUST live above `if (!isOpen) return null;` (fixes React Error #310)
   const [tab, setTab] = useState<AdminModalTab>(initialTab);
@@ -337,6 +368,15 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   // --- Owner Auth Gate State ---
   const [authGateBusy, setAuthGateBusy] = useState(false);
   const [authGateError, setAuthGateError] = useState<string | null>(null);
+  const [authGateNotice, setAuthGateNotice] = useState<string | null>(null);
+  const [adminEmailInput, setAdminEmailInput] = useState(BACKEND_CONFIG.ownerAdminEmail);
+  const [adminPasswordInput, setAdminPasswordInput] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+  const [serverAuthStatus, setServerAuthStatus] = useState<ServerAdminAuthStatus | null>(null);
+  const [serverPasscodeInput, setServerPasscodeInput] = useState('');
+  const [serverConfirmPasscodeInput, setServerConfirmPasscodeInput] = useState('');
+  const [showServerPasscode, setShowServerPasscode] = useState(false);
+  const [showFirebaseEmailLogin, setShowFirebaseEmailLogin] = useState(false);
 
   // --- Analytics & Moderation State ---
   const [cloudAnalyticsMarkers, setCloudAnalyticsMarkers] = useState<CommunityMarkerRecord[]>([]);
@@ -384,15 +424,6 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   const [extraDataFilesText, setExtraDataFilesText] = useState('');
   const [preparedUpload, setPreparedUpload] = useState<PreparedUploadedImage | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  // --- URL Auto-Importer State ---
-  const [urlImportInput, setUrlImportInput] = useState('');
-  const [urlImportMode, setUrlImportMode] = useState<'secrets' | 'map' | 'both'>('both');
-  const [urlImportSaveRecurring, setUrlImportSaveRecurring] = useState(true);
-  const [urlImportBusy, setUrlImportBusy] = useState(false);
-  const [savedImportUrls, setSavedImportUrls] = useState<SavedImportUrlEntry[]>(() =>
-    loadSavedImportUrls(mapTargetGameId)[mapTargetGameId] || [],
-  );
 
   // --- Multi-Slot Ad Manager State ---
   const [draftAdSlots, setDraftAdSlots] = useState<AdSlotItem[]>(() =>
@@ -531,13 +562,13 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       setTab(initialTab);
       setNotice(null);
       setAuthGateError(null);
+      setAuthGateNotice(null);
       setDraftAdSlots(adSlots || adsConfigToSlotList(adsConfig));
       setGeminiKeyInput(loadOwnerGeminiKey());
       setGithubCfg(loadOwnerGitHubConfig());
       setGithubTokenInput(loadOwnerGitHubToken());
       setSyncStatusRecord(loadOwnerGitHubSyncStatus());
       setLastMutationMs(loadLastLocalMutationAtMs());
-      setSavedImportUrls(loadSavedImportUrls(mapTargetGameId)[mapTargetGameId] || []);
       setMediaCdnCfg(loadOwnerMediaCdnSettings());
       setAutopilotCfg(loadAiAutopilotSettings());
       setAutopilotLog(loadAiAutopilotLog());
@@ -557,6 +588,19 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       }
     }
   }, [isOpen, initialTab, initialGameId, adsConfig, adSlots, activeGameId, activeMapId]);
+
+  useEffect(() => {
+    if (!isOpen || isOwner) return;
+    let cancelled = false;
+    void fetchServerAdminStatus().then((status) => {
+      if (!cancelled) {
+        setServerAuthStatus(status);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, isOwner]);
 
   // Fetch analytics markers when authenticated owner views Analytics
   useEffect(() => {
@@ -639,22 +683,146 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   const handleOwnerGoogleSignIn = async () => {
     setAuthGateBusy(true);
     setAuthGateError(null);
+    onClearAuthError?.();
     try {
       const signedIn = await onRequestSignIn();
       if (signedIn && !isOwnerAdminEmail(signedIn.email)) {
         setAuthGateError(
           isAr
-            ? 'هذا الحساب لا يملك صلاحية المالك — سجّل الدخول بحساب Google المصرّح للمالك.'
-            : 'This Google account does not have owner permissions — sign in with the authorized owner account.',
+            ? `الحساب (${signedIn.email || ''}) لا يملك صلاحية المالك — سجّل الدخول بحساب مصرح له أو استخدم كلمة مرور الخادم.`
+            : `This Google account (${signedIn.email || ''}) does not have owner permissions — sign in with an authorized account or use Server Owner Passcode.`,
         );
       }
     } catch (err) {
+      setAuthGateError(formatFirebaseAuthError(err, lang));
+    } finally {
+      setAuthGateBusy(false);
+    }
+  };
+
+  // --- Server-Verified Owner Passcode / First-Run Setup Handler ---
+  const handleServerPasscodeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanPass = serverPasscodeInput.trim();
+    if (cleanPass.length < 6) {
       setAuthGateError(
-        err instanceof Error && err.message
+        isAr
+          ? 'كلمة المرور يجب أن تكون 6 أحرف على الأقل.'
+          : 'Owner password must be at least 6 characters.',
+      );
+      return;
+    }
+
+    const isClaimMode = serverAuthStatus?.mode === 'needs_claim';
+    if (isClaimMode && cleanPass !== serverConfirmPasscodeInput.trim()) {
+      setAuthGateError(
+        isAr ? 'كلمتا المرور غير متطابقتين.' : 'Password and confirmation do not match.',
+      );
+      return;
+    }
+
+    setAuthGateBusy(true);
+    setAuthGateError(null);
+    setAuthGateNotice(null);
+    onClearAuthError?.();
+    try {
+      const session = isClaimMode
+        ? await claimServerAdminPassword(cleanPass)
+        : await loginWithServerAdminPasscode(cleanPass);
+      setServerPasscodeInput('');
+      setServerConfirmPasscodeInput('');
+      onServerAdminLogin?.(session);
+      setServerAuthStatus({ available: true, mode: 'passcode_ready', source: session.source });
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+      if (code === 'NEEDS_CLAIM') {
+        setServerAuthStatus({ available: true, mode: 'needs_claim', source: 'unclaimed' });
+      }
+      setAuthGateError(
+        err instanceof Error
           ? err.message
           : isAr
-          ? 'تعذر إتمام تسجيل الدخول بحساب Google، يرجى المحاولة مجدداً.'
-          : 'Could not complete Google Sign-In. Please try again.',
+            ? 'تعذر التحقق من كلمة مرور المالك.'
+            : 'Could not verify owner password.',
+      );
+    } finally {
+      setAuthGateBusy(false);
+    }
+  };
+
+  // --- Owner Email & Password Sign-In Handler ---
+  const handleOwnerEmailSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = adminEmailInput.trim();
+    if (!isOwnerAdminEmail(cleanEmail)) {
+      setAuthGateError(
+        isAr
+          ? `الدخول كمسؤول محصور بالبريد المصرح به (${BACKEND_CONFIG.ownerAdminEmail}) فقط.`
+          : `Admin login is restricted to the authorized owner email (${BACKEND_CONFIG.ownerAdminEmail}).`,
+      );
+      return;
+    }
+    if (adminPasswordInput.length < 6) {
+      setAuthGateError(
+        isAr
+          ? 'يرجى إدخال كلمة المرور (6 أحرف على الأقل).'
+          : 'Please enter your password (at least 6 characters).',
+      );
+      return;
+    }
+
+    setAuthGateBusy(true);
+    setAuthGateError(null);
+    onClearAuthError?.();
+    try {
+      const signedIn = await signInAdminWithEmail(cleanEmail, adminPasswordInput);
+      if (signedIn && !isOwnerAdminEmail(signedIn.email)) {
+        setAuthGateError(
+          isAr
+            ? 'هذا الحساب لا يملك صلاحية المالك.'
+            : 'This account does not have owner permissions.',
+        );
+      } else {
+        setAdminPasswordInput('');
+      }
+    } catch (err) {
+      setAuthGateError(formatFirebaseAuthError(err, lang));
+    } finally {
+      setAuthGateBusy(false);
+    }
+  };
+
+  const handleSendGatePasswordReset = async () => {
+    const cleanEmail = adminEmailInput.trim();
+    if (!isOwnerAdminEmail(cleanEmail)) {
+      setAuthGateError(
+        isAr
+          ? `أدخل البريد المصرح به (${BACKEND_CONFIG.ownerAdminEmail}) أولاً.`
+          : `Enter an authorized admin email (${BACKEND_CONFIG.ownerAdminEmail}) first.`,
+      );
+      return;
+    }
+    setAuthGateBusy(true);
+    setAuthGateError(null);
+    setAuthGateNotice(null);
+    try {
+      await sendAdminPasswordReset(cleanEmail);
+      setAuthGateNotice(
+        isAr
+          ? `تم إرسال رابط تعيين / تغيير كلمة المرور إلى ${cleanEmail}. افتحه مباشرة في المتصفح.`
+          : `Password reset/setup link sent to ${cleanEmail}. Open it directly in your browser.`,
+      );
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      setAuthGateError(
+        raw.includes('auth/operation-not-allowed') || raw.includes('PASSWORD_LOGIN_DISABLED')
+          ? isAr
+            ? 'مزود Email/Password غير مفعّل في Firebase Console — يمكنك الدخول مباشرة عبر زر Google أعلاه.'
+            : 'Email/Password provider is disabled in Firebase Console — sign in directly with Google above.'
+          : isAr
+          ? 'تعذر إرسال رابط التعيين حالياً. تأكد من إعدادات البريد في Firebase أو استخدم Google للدخول.'
+          : 'Could not send reset link right now. Check Firebase Auth settings or sign in with Google.',
       );
     } finally {
       setAuthGateBusy(false);
@@ -809,16 +977,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   };
 
   const handleBatchGeminiAuditMarkers = async () => {
-    const key = geminiKeyInput.trim();
-    if (!key) {
-      setNotice({
-        type: 'err',
-        text: isAr
-          ? 'أدخل مفتاح Gemini API في تبويب الذكاء الاصطناعي أولاً.'
-          : 'Save your Gemini API key in the AI & News tab first.',
-      });
-      return;
-    }
+    const key = geminiKeyInput.trim() || undefined;
     const pending = moderationList.filter(
       (m) => m.sourceScope !== 'static' && m.moderationStatus === 'pending_review',
     );
@@ -910,7 +1069,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       changedMap?: {
         mapConfig: ExploreMapConfig;
         markers: CommunityMarkerRecord[];
-        routes?: import('../types/multigame').ExplorationRoute[];
+        routes?: import('../types').ExplorationRoute[];
       } | null;
     };
   }): Promise<GitHubPublishResult | null> => {
@@ -1251,17 +1410,8 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
 
   const handleGenerateGamePortalWithAi = async () => {
     const title = aiGameTitleInput.trim();
-    const key = geminiKeyInput.trim();
+    const key = geminiKeyInput.trim() || undefined;
     if (!title) return;
-    if (!key) {
-      setNotice({
-        type: 'err',
-        text: isAr
-          ? 'أدخل مفتاح Gemini API في تبويب الذكاء الاصطناعي أولاً.'
-          : 'Enter and save your Gemini API key in the AI & News tab first.',
-      });
-      return;
-    }
 
     setAiBusy(true);
     setNotice(null);
@@ -1614,123 +1764,6 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
     }
   };
 
-  const handleRunUrlAutoImport = async (
-    overrideUrl?: string,
-    overrideMode?: 'secrets' | 'map' | 'both',
-  ) => {
-    const rawUrl = (overrideUrl ?? urlImportInput).trim();
-    const effectiveMode = overrideMode ?? urlImportMode;
-    if (!rawUrl) {
-      setNotice({
-        type: 'err',
-        text: isAr ? 'أدخل رابط صفحة أو موقع أولاً.' : 'Enter a webpage or map URL first.',
-      });
-      return;
-    }
-
-    const targetGame = games.find((g) => g.id === mapTargetGameId) || exploreGames[0];
-    if (!targetGame || targetGame.mode === 'tactical_fcs' || targetGame.id === 'arma_reforger') {
-      setNotice({
-        type: 'err',
-        text: isAr
-          ? 'اختر لعبة استكشافية صالحة (Arma Reforger معزولة تماماً).'
-          : 'Select a valid explore game (Arma Reforger is strictly isolated).',
-      });
-      return;
-    }
-
-    const targetMap =
-      (activeExploreMap && activeExploreMap.gameId === targetGame.id ? activeExploreMap : null) ||
-      targetGame.maps?.[0] ||
-      null;
-    const targetMapId = targetMap?.mapId || 'world';
-    const cachedPayload = loadUnifiedGameMap(targetGame.id, targetMapId);
-    const seedMarkers =
-      activeExploreMap?.gameId === targetGame.id && activeExploreMap?.mapId === targetMapId
-        ? activeMapMarkers
-        : loadVisitorMarkers(targetGame.id, targetMapId);
-
-    const gameMapPayload: UnifiedGameMapPayload = cachedPayload || {
-      gameId: targetGame.id,
-      gameTitle: isAr ? targetGame.nameAr : targetGame.name,
-      mapId: targetMapId,
-      markers: seedMarkers,
-      sources: [
-        ...(targetMap?.sourceUrl || targetMap?.imageUrl
-          ? [
-              {
-                id: 'primary',
-                name: targetMap.name,
-                type:
-                  targetMap.sourceType === 'xyz_tiles'
-                    ? ('xyz_tiles' as const)
-                    : ('image_url' as const),
-                urlTemplate: targetMap.sourceUrl || targetMap.imageUrl,
-                priority: 1,
-              },
-            ]
-          : []),
-      ],
-    };
-
-    setUrlImportBusy(true);
-    setNotice(null);
-    try {
-      const res = await importGameDataFromUrl({
-        sourceUrl: rawUrl,
-        mode: effectiveMode,
-        gameMap: gameMapPayload,
-        baseMapConfig: targetMap,
-        gameDef: targetGame,
-      });
-
-      if (urlImportSaveRecurring || overrideUrl) {
-        const nextSaved = saveImportUrlForGame(targetGame.id, res.cleanUrl, effectiveMode);
-        setSavedImportUrls(nextSaved);
-      }
-      if (!overrideUrl) {
-        setUrlImportInput('');
-      }
-
-      onLocalCatalogChange?.();
-      refreshLocalSyncClock(true);
-
-      const ghRes = await triggerGitHubPublish({
-        manual: false,
-        commitMessage: `URL auto-import for ${targetGame.id}/${targetMapId}`,
-        overrides: targetMap
-          ? {
-              changedMap: {
-                mapConfig: targetMap,
-                markers: res.updatedMap.markers,
-              },
-            }
-          : undefined,
-      });
-
-      setNotice({
-        type: 'ok',
-        text:
-          (isAr
-            ? `اكتمل الاستيراد من الرابط: +${res.addedSecrets} مكان سري · +${res.addedSources} مصدر خريطة.`
-            : `URL import complete: +${res.addedSecrets} secrets · +${res.addedSources} map sources.`) +
-          (ghRes?.ok ? (isAr ? ' · تم التحديث في GitHub' : ' · Synced to GitHub') : ''),
-      });
-    } catch (err) {
-      setNotice({
-        type: 'err',
-        text:
-          err instanceof Error
-            ? err.message
-            : isAr
-            ? 'تعذر الاستيراد التلقائي من الرابط.'
-            : 'Automatic URL import failed.',
-      });
-    } finally {
-      setUrlImportBusy(false);
-    }
-  };
-
   const handleDeleteMap = async (m: ExploreMapConfig) => {
     setBusy(true);
     setNotice(null);
@@ -1928,16 +1961,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   };
 
   const handleGenerateAiNews = async () => {
-    const key = geminiKeyInput.trim();
-    if (!key) {
-      setNotice({
-        type: 'err',
-        text: isAr
-          ? 'أدخل مفتاح Gemini API المجاني واحفظه أولاً.'
-          : 'Enter and save your free Gemini API key first.',
-      });
-      return;
-    }
+    const key = geminiKeyInput.trim() || undefined;
     const targetGame = games.find((g) => g.id === aiTargetGameId) || games[0];
     setAiBusy(true);
     setNotice(null);
@@ -1954,8 +1978,8 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
       await persistNewsFeedUpdate(
         combined,
         isAr
-          ? `تم توليد ونشر ${generated.length} أخبار بـ 5 لغات عبر Gemini AI.`
-          : `Generated & published ${generated.length} 5-language news items via Gemini AI.`,
+          ? `تم توليد ونشر ${generated.length} أخبار بـ 5 لغات عبر قسم الأخبار.`
+          : `Generated & published ${generated.length} 5-language news items via News AI.`,
         `AI update: ${generated.length} news items for ${targetGame?.id || 'platform'}`,
       );
       setAiNewsPrompt('');
@@ -1971,15 +1995,6 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
 
   const handleGenerateBriefHeadlines = async () => {
     const key = geminiKeyInput.trim();
-    if (!key) {
-      setNotice({
-        type: 'err',
-        text: isAr
-          ? 'أدخل مفتاح Gemini API المجاني واحفظه أولاً.'
-          : 'Enter and save your free Gemini API key first.',
-      });
-      return;
-    }
     setAiBusy(true);
     setNotice(null);
     try {
@@ -2078,14 +2093,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
   };
 
   const handleSuggestMarkersWithAi = async () => {
-    const key = geminiKeyInput.trim();
-    if (!key) {
-      setNotice({
-        type: 'err',
-        text: isAr ? 'أدخل مفتاح Gemini API أولاً.' : 'Enter your Gemini API key first.',
-      });
-      return;
-    }
+    const key = geminiKeyInput.trim() || undefined;
     const targetGame = exploreGames.find((g) => g.id === aiTargetGameId) || exploreGames[0];
     const targetMap =
       targetGame?.maps?.find((m) => m.mapId === aiMapTargetId) || targetGame?.maps?.[0];
@@ -2700,18 +2708,112 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
     }
   };
 
-  // --- Gemini AI Q&A Verified Answer Generator ---
-  const handleAiAnswerQuestion = async (q: GameQuestionRecord) => {
-    const key = geminiKeyInput.trim();
-    if (!key) {
+  // --- Section-Specific Embedded AI Quick Handlers ---
+  const sectionPlatformSummary = `Games: ${games.length}, Active game: ${activeGameId}, Active map: ${activeMapId}, Pending markers: ${
+    moderationList.filter((m) => m.moderationStatus === 'pending_review').length
+  }, News: ${newsItems.length}, Questions: ${questions.length}`;
+
+  const handleAnalyticsSupervisorCheck = async () => {
+    setAiBusy(true);
+    setNotice(null);
+    try {
+      const pendingCount = moderationList.filter(
+        (m) => m.moderationStatus === 'pending_review',
+      ).length;
+      const report = await supervisorInspectAndDispatch({
+        domain: pendingCount > 0 ? 'approvals' : 'key_failure',
+        sourceChannelOrKey: 'analytics_supervisor_check',
+        errorMessage: `فحص المشرف: ${pendingCount} علامات معلقة · ${loadSupervisorIssues().filter((i) => i.status !== 'resolved').length} بلاغات مفتوحة`,
+        contextDetails: sectionPlatformSummary,
+      });
+      setNotice({
+        type: 'ok',
+        text: isAr
+          ? `فحص المشرف: ${report.resolutionNote || report.dispatchInstruction}`
+          : `Supervisor check: ${report.resolutionNote || report.dispatchInstruction}`,
+      });
+    } catch (err) {
       setNotice({
         type: 'err',
-        text: isAr
-          ? 'أدخل مفتاح Gemini API أولاً لتوليد إجابات ذكية.'
-          : 'Enter and save your Gemini API key first.',
+        text: err instanceof Error ? err.message : 'Supervisor check failed.',
       });
-      return;
+    } finally {
+      setAiBusy(false);
     }
+  };
+
+  const handleMapsScanSecrets = async (overrideGameId?: string) => {
+    const preferredId = overrideGameId || mapTargetGameId;
+    const targetGame = exploreGames.find((g) => g.id === preferredId) || exploreGames[0];
+    if (!targetGame || targetGame.id === 'arma_reforger') return;
+    setAiBusy(true);
+    setNotice(null);
+    try {
+      const targetMap = targetGame.maps?.[0] || null;
+      const payload = buildUnifiedMapPayload({
+        game: targetGame,
+        mapConfig: targetMap,
+        markers: targetGame.id === activeGameId ? activeMapMarkers : [],
+        lang: lang === 'tr' ? 'en' : lang,
+      });
+      const res = await discoverAndInjectNewSecrets(payload, lang === 'tr' ? 'en' : lang);
+      onLocalCatalogChange?.();
+      const preview = res.newMarkers
+        .slice(0, 4)
+        .map((m) => (isAr ? m.title.ar || m.title.en : m.title.en || m.title.ar))
+        .join(' · ');
+      setNotice({
+        type: 'ok',
+        text:
+          res.addedCount > 0
+            ? isAr
+              ? `قسم الأسرار (${targetGame.nameAr}): تمت إضافة ${res.addedCount} موقع سري جديد (${preview}).`
+              : `Data & Secrets (${targetGame.name}): added ${res.addedCount} new secret location(s) (${preview}).`
+            : isAr
+              ? `تم فحص (${targetGame.nameAr})؛ لم يتم العثور على نقاط جديدة مختلفة حالياً.`
+              : `Scanned (${targetGame.name}); no additional unique secret spots found right now.`,
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Map secrets scan failed.',
+      });
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleMapsHealthSweep = async () => {
+    const targetGame = exploreGames.find((g) => g.id === mapTargetGameId) || exploreGames[0];
+    if (!targetGame || targetGame.id === 'arma_reforger') return;
+    setAiBusy(true);
+    setNotice(null);
+    try {
+      const report = await supervisorInspectAndDispatch({
+        domain: 'secrets_maps',
+        sourceChannelOrKey: `health_guard:${targetGame.id}`,
+        errorMessage: `فحص سلامة مصادر الخرائط والبيانات للعبة ${targetGame.name}`,
+        contextDetails: `Maps count: ${targetGame.maps?.length || 0}`,
+      });
+      setNotice({
+        type: 'ok',
+        text: isAr
+          ? `حارس الأداء (${targetGame.nameAr}): ${report.resolutionNote || report.dispatchInstruction}`
+          : `Health Guard (${targetGame.name}): ${report.resolutionNote || report.dispatchInstruction}`,
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Health Guard check failed.',
+      });
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  // --- Gemini AI Q&A Verified Answer Generator ---
+  const handleAiAnswerQuestion = async (q: GameQuestionRecord) => {
+    const key = geminiKeyInput.trim() || undefined;
     setQaAiBusyId(q.id);
     setNotice(null);
     try {
@@ -2778,7 +2880,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
               </h2>
               <p className="text-xs text-slate-400 truncate">
                 {isOwner
-                  ? `${user?.email} · ${isAr ? 'جلسة مشرف موثقة' : 'Verified Owner Session'}`
+                  ? `${user?.email || (isAr ? 'جلسة الخادم' : 'Server Session')} · ${isAr ? 'جلسة مشرف موثقة' : 'Verified Owner Session'}`
                   : isAr
                   ? 'الوصول مقصور على مالك الموقع فقط'
                   : 'Restricted to verified platform owner only'}
@@ -2821,8 +2923,8 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                 </h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
                   {isAr
-                    ? 'الوصول مخصّص لمالك المنصة فقط عبر تسجيل الدخول الموثّق بحساب Google.'
-                    : 'Access is restricted to the verified platform owner via Google Sign-In.'}
+                    ? 'سجّل الدخول بحساب Google المصرّح به أو بكلمة مرور المالك المعتمدة على الخادم.'
+                    : 'Sign in with an authorized Google account or the server-verified owner password.'}
                 </p>
               </div>
 
@@ -2831,7 +2933,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                   <p>
                     {isAr
                       ? `الحساب الحالي (${user.email}) لا يملك صلاحية الإدارة.`
-                      : `Signed in as (${user.email}), which is not the platform owner.`}
+                      : `Signed in as (${user.email}), which is not an authorized admin email.`}
                   </p>
                   <button
                     type="button"
@@ -2844,11 +2946,27 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
               )}
 
               {(authGateError || authError) && (
-                <p
-                  data-testid="admin-auth-error"
-                  className="text-xs text-rose-300 bg-rose-950/40 border border-rose-900/50 rounded-xl px-3.5 py-2.5 text-center leading-relaxed"
+                <div
+                  role="alert"
+                  className="text-xs text-rose-200 bg-rose-950/50 border border-rose-500/40 rounded-xl px-3.5 py-2.5 space-y-2"
                 >
-                  {authGateError || authError}
+                  <p>{authGateError || authError}</p>
+                  {isEmbeddedIframe() && typeof window !== 'undefined' && (
+                    <a
+                      href={window.location.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-block underline text-amber-300 font-semibold"
+                    >
+                      {isAr ? 'فتح الصفحة في تبويب مستقل' : 'Open in a standalone tab'}
+                    </a>
+                  )}
+                </div>
+              )}
+
+              {authGateNotice && (
+                <p className="text-xs text-emerald-300 bg-emerald-950/40 border border-emerald-900/50 rounded-xl px-3.5 py-2.5 text-center">
+                  {authGateNotice}
                 </p>
               )}
 
@@ -2857,24 +2975,214 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                 disabled={authGateBusy}
                 onClick={() => void handleOwnerGoogleSignIn()}
                 data-testid="admin-google-signin-btn"
-                className="w-full min-h-[48px] rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-amber-500/15 transition-colors"
+                className="w-full min-h-[46px] rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-bold text-sm shadow-lg shadow-amber-500/15 flex items-center justify-center gap-2 cursor-pointer transition-colors"
               >
                 <LogIn className="w-4 h-4 shrink-0" />
                 <span>
-                  {authGateBusy
-                    ? isAr
-                      ? 'جارٍ التحقق عبر Google...'
-                      : 'Verifying via Google...'
-                    : isAr
-                    ? 'تسجيل الدخول عبر Google للمالك'
-                    : 'Sign In with Owner Google Account'}
+                  {isAr ? 'تسجيل الدخول عبر Google' : 'Sign In with Google'}
                 </span>
               </button>
 
+              {/* Secondary Option: Server-Verified Owner Passcode / First-Run Claim */}
+              {serverAuthStatus?.available && (
+                <form
+                  onSubmit={(e) => void handleServerPasscodeSubmit(e)}
+                  className="rounded-xl bg-slate-950/80 border border-white/15 p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      <span>
+                        {serverAuthStatus.mode === 'needs_claim'
+                          ? isAr
+                            ? 'إعداد كلمة مرور المالك (بديل ثانوي)'
+                            : 'Secondary Owner Password Setup'
+                          : isAr
+                            ? 'الدخول بكلمة مرور المالك (بديل ثانوي)'
+                            : 'Secondary Owner Password Sign-In'}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowServerPasscode((p) => !p)}
+                      className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      {showServerPasscode ? (isAr ? 'إخفاء' : 'Hide') : isAr ? 'إظهار' : 'Show'}
+                    </button>
+                  </div>
+
+                  {serverAuthStatus.mode === 'needs_claim' && (
+                    <p className="text-[11px] text-slate-300 leading-relaxed">
+                      {isAr
+                        ? 'لم يتم تعيين كلمة مرور الخادم بعد. يمكنك تعيينها هنا كوسيلة دخول إضافية.'
+                        : 'No server owner password is set yet. You can set one here as a backup sign-in.'}
+                    </p>
+                  )}
+
+                  <input
+                    id="server-admin-passcode"
+                    type={showServerPasscode ? 'text' : 'password'}
+                    dir="ltr"
+                    autoComplete={
+                      serverAuthStatus.mode === 'needs_claim' ? 'new-password' : 'current-password'
+                    }
+                    value={serverPasscodeInput}
+                    onChange={(e) => setServerPasscodeInput(e.target.value)}
+                    placeholder={
+                      serverAuthStatus.mode === 'needs_claim'
+                        ? isAr
+                          ? 'كلمة المرور الجديدة (6 أحرف على الأقل)'
+                          : 'New owner password (6+ chars)'
+                        : isAr
+                          ? 'أدخل كلمة مرور المالك'
+                          : 'Enter owner password'
+                    }
+                    className="w-full min-h-[42px] px-3.5 rounded-xl bg-slate-900 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400"
+                  />
+
+                  {serverAuthStatus.mode === 'needs_claim' && (
+                    <input
+                      id="server-admin-passcode-confirm"
+                      type={showServerPasscode ? 'text' : 'password'}
+                      dir="ltr"
+                      autoComplete="new-password"
+                      value={serverConfirmPasscodeInput}
+                      onChange={(e) => setServerConfirmPasscodeInput(e.target.value)}
+                      placeholder={
+                        isAr ? 'تأكيد كلمة المرور' : 'Confirm owner password'
+                      }
+                      className="w-full min-h-[42px] px-3.5 rounded-xl bg-slate-900 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400"
+                    />
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={authGateBusy}
+                    data-testid="admin-server-passcode-btn"
+                    className="w-full min-h-[42px] rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 disabled:opacity-60 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                  >
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>
+                      {authGateBusy
+                        ? isAr
+                          ? 'جارٍ التحقق...'
+                          : 'Verifying...'
+                        : serverAuthStatus.mode === 'needs_claim'
+                          ? isAr
+                            ? 'حفظ كلمة المرور والدخول للإدارة'
+                            : 'Save Password & Enter Admin'
+                          : isAr
+                            ? 'دخول كمسؤول'
+                            : 'Unlock Admin Panel'}
+                    </span>
+                  </button>
+                </form>
+              )}
+
+              <div className="flex items-center justify-center">
+                <button
+                  type="button"
+                  onClick={() => setShowFirebaseEmailLogin((v) => !v)}
+                  className="text-[11px] text-slate-400 hover:text-amber-300 underline cursor-pointer"
+                >
+                  {showFirebaseEmailLogin
+                    ? isAr
+                      ? 'إخفاء الدخول ببريد Firebase'
+                      : 'Hide Firebase Email Sign-In'
+                    : isAr
+                      ? 'الدخول عبر بريد وكلمة مرور Firebase'
+                      : 'Sign in with Firebase Email & Password'}
+                </button>
+              </div>
+
+              {showFirebaseEmailLogin && (
+                <form onSubmit={(e) => void handleOwnerEmailSignIn(e)} className="space-y-3 pt-1">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="owner-admin-email"
+                      className="block text-[11px] font-semibold text-slate-300"
+                    >
+                      {isAr ? 'بريد المسؤول المصرح به' : 'Authorized Admin Email'}
+                    </label>
+                    <input
+                      id="owner-admin-email"
+                      type="email"
+                      dir="ltr"
+                      autoComplete="email"
+                      value={adminEmailInput}
+                      onChange={(e) => setAdminEmailInput(e.target.value)}
+                      placeholder={BACKEND_CONFIG.ownerAdminEmail}
+                      className="w-full min-h-[42px] px-3.5 rounded-xl bg-slate-950 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="owner-admin-password"
+                        className="block text-[11px] font-semibold text-slate-300"
+                      >
+                        {isAr ? 'كلمة المرور' : 'Password'}
+                      </label>
+                      <button
+                        type="button"
+                        disabled={authGateBusy}
+                        onClick={() => void handleSendGatePasswordReset()}
+                        className="text-[11px] text-amber-300 hover:text-amber-200 underline cursor-pointer disabled:opacity-50"
+                      >
+                        {isAr ? 'إرسال رابط إعادة التعيين' : 'Send Reset Link'}
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <input
+                        id="owner-admin-password"
+                        type={showAdminPassword ? 'text' : 'password'}
+                        dir="ltr"
+                        autoComplete="current-password"
+                        value={adminPasswordInput}
+                        onChange={(e) => setAdminPasswordInput(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full min-h-[42px] ps-3.5 pe-10 rounded-xl bg-slate-950 border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAdminPassword((p) => !p)}
+                        aria-label={isAr ? 'إظهار أو إخفاء كلمة المرور' : 'Toggle password visibility'}
+                        className="absolute inset-y-0 end-0 px-3 text-slate-400 hover:text-white flex items-center cursor-pointer"
+                      >
+                        {showAdminPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={authGateBusy}
+                    data-testid="admin-email-signin-btn"
+                    className="w-full min-h-[44px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 disabled:opacity-60 text-white font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                  >
+                    <LogIn className="w-4 h-4 shrink-0 text-amber-300" />
+                    <span>
+                      {authGateBusy
+                        ? isAr
+                          ? 'جارٍ تسجيل الدخول...'
+                          : 'Signing In...'
+                        : isAr
+                          ? 'دخول كمسؤول بالبريد الإلكتروني'
+                          : 'Sign In as Admin with Email'}
+                    </span>
+                  </button>
+                </form>
+              )}
+
               <p className="text-[11px] text-center text-slate-500 leading-relaxed">
                 {isAr
-                  ? 'بوابة خاصة بالمالك — تفتح عبر تسجيل الدخول الموثّق بحساب Google المصرح له.'
-                  : 'Private owner gate — requires verified sign-in with the authorized owner Google account.'}
+                  ? 'بوابة خاصة بالمالك — تفتح عبر #owner-gate-99 أو #owner-panel-99 أو 7 نقرات على رقم الإصدار أسفل الصفحة.'
+                  : 'Private owner gate — accessible via #owner-gate-99, #owner-panel-99, or 7 rapid taps on the footer version.'}
               </p>
             </div>
           </div>
@@ -3008,7 +3316,9 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
             <div className="px-4 sm:px-6 pt-3 pb-2 border-b border-white/10 flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
               {[
                 { id: 'analytics', label: isAr ? 'الإحصائيات والعلامات' : 'Analytics & Markers', Icon: BarChart3 },
+                { id: 'ai_workspace', label: isAr ? 'قسم الذكاء الاصطناعي' : 'AI Workspace', Icon: Bot },
                 { id: 'agents', label: isAr ? 'الأقسام والمفاتيح' : 'AI Sections & Keys', Icon: KeyRound },
+                { id: 'account_access', label: isAr ? 'الحساب والأشخاص' : 'Account & People', Icon: ShieldCheck },
                 { id: 'maps', label: isAr ? 'إدارة الخرائط والمصادر' : 'Maps & Sources', Icon: Layers },
                 { id: 'games', label: isAr ? 'الألعاب والترتيب' : 'Games & Order', Icon: FolderOpen },
                 { id: 'ads', label: isAr ? 'إدارة الإعلانات' : 'Ad Manager', Icon: Megaphone },
@@ -3055,6 +3365,27 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
 
             {/* Body */}
             <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-6">
+              {/* TAB: AI-MANAGED WORKSPACE & CONVERSATION LOG */}
+              {tab === 'ai_workspace' && (
+                <AiWorkspacePanel
+                  lang={lang}
+                  user={user}
+                  games={games}
+                  newsItems={newsItems}
+                  onNotice={setNotice}
+                />
+              )}
+
+              {/* TAB: ACCOUNT, PASSWORD, EMAIL & AUTHORIZED PEOPLE */}
+              {tab === 'account_access' && (
+                <AdminAccountSecurityPanel
+                  lang={lang}
+                  user={user}
+                  serverAdminSession={serverAdminSession}
+                  onNotice={setNotice}
+                />
+              )}
+
               {/* TAB: DEDICATED AI SECTIONS, KEYS & SUPERVISOR */}
               {tab === 'agents' && (
                 <AdminApiKeysPanel
@@ -3077,6 +3408,22 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
               {/* TAB 1: ANALYTICS & MARKER MODERATION */}
               {tab === 'analytics' && (
                 <div className="space-y-6">
+                  <SectionAiBar
+                    channel="supervisor"
+                    lang={lang}
+                    compact
+                    platformSummary={sectionPlatformSummary}
+                    quickActionLabel={isAr ? 'فحص المشرف الآن' : 'Run Supervisor Check'}
+                    quickActionBusy={aiBusy}
+                    onQuickAction={handleAnalyticsSupervisorCheck}
+                    promptPlaceholder={
+                      isAr
+                        ? 'اسأل المشرف العام عن حالة الموافقات أو البلاغات أو المفاتيح...'
+                        : 'Ask Supervisor about approvals, moderation issues, or channel keys...'
+                    }
+                    onNotice={setNotice}
+                  />
+
                   {/* KPI Stat Cards */}
                   <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
                     <div className="rounded-2xl bg-slate-900/70 border border-white/10 p-4 space-y-1">
@@ -3334,146 +3681,42 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
 
               {/* TAB 2: MAPS & MULTI-SOURCE UPLOADER */}
               {tab === 'maps' && (
-                <div className="space-y-6">
-                  {/* URL Auto-Importer Panel */}
-                  <div className="rounded-2xl border border-amber-400/25 bg-slate-900/70 p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="space-y-0.5">
-                        <h3 className="text-sm font-bold text-amber-300 flex items-center gap-1.5">
-                          <Link2 className="w-4 h-4 shrink-0" />
-                          <span>
-                            {isAr
-                              ? 'الاستيراد التلقائي من رابط صفحة أو موقع (URL Auto-Importer)'
-                              : 'URL Auto-Importer (Secrets & Maps)'}
-                          </span>
-                        </h3>
-                        <p className="text-[11px] text-slate-400">
-                          {isAr
-                            ? 'أدخل رابط صفحة ويكي أو خريطة أو دليل أسرار لاستخراج الأماكن السرية ومصادر الخرائط تلقائياً دون تكرار.'
-                            : 'Paste a wiki, guide, or map URL to extract secrets and map sources automatically without duplicates.'}
-                        </p>
-                      </div>
-                      <select
-                        value={mapTargetGameId}
-                        onChange={(e) => {
-                          const nextId = e.target.value;
-                          setMapTargetGameId(nextId);
-                          setSavedImportUrls(loadSavedImportUrls(nextId)[nextId] || []);
-                        }}
-                        className="min-h-[38px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-semibold"
-                      >
-                        {exploreGames.map((g) => (
-                          <option key={g.id} value={g.id}>
-                            {isAr ? g.nameAr : g.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-stretch">
-                      <input
-                        type="url"
-                        dir="ltr"
-                        value={urlImportInput}
-                        onChange={(e) => setUrlImportInput(e.target.value)}
-                        placeholder="https://mapgenie.io/... or https://..."
-                        className="md:col-span-6 min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-mono focus:outline-none focus:border-amber-400"
-                      />
-                      <select
-                        value={urlImportMode}
-                        onChange={(e) =>
-                          setUrlImportMode(e.target.value as 'secrets' | 'map' | 'both')
-                        }
-                        className="md:col-span-3 min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-semibold"
-                      >
-                        <option value="both">
-                          {isAr ? 'الكل (أماكن سرية + خريطة)' : 'Both (Secrets + Map)'}
-                        </option>
-                        <option value="secrets">
-                          {isAr ? 'أماكن سرية فقط' : 'Secrets Only'}
-                        </option>
-                        <option value="map">
-                          {isAr ? 'خريطة فقط' : 'Map Sources Only'}
-                        </option>
-                      </select>
-                      <button
-                        type="button"
-                        disabled={urlImportBusy}
-                        onClick={() => void handleRunUrlAutoImport()}
-                        className="md:col-span-3 min-h-[42px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          {urlImportBusy
-                            ? isAr
-                              ? 'جارٍ الاستيراد...'
-                              : 'Importing...'
-                            : isAr
-                            ? 'استيراد تلقائي الآن'
-                            : 'Auto-Import Now'}
-                        </span>
-                      </button>
-                    </div>
-
-                    <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={urlImportSaveRecurring}
-                        onChange={(e) => setUrlImportSaveRecurring(e.target.checked)}
-                        className="rounded border-white/20 bg-slate-950 text-amber-400"
-                      />
-                      <span>
-                        {isAr
-                          ? 'حفظ الرابط في المصادر الدورية للعبة لإعادة الفحص لاحقاً'
-                          : 'Save URL to recurring game sources for quick re-scans'}
-                      </span>
-                    </label>
-
-                    {savedImportUrls.length > 0 && (
-                      <div className="pt-2 border-t border-white/10 space-y-1.5">
-                        <div className="text-[11px] font-bold text-slate-400">
-                          {isAr ? 'الروابط المحفوظة لهذه اللعبة:' : 'Saved URLs for this game:'}
-                        </div>
-                        <div className="space-y-1.5 max-h-32 overflow-y-auto">
-                          {savedImportUrls.map((entry) => (
-                            <div
-                              key={entry.url}
-                              className="flex items-center justify-between gap-2 rounded-lg bg-slate-950/80 border border-white/10 px-2.5 py-1.5 text-xs"
-                            >
-                              <span dir="ltr" className="truncate font-mono text-slate-300 flex-1">
-                                {entry.url}
-                              </span>
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-amber-300 shrink-0">
-                                {entry.mode}
-                              </span>
-                              <button
-                                type="button"
-                                disabled={urlImportBusy}
-                                onClick={() => void handleRunUrlAutoImport(entry.url, entry.mode)}
-                                title={isAr ? 'إعادة استيراد' : 'Re-scan URL'}
-                                className="p-1.5 rounded-md bg-white/5 hover:bg-white/15 text-slate-200 cursor-pointer shrink-0"
-                              >
-                                <RefreshCw className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setSavedImportUrls(
-                                    removeSavedImportUrlForGame(mapTargetGameId, entry.url),
-                                  )
-                                }
-                                title={isAr ? 'حذف' : 'Remove'}
-                                className="p-1.5 rounded-md bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer shrink-0"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
+                <div className="space-y-5">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                    <SectionAiBar
+                      channel="data_secrets"
+                      lang={lang}
+                      compact
+                      platformSummary={sectionPlatformSummary}
+                      games={exploreGames}
+                      targetGameId={mapTargetGameId}
+                      onDataMutated={onLocalCatalogChange}
+                      quickActionLabel={isAr ? 'جلب أسرار للخريطة' : 'Scan Map Secrets'}
+                      quickActionBusy={aiBusy}
+                      onQuickAction={() => handleMapsScanSecrets(mapTargetGameId)}
+                      promptPlaceholder={
+                        isAr
+                          ? 'اطلب جلب بيانات أماكن سرية أو كنوز للعبة المختارة...'
+                          : 'Request secret locations or treasures for the selected game...'
+                      }
+                      onNotice={setNotice}
+                    />
+                    <SectionAiBar
+                      channel="health_guard"
+                      lang={lang}
+                      compact
+                      platformSummary={sectionPlatformSummary}
+                      quickActionLabel={isAr ? 'فحص صحة المصادر' : 'Check Map Health'}
+                      quickActionBusy={aiBusy}
+                      onQuickAction={handleMapsHealthSweep}
+                      promptPlaceholder={
+                        isAr
+                          ? 'اسأل حارس الأداء عن جودة الروابط أو منع التكرار...'
+                          : 'Ask Health Guard about map source health or duplicate prevention...'
+                      }
+                      onNotice={setNotice}
+                    />
                   </div>
-
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                   <form
                     onSubmit={handleSaveMapSubmit}
@@ -3514,11 +3757,7 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                         </label>
                         <select
                           value={mapTargetGameId}
-                          onChange={(e) => {
-                            const nextId = e.target.value;
-                            setMapTargetGameId(nextId);
-                            setSavedImportUrls(loadSavedImportUrls(nextId)[nextId] || []);
-                          }}
+                          onChange={(e) => setMapTargetGameId(e.target.value)}
                           className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-white/10 text-white text-xs sm:text-sm"
                         >
                           {exploreGames.map((g) => (
@@ -3875,6 +4114,24 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
               {/* TAB 3: GAMES & ORDER MANAGER */}
               {tab === 'games' && (
                 <div className="space-y-5">
+                  <SectionAiBar
+                    channel="data_secrets"
+                    lang={lang}
+                    compact
+                    platformSummary={sectionPlatformSummary}
+                    games={exploreGames}
+                    targetGameId={aiTargetGameId}
+                    onDataMutated={onLocalCatalogChange}
+                    quickActionLabel={isAr ? 'جلب أسرار ومعلومات' : 'Fetch Secrets Info'}
+                    quickActionBusy={aiBusy}
+                    onQuickAction={() => handleMapsScanSecrets(aiTargetGameId)}
+                    promptPlaceholder={
+                      isAr
+                        ? 'اكتب مثلاً: جلب بيانات معلومات أماكن سرية للعبة...'
+                        : 'e.g. Fetch secret locations info for a game...'
+                    }
+                    onNotice={setNotice}
+                  />
                   {/* 1-Click Gemini Game Portal Generator */}
                   <div className="rounded-2xl border border-amber-400/25 bg-amber-500/5 p-4 flex flex-col sm:flex-row items-stretch sm:items-end gap-3">
                     <div className="flex-1 space-y-1">
@@ -4615,11 +4872,11 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                         <span>
                           {autopilotBusy
                             ? isAr
-                              ? 'جارٍ التشغيل التلقائي...'
-                              : 'Running Autopilot...'
+                              ? 'جارٍ التحديث بالذكاء الاصطناعي...'
+                              : 'Refreshing with AI...'
                             : isAr
-                            ? 'التشغيل التلقائي الكامل الآن'
-                            : 'Run Full AI Autopilot Now'}
+                            ? 'تحديث الآن بالذكاء الاصطناعي'
+                            : 'Refresh Now with AI'}
                         </span>
                       </button>
                     </div>
@@ -4700,6 +4957,22 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                     {/* AI News Generator + Manual News Form */}
                     <div className="lg:col-span-6 space-y-5">
+                      <SectionAiBar
+                        channel="news_publish"
+                        lang={lang}
+                        compact
+                        platformSummary={sectionPlatformSummary}
+                        quickActionLabel={isAr ? 'تحديث 6 عناوين' : 'Refresh 6 Headlines'}
+                        quickActionBusy={aiBusy}
+                        onQuickAction={handleGenerateBriefHeadlines}
+                        promptPlaceholder={
+                          isAr
+                            ? 'اطلب صياغة عناوين مختصرة للأخبار أو الأحداث...'
+                            : 'Ask News AI to draft concise 1-line headlines...'
+                        }
+                        onNotice={setNotice}
+                      />
+
                       <div className="rounded-2xl border border-white/10 bg-slate-900/55 p-4 space-y-3">
                         <div className="flex items-center gap-2 text-white">
                           <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
@@ -5023,6 +5296,18 @@ export const PlatformAdminModal: React.FC<PlatformAdminModalProps> = ({
                             {isAr ? `إجابات الاستفسارات بالذكاء الاصطناعي (${questions.length})` : `Q&A AI Answer Generator (${questions.length})`}
                           </h3>
                         </div>
+                        <SectionAiBar
+                          channel="auto_coding"
+                          lang={lang}
+                          compact
+                          platformSummary={sectionPlatformSummary}
+                          promptPlaceholder={
+                            isAr
+                              ? 'وجّه وكيل الردود والبرمجة لصياغة ردود أو أوامر خاصة بالأسئلة...'
+                              : 'Instruct Auto-Coding & Q&A AI directly...'
+                          }
+                          onNotice={setNotice}
+                        />
                         {questions.length === 0 ? (
                           <p className="text-xs text-slate-400">
                             {isAr

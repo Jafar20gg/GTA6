@@ -5,7 +5,7 @@ import type {
   GameSecretGuide,
   LocalizedTextMap,
   MapBackupSource,
-} from '../types/multigame';
+} from '../types';
 import {
   DEFAULT_CIRCUIT_CONFIG,
   emitCircuitFailover,

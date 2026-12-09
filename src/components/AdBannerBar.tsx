@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
-import { AdBannerPlacement, AdsConfig, AdSlotItem, PlatformLocale } from '../types/multigame';
+import { AdBannerPlacement, AdsConfig, AdSlotItem, PlatformLocale } from '../types';
 import { getPlatformText, isRtlLocale } from '../i18n/platformI18n';
 import { validateMarkerImageUrl } from '../services/mapImageService';
 import { adsConfigToSlotList, resolveRelativeAssetUrl } from '../services/staticDataService';

@@ -195,7 +195,7 @@
 }
 
 /* Arabic: readable font + RTL-safe map (Leaflet must always lay out left-to-right) */
-html[lang="ar"] body { font-family: 'Cairo', 'Chakra Petch', system-ui, sans-serif; }
+html[lang="ar"] body { font-family: 'Cairo', 'Noto Sans Arabic', 'Chakra Petch', system-ui, sans-serif; }
 html[lang="ar"] button, html[lang="ar"] input, html[lang="ar"] select, html[lang="ar"] textarea { font-family: inherit; }
 .leaflet-container { direction: ltr; }
 .leaflet-control-scale-line {

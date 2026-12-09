@@ -20,7 +20,7 @@ import {
   GameId,
   GameNewsItem,
   PlatformLocale,
-} from '../types/multigame';
+} from '../types';
 import { getPlatformText, isRtlLocale } from '../i18n/platformI18n';
 import { getMarkerVerificationStatus } from '../services/gameIsolation';
 import { getThemeCssVariables, resolveGameTheme } from '../services/gameThemeService';
@@ -62,6 +62,7 @@ interface GameHubModalProps {
   user: User | null;
   authBusy: boolean;
   authError?: string | null;
+  onClearAuthError?: () => void;
   onSignIn: () => void;
   onSignOut: () => void;
 }
@@ -84,6 +85,7 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
   user,
   authBusy,
   authError = null,
+  onClearAuthError,
   onSignIn,
   onSignOut,
 }) => {
@@ -233,8 +235,20 @@ export const GameHubModal: React.FC<GameHubModalProps> = ({
         {/* Game Cards Grid + Latest News */}
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5">
           {authError && (
-            <div className="rounded-xl bg-rose-950/60 border border-rose-500/40 px-3.5 py-2.5 text-xs text-rose-200">
-              {authError}
+            <div
+              role="alert"
+              className="rounded-xl bg-rose-950/70 border border-rose-500/40 px-4 py-3 text-xs text-rose-200 flex items-center justify-between gap-3"
+            >
+              <span>{authError}</span>
+              {onClearAuthError && (
+                <button
+                  type="button"
+                  onClick={onClearAuthError}
+                  className="underline text-rose-300 shrink-0 cursor-pointer"
+                >
+                  {t.dismissLabel}
+                </button>
+              )}
             </div>
           )}
 

@@ -16,7 +16,7 @@ import {
   WeaponTunings,
   AppExportData,
 } from '../types';
-import { GameThemeTokens, PlatformLocale, PlatformSearchResult } from '../types/multigame';
+import { GameThemeTokens, PlatformLocale, PlatformSearchResult } from '../types';
 import { getThemeCssVariables, resolveGameTheme } from '../services/gameThemeService';
 import { applyTuningToCharges } from '../services/ballisticsCalculator';
 import { StorageService } from '../services/storageService';

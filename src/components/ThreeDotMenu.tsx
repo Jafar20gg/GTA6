@@ -34,7 +34,7 @@ import {
   GameWorkspaceMode,
   PlatformLocale,
   QuickMenuCorner,
-} from '../types/multigame';
+} from '../types';
 import { getPlatformText, isRtlLocale } from '../i18n/platformI18n';
 import {
   getThemeCssVariables,
@@ -46,7 +46,7 @@ import {
   setWidgetLayout,
   useWidgetLayout,
 } from '../services/widgetLayout';
-import { TRANSLATIONS } from '../locales/translations';
+import { TRANSLATIONS } from '../i18n/tacticalTranslations';
 import { LanguageSelector } from './LanguageSelector';
 
 interface ThreeDotMenuProps {

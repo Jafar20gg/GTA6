@@ -8,7 +8,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { GameDefinition, GameNewsItem, PlatformLocale } from '../types/multigame';
+import { GameDefinition, GameNewsItem, PlatformLocale } from '../types';
 import {
   formatNewsDate,
   getNewsCategoryLabel,

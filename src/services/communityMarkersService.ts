@@ -26,7 +26,7 @@ import {
   ModerationStatus,
   PlatformLocale,
   VoteChoice,
-} from '../types/multigame';
+} from '../types';
 import { shouldAutoDeleteMarker } from './gameIsolation';
 import { incrementLocalAutoDeletedCount } from './staticDataService';
 

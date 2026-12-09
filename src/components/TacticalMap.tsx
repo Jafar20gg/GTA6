@@ -12,7 +12,7 @@ import {
 } from '../types';
 import { formatGridCoord } from '../data/ballistics';
 import { gameToLatLng, createTerrainCRS } from '../services/mapCoordinates';
-import { TRANSLATIONS } from '../locales/translations';
+import { TRANSLATIONS } from '../i18n/tacticalTranslations';
 import { CompassRose } from './CompassRose';
 import { FloatingBox } from './FloatingBox';
 import { bearingDeg, cardinalName, pickCircleStep, circleRadii, circleWeight, pixelsPerMeter } from '../services/compass';
